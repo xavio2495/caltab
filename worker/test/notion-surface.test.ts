@@ -304,3 +304,15 @@ test("empty Notion settings take the hosted dashboard's, and typed ones win", as
   w.edit(share, { Value: { rich_text: [{ plain_text: "no" }] } });
   assert.deepEqual(await hosted.settings(), { wallets: [], positions: "testnet" });
 });
+
+test("the Notion row says what is actually shared, and stays the owner's", async () => {
+  const w = await start();
+  const state = { asOf: 0, status: "", model: [], markets: [], positions: [], hedges: [], orders: [], audit: [] };
+  const hosted = notionSurface(w.call, w.sources, "me", SECRET, { positions: "testnet", shareModelValues: true });
+  await hosted.settings();
+  await hosted.publish(state);
+  const row = () => w.rows("Settings")[2].properties;
+  assert.equal(row()["In use"].rich_text[0].text.content, "shared");
+  // read again after our own write: still taken as the owner's
+  assert.equal((await hosted.settings()).shareValues, true);
+});

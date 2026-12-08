@@ -72,6 +72,11 @@ export async function setup(s: Sheets) {
       }));
     });
   }
+  // the one filled cell setup changes: the checkbox this once was, said in the list's words
+  if (!missing.includes("Settings")) {
+    const [[was]] = await s.get([LAYOUT.share], "FORMULA");
+    if (typeof was?.[0] === "boolean") writes.push([LAYOUT.share, [[was[0] ? "yes" : "no"]]]);
+  }
   // the Dashboard is the worker's own, and is rewritten
   await s.set([...writes, ...DASHBOARD], "USER_ENTERED");
 
