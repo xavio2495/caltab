@@ -1,22 +1,10 @@
 // Runs on /sign/. It only ever asks a wallet to sign bytes that plan() has passed; the wallet never sends.
 import { plan, type Step } from "./steps.ts";
 
-declare const window: any, document: any, location: any;
+import { el, signAll, table, wallets } from "./wallet-page.ts";
 
-const wallets: any[] = [];
-const register = (...found: any[]) => {
-  wallets.push(...found.filter((w) => w.features["solana:signTransaction"]));
-  return () => {};
-};
-window.addEventListener("wallet-standard:register-wallet", (e: any) => e.detail({ register }));
-window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: { register } }));
+declare const document: any, location: any;
 
-const el = (tag: string, text = "", attrs: Record<string, string> = {}) => {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-  return node;
-};
 const k = new URLSearchParams(location.search).get("k")!;
 const id = location.pathname.split("/")[2];
 
@@ -27,20 +15,8 @@ async function call(path: string, body?: object) {
   return data;
 }
 
-// one signature slot, empty, in front of the message
-const unsigned = (message: Uint8Array) => {
-  const tx = new Uint8Array(65 + message.length);
-  tx[0] = 1;
-  tx.set(message, 65);
-  return tx;
-};
-
 async function sign(wallet: any, step: Step, bytes: Uint8Array) {
-  const { accounts } = await wallet.features["standard:connect"].connect();
-  const account = accounts.find((a: any) => a.address === step.row.wallet);
-  if (!account) throw new Error(`Switch the wallet to ${step.row.wallet}`);
-  const [{ signedTransaction }] = await wallet.features["solana:signTransaction"].signTransaction({ account, transaction: unsigned(bytes), chain: "solana:devnet" });
-  const transaction = btoa(String.fromCharCode(...signedTransaction));
+  const [transaction] = await signAll(wallet, step.row.wallet, [bytes]);
   if (step.step === "order") await call(`/signed/${id}`, { transaction, nonceAccount: step.nonceAccount, nonce: step.nonce });
   else await call(`/sign/${id}`, { transaction, blockhash: step.blockhash, lastValidBlockHeight: step.lastValidBlockHeight });
 }
@@ -53,13 +29,7 @@ async function show(message = "") {
   out.replaceChildren();
   if (message) out.append(el("p", message));
   if (problems.length) out.append(el("p", `Do not sign. This differs from the row: ${problems.join(", ")}.`, { class: "bad", role: "alert" }));
-  const table = el("table");
-  for (const [i, cells] of [["", "Your row", "Transaction"], ...lines].entries()) {
-    const tr = el("tr");
-    tr.append(...cells.map((c, j) => el(i === 0 || j === 0 ? "th" : "td", c)));
-    table.append(tr);
-  }
-  if (lines.length) out.append(table);
+  if (lines.length) out.append(table(lines));
   if (!bytes) return;
   if (!wallets.length) out.append(el("p", "No wallet found here. Open this page in your wallet's browser, or on a computer with its extension."));
   for (const wallet of wallets) {
