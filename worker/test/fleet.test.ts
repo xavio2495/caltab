@@ -119,3 +119,24 @@ test("two owners saying the same thing get different row ids, and self-hosted id
   assert.equal(new Set([...seen, before]).size, 3);
   assert.equal(intentId("sheet", "buy 1 SOL", 5), before);
 });
+
+test("once a minute's Google calls are spent, further sheets wait for the next minute", async () => {
+  let now = 1_000_000;
+  const ran: string[] = [];
+  const list = Array.from({ length: 12 }, (_, i) => conn(`c${i}`, `t${i}`));
+  const w = world(list, {
+    now: () => now,
+    runSheet: async (s, _r, _c, ref) => {
+      for (let i = 0; i < 12; i++) await s.get(["Odds!A2:A51"], "FORMULA");
+      ran.push(ref);
+    },
+  });
+  await w.run();
+  assert.ok(ran.length >= 3 && ran.length <= 6, `${ran.length} ran`);
+  const first = ran.length;
+  await w.run();
+  assert.equal(ran.length, first);
+  now += 61_000;
+  await w.run();
+  assert.ok(ran.length > first);
+});

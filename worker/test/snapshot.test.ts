@@ -34,7 +34,8 @@ async function cost(wrap: (s: Sheets) => Sheets) {
   await tick(wrap(w.counted), relay);
   w.count.reads = w.count.writes = 0;
   await tick(wrap(w.counted), relay);
-  return { ...w.count, cells: [...w.m.cells] };
+  // an empty cell and an absent one are the same thing in a sheet
+  return { ...w.count, cells: [...w.m.cells].filter(([, v]) => v !== "").map((e) => JSON.stringify(e)).sort() };
 }
 
 test("an idle sheet is read less, and ends up exactly the same", async () => {
@@ -80,4 +81,25 @@ test("a write that fails still drops what it may have changed", async () => {
   await s.get(["Drivers!H2:J51"]);
   await assert.rejects(s.set([["Drivers!H2", [[5]]]]));
   assert.equal((await s.get(["Drivers!H2:J51"]))[0][0][0], 5);
+});
+
+test("an idle tick sends no write that would change nothing, and ends up the same", async () => {
+  const plain = await cost((s) => s);
+  const lean = await cost((s) => snapshot(oneTick(s)));
+  console.log(`idle tick writes: ${plain.writes} without, ${lean.writes} with`);
+  assert.ok(lean.writes <= 2, `${lean.writes} writes`);
+  assert.deepEqual(lean.cells, plain.cells);
+});
+
+test("a changed value is written, and one that changed and changed back is too", async () => {
+  const w = await sheet();
+  const s = snapshot(w.counted);
+  await s.get(["Odds!B2:F51"]);
+  w.count.writes = 0;
+  await s.set([["Odds!B2:C2", [["", ""]]]]);
+  assert.equal(w.count.writes, 0);
+  await s.set([["Odds!B2:C2", [["live", 0.4]]]]);
+  await s.set([["Odds!B2:C2", [["", ""]]]]);
+  assert.equal(w.count.writes, 2);
+  assert.equal(w.m.cells.get("Odds!B2"), "");
 });
