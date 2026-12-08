@@ -136,3 +136,23 @@ test("an empty market list allows all, and an agent's windows and watches are bo
   assert.equal((await user("PUT", "/v1/watches/000000000400", watch(1))).status, 200);
   server.close();
 });
+
+test("the owner reads every row's terms; the agent sees what it saw before", async () => {
+  const { server, agent, user } = serve();
+  const mine = order({ units: 0.5, reduceOnly: true });
+  await user("PUT", "/v1/rows/0000000000aa", { ...mine, wallet, mode: "presigned" });
+  await agent("PUT", "/v1/rows/000000000001", order());
+  const list = async (who: typeof agent) => Object.fromEntries(((await who("GET", "/v1/rows")).body.rows as any[]).map((r) => [r.id, r]));
+  const owned = (await list(user))["0000000000aa"];
+  assert.deepEqual(
+    [owned.wallet, owned.market, owned.side, owned.units, owned.limitPrice, owned.reduceOnly, owned.mode, owned.source],
+    [wallet, "SOL", "buy", 0.5, 60, true, "presigned", undefined],
+  );
+  assert.deepEqual([owned.notBefore, owned.notAfter], [Math.ceil(mine.notBefore / 1000) * 1000, Math.floor(mine.notAfter / 1000) * 1000]);
+  assert.equal((await list(user))["000000000001"].mode, "sign");
+  const seen = await list(agent);
+  assert.deepEqual(Object.keys(seen["0000000000aa"]).sort(), ["fill", "id", "status"]);
+  assert.equal(seen["000000000001"].mode, undefined);
+  assert.equal(seen["000000000001"].units, 1);
+  server.close();
+});
