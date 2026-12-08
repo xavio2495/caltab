@@ -290,3 +290,15 @@ test("a quick-trade button counts against the day it is tapped, not when it is s
   assert.match(server.rows.overPolicy(server.rows.get("00000000000b")!, now)!, /30 USD left/);
   server.close();
 });
+
+test("a window opened in the past counts on the day the row is saved", async () => {
+  const { server, agent, user } = serve({ draftsPerDay: 10 });
+  await user("PUT", "/v1/policy", { perDayUsd: 150 });
+  const now = Date.now();
+  const body = (daysAgo: number) => ({ market: "SOL", side: "buy", units: 2, limitPrice: 60, notBefore: now - daysAgo * 86_400_000, notAfter: now + 600_000, reduceOnly: false });
+  assert.equal((await agent("PUT", "/v1/rows/000000000001", body(0))).status, 200);
+  for (const days of [1, 2, 3]) assert.match((await agent("PUT", `/v1/rows/00000000001${days}`, body(days))).body.error, /30 USD left/);
+  assert.match((await user("PUT", "/v1/rows/000000000002", { ...body(5), wallet, mode: "sign" })).body.error, /30 USD left/);
+  assert.equal((await user("GET", "/v1/policy")).body.today.totalUsd, 120);
+  server.close();
+});

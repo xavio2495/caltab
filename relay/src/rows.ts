@@ -8,7 +8,7 @@ import { badPolicy, breach, usage, utcDay, type Counted, type Policy } from "./p
 
 export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; hedge?: { key: string; swing: number } };
+export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; savedAt?: number; hedge?: { key: string; swing: number } };
 
 // own: the agent made this row and it still has the agent's terms
 const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const;
@@ -43,13 +43,15 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     return hit ? JSON.parse(hit.body) : {};
   };
   const value = (r: Stored) => Number(r.units) * Number(r.limit);
+  // a window that opened in the past can be signed today, so it never counts before the day it was saved
+  const dayOf = (r: Stored) => utcDay(Math.max(r.notBefore * 1000, r.savedAt ?? 0));
   // what the rows already saved take from the daily limits
   const counted = (except?: string): Counted[] =>
     (db.prepare("SELECT body FROM rows").all() as { body: string }[])
       .map((x) => JSON.parse(x.body) as Stored)
       // an untapped button has traded nothing
       .filter((r) => r.id !== except && !r.reduceOnly && (r.ran || (r.mode === "tap" ? ["sent", "filled"] : ["pending", "signed", "sent", "filled"]).includes(status(r))))
-      .map((r) => ({ market: r.market, usd: value(r), day: utcDay(r.mode === "tap" && r.tappedAt ? r.tappedAt * 1000 : r.notBefore * 1000) }));
+      .map((r) => ({ market: r.market, usd: value(r), day: r.mode === "tap" && r.tappedAt ? utcDay(r.tappedAt * 1000) : dayOf(r) }));
   const overPolicy = (r: Stored, day: string | null) =>
     r.reduceOnly ? null : breach(policy(), counted(r.id), { market: r.market, usd: value(r), day });
   const key = (id: string) => createHmac("sha256", linkSecret).update(id).digest("base64url");
@@ -142,8 +144,10 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         ?? (mode === "tap" && row.notAfter - row.notBefore > MAX_TAP_SECONDS ? "a quick-trade order lasts at most 24 hours" : null);
       if (why) throw new RowError(400, why);
       // saving a row again unchanged must not fail because the policy was lowered since
-      if (!(old?.status === "pending" && TERMS.every((k) => old[k] === row[k]))) {
-        const over = overPolicy(row, mode === "tap" ? null : utcDay(row.notBefore * 1000));
+      const unchanged = old?.status === "pending" && TERMS.every((k) => old[k] === row[k]);
+      row.savedAt = unchanged ? old.savedAt : Date.now();
+      if (!unchanged) {
+        const over = overPolicy(row, mode === "tap" ? null : dayOf(row));
         if (over) throw new RowError(400, over);
       }
       db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));

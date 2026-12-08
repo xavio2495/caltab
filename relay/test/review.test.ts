@@ -52,7 +52,7 @@ test("link, page and Solana Pay request", async () => {
   const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
 
   const res = await fetch(`${base}/r/${row.id}?k=${k}`);
-  assert.match(res.headers.get("content-security-policy")!, /^default-src 'none'; style-src 'unsafe-inline'; img-src data:/);
+  assert.match(res.headers.get("content-security-policy")!, /^default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:/);
   assert.equal(res.headers.get("x-frame-options"), "DENY");
   const html = await res.text();
   assert.match(html, /Open in wallet/);
@@ -190,5 +190,12 @@ test("a deposit is offered back only after the row is closed to re-arming", asyn
   assert.equal(listed.ran, true);
   assert.equal(listed.account, await onceAddress(wallet, row.id));
   assert.equal((await put()).status, 409);
+  server.close();
+});
+
+test("pages are set in Inter, served by the relay itself", async () => {
+  const server = relay("t".repeat(32), async () => ({ markets: [] }), {}).listen(0);
+  const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/inter.woff2`);
+  assert.deepEqual([res.status, res.headers.get("content-type"), Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString()], [200, "font/woff2", "wOF2"]);
   server.close();
 });

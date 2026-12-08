@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@ellipsis-labs/rise": "^0.14.1",
+    "@fontsource-variable/inter": "^5.3.1",
     "@solana-program/memo": "^0.16.0",
     "@solana-program/system": "^0.16.0",
     "@solana/kit": "^8.6.0",

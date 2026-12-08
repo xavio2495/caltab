@@ -29,6 +29,8 @@ const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect 
 const signShell = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Caltab signing</title>
 <style>${STYLE}</style><h1 id="title">Loading</h1><p>Testnet</p><div id="out" aria-live="polite"></div><script type="module" src="/sign.js"></script></html>`;
 const quickShell = signShell.replace("Caltab signing", "Caltab quick trade").replace("/sign.js", "/quick.js");
+// served from here so no page asks another site for a font
+const FONT = readFileSync(new URL(import.meta.resolve("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")));
 const sha = (s: string) => createHash("sha256").update(s).digest();
 
 export function relay(
@@ -385,13 +387,14 @@ export function relay(
   }
 
   const server = createServer(async (req, res) => {
-    const reply = (status: number, type: string, body: string) => {
+    const reply = (status: number, type: string, body: string | Buffer) => {
       res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "strict-transport-security": "max-age=31536000" });
       res.end(body);
     };
     const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
     try {
       const url = new URL(req.url ?? "/", "http://relay");
+      if (url.pathname === "/inter.woff2") return reply(200, "font/woff2", FONT);
       const open = url.pathname.match(/^\/(r|pay|signed|sign)\/([0-9a-f]{12})(\/step)?$/);
       if (addinOrigin && url.pathname.startsWith("/v1/")) {
         res.setHeader("vary", "Origin");
@@ -424,7 +427,7 @@ export function relay(
           const stats = await cached("/v1/markets/stats/latest", 2_000);
           return send(200, { rows: quick.list(k, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price) });
         }
-        res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", quickShell);
       }
@@ -438,7 +441,7 @@ export function relay(
           if (req.method === "POST") return send(200, await submit(id, k, req));
           const row = rows.open(id, k);
           if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
-          res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
+          res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
           res.setHeader("x-frame-options", "DENY");
           return reply(200, "text/html; charset=utf-8", signShell);
         }
@@ -454,7 +457,7 @@ export function relay(
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
         const signUrl = testVenue && rpc && (row.mode !== "sign" || Date.now() / 1000 >= row.notAfter + 60) ? `${publicUrl}/sign/${id}?k=${k}` : null;
-        res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));
       }

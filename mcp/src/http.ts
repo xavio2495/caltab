@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // The hosted form: Streamable HTTP, behind the owner's OAuth.
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
@@ -8,14 +9,15 @@ import { ownerAuth, type Owner } from "./auth.ts";
 import { relayClient, type Relay } from "./relay.ts";
 import { tools } from "./tools.ts";
 
+const FONT = readFileSync(new URL(import.meta.resolve("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")));
 const ORIGINS = ["https://claude.ai", "https://claude.com"];
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const page = (body: string) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Caltab</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:30rem;margin:0 auto;padding:1.5rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f4f4;padding:.8rem;border-radius:.5rem}button{font:inherit;width:100%;margin:.4rem 0;padding:.8rem;background:#0a0a0a;color:#fff;border:0;border-radius:.5rem}</style>${body}</html>`;
+<style>@font-face{font-family:Inter;src:url(/inter.woff2) format("woff2");font-weight:100 900;font-display:swap}body{font:16px/1.5 Inter,ui-sans-serif,system-ui,sans-serif;color:#0a0a0a;background:#fff;max-width:30rem;margin:0 auto;padding:1.5rem}pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f4f4;padding:.8rem;border-radius:.5rem}button{font:inherit;width:100%;margin:.4rem 0;padding:.8rem;background:#0a0a0a;color:#fff;border:0;border-radius:.5rem}</style>${body}</html>`;
 
 export function app(owner: Owner, relay: Relay) {
   const html = (res: express.Response, status: number, body: string) => {
-    res.set({ "cache-control": "no-store", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'" });
+    res.set({ "cache-control": "no-store", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'" });
     res.status(status).type("html").send(page(body));
   };
   const auth = ownerAuth(owner, (res, c) =>
@@ -30,6 +32,9 @@ export function app(owner: Owner, relay: Relay) {
   web.use((req, res, next) => {
     res.set({ "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "strict-transport-security": "max-age=31536000" });
     next();
+  });
+  web.get("/inter.woff2", (_req, res) => {
+    res.type("font/woff2").send(FONT);
   });
   web.use(mcpAuthRouter({
     provider: auth.provider,

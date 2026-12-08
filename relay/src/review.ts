@@ -6,8 +6,9 @@ import type { Row } from "./order.ts";
 
 export { describe, differences } from "./decode.ts";
 
-export const STYLE = `body{font:16px/1.5 system-ui,sans-serif;background:#fff;color:#0a0a0a;max-width:36rem;margin:0 auto;padding:1.5rem}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid #e5e5e5;overflow-wrap:anywhere;vertical-align:top}
+export const STYLE = `@font-face{font-family:Inter;src:url(/inter.woff2) format("woff2");font-weight:100 900;font-display:swap}
+body{font:16px/1.5 Inter,ui-sans-serif,system-ui,sans-serif;background:#fff;color:#0a0a0a;max-width:36rem;margin:0 auto;padding:1.5rem}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.4rem .5rem;border-bottom:1px solid #e5e5e5;overflow-wrap:anywhere;vertical-align:top}th{overflow-wrap:normal}table{table-layout:fixed}tr>:first-child{width:6rem}
 a.go{display:block;text-align:center;background:#0a0a0a;color:#fff;padding:.8rem;border-radius:.5rem;text-decoration:none;margin:1rem 0}
 .bad{border:2px solid #b91c1c;color:#b91c1c;padding:1rem;border-radius:.5rem}svg{display:block;width:14rem;margin:auto}
 button{display:block;width:100%;font:inherit;background:#0a0a0a;color:#fff;padding:.8rem;border:0;border-radius:.5rem;margin:1rem 0}button:disabled{opacity:.35}`;

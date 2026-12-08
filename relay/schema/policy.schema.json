@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Treasury policy: PUT /v1/policy (RELAY_TOKEN only), GET /v1/policy (both tokens)",
-  "description": "PUT replaces the whole policy with $defs/policy; a missing limit means none, 0 allows nothing. GET answers {policy, today: {day, totalUsd, markets: {SYMBOL: usd}}}. An order's value is units × limit price and counts on the UTC day its window opens, while pending, signed, sent, filled or run on chain; a quick-trade button counts on the day it is tapped, not when it is set up. Reduce-only orders are neither limited nor counted. Saved rows are never cancelled by a new policy. A refused row answers 400 with a message starting \"policy:\" that names the rule and what is left.",
+  "description": "PUT replaces the whole policy with $defs/policy; a missing limit means none, 0 allows nothing. GET answers {policy, today: {day, totalUsd, markets: {SYMBOL: usd}}}. An order's value is units × limit price and counts on the UTC day its window opens, or the day it was saved if that is later, while pending, signed, sent, filled or run on chain; a quick-trade button counts on the day it is tapped, not when it is set up. Reduce-only orders are neither limited nor counted. Saved rows are never cancelled by a new policy. The limit is on what is scheduled for a day: rows counted on different days whose windows overlap can all be signed on one of them. A refused row answers 400 with a message starting \"policy:\" that names the rule and what is left.",
   "$defs": {
     "policy": {
       "type": "object",
