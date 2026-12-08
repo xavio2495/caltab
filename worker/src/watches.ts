@@ -146,9 +146,14 @@ export async function watches(s: Sheets, relay: Relay, cal: Calendar | null, sta
     status.push([w.action?.kind ?? "notify", w.source ?? "", w.lastFired ? serial(w.lastFired) : "", value === null || w.condition === "time" ? "" : value, note]);
   }
 
+  // the rows are typed by hand: written only when changed, and not over typing done since they were read.
+  // Skipped rows are sorted out next time from what is remembered here.
+  const typed = (g: Cell[][]) => JSON.stringify(Array.from({ length: 50 }, (_, i) => Array.from({ length: 8 }, (_, j) => g[i]?.[j] ?? "")));
+  const changed = typed(grid) !== typed(rows);
+  const moved = changed && typed((await s.get([L.watches]))[0]) !== typed(rows);
   const writes: Write[] = [
-    [L.watches, grid],
-    [L.watchStatus, status],
+    ...(changed && !moved ? [[L.watches, grid] as Write] : []),
+    ...(moved ? [] : [[L.watchStatus, status] as Write]),
     [L.watchState, [[JSON.stringify(known)]]],
   ];
   if (fired.length) {
