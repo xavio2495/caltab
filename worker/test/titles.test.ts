@@ -1,3 +1,4 @@
+import { repeating } from "../src/titles.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calendar } from "../src/calendar.ts";
@@ -132,4 +133,12 @@ test("an event retitled by the old format gets its words back, and a typed place
   await w.tick();
   assert.deepEqual([w.store.get("old").summary, w.store.get("old").location], ["Sell 2 SOL at 58.6", "Caltab · due, sign · Room 4"]);
   assert.equal(w.rows.size, 1);
+});
+
+test("a repeating event in a time zone that moves its clocks needs fixing, one in a fixed zone does not", () => {
+  const at = (timeZone: string) =>
+    repeating({ summary: "Buy 1 SOL at market", start: { dateTime: "2027-01-04T09:30:00-05:00", timeZone }, end: { dateTime: "2027-01-04T10:00:00-05:00" }, recurrence: ["RRULE:FREQ=DAILY"] } as any, 0, ["SOL"]) as any;
+  assert.match(at("America/New_York").fix, /moves its clocks/);
+  assert.ok(at("Asia/Kolkata").line);
+  assert.ok(at("UTC").line);
 });
