@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { client } from "../src/notion.ts";
+import { runSurface } from "../src/runner.ts";
 import { notionSurface, setupNotion } from "../src/notion-surface.ts";
 import { ownerMark, type Published } from "../src/surface.ts";
 
@@ -208,4 +209,33 @@ test("what was not read keeps its pages", async () => {
   await w.surface.publish({ ...empty, markets, positions: [position], hedges: [hedge] });
   await w.surface.publish({ ...empty, markets, positions: null, hedges: null });
   assert.deepEqual([w.rows("Positions").length, w.rows("Hedges").length, w.rows("Markets").length], [1, 1, 1]);
+});
+
+test("a renamed \"Row id\" column withdraws nothing, adds no pages and says why, also after a restart", async () => {
+  const w = await start();
+  const wallet = w.rows("Settings")[0];
+  w.edit(wallet, { Value: { rich_text: [{ plain_text: "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN" }] } });
+  const orders = new Map<string, any>([["abc", { id: "abc", status: "pending", market: "SOL", side: "buy", units: 1, limitPrice: 59, notBefore: 1_800_000_000_000, notAfter: 1_800_003_600_000, link: "https://relay/r/abc" }]]);
+  const relay = async (path: string, method = "GET") => {
+    assert.equal(method, "GET", path);
+    return path === "/v1/rows" ? { rows: [...orders.values()] } : { asOf: 0, markets: {}, account: null };
+  };
+  const tick = () => runSurface(w.surface, relay, null, 1_799_000_000_000);
+  await tick();
+  assert.equal(w.rows("Caltab orders").length, 1);
+
+  const database = w.named("Caltab orders");
+  database.properties.Order = database.properties["Row id"];
+  delete database.properties["Row id"];
+  for (const page of w.rows("Caltab orders")) {
+    page.properties.Order = page.properties["Row id"];
+    delete page.properties["Row id"];
+  }
+  await tick(); // a withdrawal would be a DELETE, which the relay above refuses
+  await setupNotion(w.call, "page", SECRET);
+  assert.equal(database.properties["Row id"], undefined);
+  await tick();
+  assert.equal(w.rows("Caltab orders").length, 1);
+  const status = w.rows("Settings").find((p) => textOf(p.properties.Name) === "Status")!;
+  assert.match(textOf(status.properties.Value), /"Row id" column .* missing or renamed/);
 });

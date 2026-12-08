@@ -63,10 +63,11 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
 
   // memory that cannot be trusted is empty: nothing is withdrawn on its say-so
   const memory: Memory = { pages: [], events: {}, ...(await attempt<Partial<Memory>>(async () => JSON.parse((await surface.memory()) || "{}"), {})) };
-  const here = new Set(await surface.orderPages());
+  // null: which orders have a page is not known, so none is withdrawn, drafted or placed from the surface
+  const here = await attempt<string[] | null>(() => surface.orderPages(), null);
   const written = (await cal?.written?.(now - 86_400_000)) ?? null;
   // an unsigned order whose page or event the owner removed is withdrawn
-  const gone = memory.pages.filter((id) => !here.has(id));
+  const gone = here ? memory.pages.filter((id) => !here.includes(id)) : [];
   for (const [id, event] of written ? Object.entries(memory.events) : [])
     if (!written!.some((e) => e.id === event) && !(await cal!.exists(event))) gone.push(id);
   if (gone.length) {
@@ -89,7 +90,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   for (const e of written ?? []) if (e.extendedProperties?.private?.caltabRow) onEvent[e.extendedProperties.private.caltabRow] = e.id;
   Object.assign(onEvent, memory.events);
 
-  for (const intent of settings ? await surface.intents() : []) {
+  for (const intent of settings && here ? await surface.intents() : []) {
     if (intent.rowId && !intent.create) {
       const made = states.get(intent.rowId);
       const b = fields(made);
@@ -116,7 +117,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     await surface.answer(intent.id, answer);
   }
 
-  for (const driver of settings ? await surface.placements() : []) {
+  for (const driver of settings && here ? await surface.placements() : []) {
     const from = Math.ceil((now + 5 * 60_000) / 60_000) * 60_000;
     const order = await understand({ side: "hedge", market: key(driver), size: { pct: 100 }, price: { within: 1 }, from, to: from + 3_600_000 }, world, position);
     if ("fix" in order) await surface.clearPlacement(driver, order.fix);
@@ -160,7 +161,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     audit,
   };
   await surface.publish(published);
-  memory.pages = (await surface.orderPages()).filter((id) => states.get(id)?.status === "pending");
+  if (here) memory.pages = (await surface.orderPages()).filter((id) => states.get(id)?.status === "pending");
   // events are remembered only while it can still matter, so the memory does not grow for ever
   const old = (id: string) => FINISHED.includes(states.get(id)?.status) && !(fields(states.get(id))?.notAfter! >= now - 86_400_000);
   memory.events = Object.fromEntries(Object.entries(onEvent).filter(([id]) => states.has(id) && !old(id)));
