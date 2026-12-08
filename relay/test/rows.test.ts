@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { relay } from "../src/server.ts";
+import { rowStore } from "../src/rows.ts";
 
 const read = (p: string) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
 const venue = read("fixtures/venue.json");
@@ -37,4 +38,22 @@ test("put, list and delete a row", async () => {
   assert.deepEqual((await call("DELETE", id)).body, { deleted: true });
   assert.equal((await call("DELETE", id)).status, 404);
   server.close();
+});
+
+test("testnet positions net the fills at average entry", () => {
+  const rows = rowStore(":memory:", token, "", 100);
+  const v = venue;
+  const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
+  let n = 0;
+  const fill = (side: "buy" | "sell", units: number, price: number) => {
+    const id = String(++n).padStart(12, "0");
+    rows.put(id, { wallet, market: "SOL", side, units, limitPrice: 60, notBefore: Date.now(), notAfter: Date.now() + 600_000, mode: "sign", reduceOnly: false }, v, () => 60);
+    rows.save(id, "pending", { status: "filled", fill: { price, units, fee: 0, signature: id, time: n } });
+    return rows.positions(wallet);
+  };
+  fill("buy", 1, 50);
+  assert.deepEqual(fill("buy", 1, 70), [{ market: "SOL", size: 2, entry: 60 }]);
+  assert.deepEqual(fill("sell", 0.5, 90), [{ market: "SOL", size: 1.5, entry: 60 }]);
+  assert.deepEqual(fill("sell", 2.5, 40), [{ market: "SOL", size: -1, entry: 40 }]);
+  assert.deepEqual(fill("buy", 1, 10), []);
 });

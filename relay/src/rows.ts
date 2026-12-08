@@ -5,7 +5,8 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: object | null; signed?: Signed };
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed };
+export type Fill = { price: number; units: number; fee: number; signature: string; time: number };
 
 export class RowError extends Error {
   status: number;
@@ -77,6 +78,28 @@ export function rowStore(file: string, token: string, publicUrl: string, bandPct
       if (why) throw new RowError(400, why);
       db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));
       return view(row);
+    },
+
+    get: (id: string) => load(id),
+
+    // Testnet positions: the net of a wallet's fills, at average entry.
+    positions(wallet: string) {
+      const filled = (db.prepare("SELECT body FROM rows").all() as { body: string }[])
+        .map((x) => JSON.parse(x.body) as Stored)
+        .filter((r) => r.wallet === wallet && r.status === "filled")
+        .sort((a, b) => a.fill!.time - b.fill!.time);
+      const net = new Map<string, { size: number; entry: number }>();
+      for (const { market, side, fill } of filled) {
+        const p = net.get(market) ?? { size: 0, entry: 0 };
+        const add = side === "buy" ? fill!.units : -fill!.units;
+        const size = Number((p.size + add).toFixed(9));
+        // adding averages the entry, reducing keeps it, flipping starts again at this price
+        if (p.size === 0 || Math.sign(add) === Math.sign(p.size)) p.entry = (p.entry * Math.abs(p.size) + fill!.price * Math.abs(add)) / Math.abs(size);
+        else if (Math.sign(size) !== Math.sign(p.size)) p.entry = fill!.price;
+        p.size = size;
+        net.set(market, p);
+      }
+      return [...net].filter(([, p]) => p.size !== 0).map(([market, p]) => ({ market, ...p }));
     },
 
     // Rows the watcher still has to follow.

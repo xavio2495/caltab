@@ -212,7 +212,7 @@ test("the relay stores a signed row, sends it in its window, records the fill, a
   await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
   const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
   const token = "t".repeat(32);
-  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 59 }] }), { testVenue: venue }).listen(0);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 59 }] }), { testVenue: venue, rpc }).listen(0);
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const auth = { authorization: `Bearer ${token}` };
 
@@ -250,6 +250,13 @@ test("the relay stores a signed row, sends it in its window, records the fill, a
   const { err } = await send((await partiallySignTransaction([owner.keyPair], await buildTransaction(third.row, venue, latest))) as Transaction);
   assert.equal(err, null);
   await settle("cccccccccccc", "filled");
+
+  const audit = (await (await fetch(`${base}/v1/rows/aaaaaaaaaaaa/audit`, { headers: auth })).json()) as any;
+  assert.equal(audit.matches, true);
+  assert.equal(audit.memo, "caltab:aaaaaaaaaaaa");
+  assert.deepEqual([audit.order.market, audit.order.side, audit.order.units, audit.order.limitPrice], ["SOL", "buy", 0.5, 59.5]);
+  assert.equal((await fetch(`${base}/v1/rows/bbbbbbbbbbbb/audit`, { headers: auth })).status, 404);
+  assert.deepEqual(server.rows.positions(owner.address), [{ market: "SOL", size: 1, entry: 59 }]);
   server.close();
 });
 

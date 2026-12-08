@@ -2,7 +2,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
-import { createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type SolanaRpcApi } from "@solana/kit";
+import { createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
 import { fetchMaybeNonce, getNonceSize } from "@solana-program/system";
 import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./order.ts";
 import { describe, differences, page, STYLE } from "./review.ts";
@@ -136,6 +136,35 @@ export function relay(
     return { signature: result.signature };
   }
 
+  // Re-reads a filled row's transaction from the chain; nothing here comes from the stored fill but its signature.
+  async function audit(id: string) {
+    const row = rows.get(id);
+    if (!row?.fill) throw new RowError(404, "no filled row with this id");
+    if (!rpc || !testVenue) throw new RowError(409, "no testnet venue");
+    const signature = row.fill.signature as Signature;
+    const found = await rpc.getTransaction(signature, { commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 0 }).send();
+    if (!found) throw new RowError(404, "the network does not return this transaction");
+    const tx = getTransactionDecoder().decode(getBase64Encoder().encode(found.transaction[0]));
+    const view = await describe(tx, testVenue).catch(() => null);
+    const market = testVenue.markets.find((m) => m.symbol === row.market)!;
+    return {
+      signature,
+      rowId: id,
+      memo: view?.memo ?? null,
+      matches: !found.meta?.err && view !== null && differences(view, row, (market.tickSize * 10 ** market.baseLotsDecimals) / 1e6).length === 0,
+      order: view && { wallet: view.wallet, market: view.market, side: view.side, units: view.units, limitPrice: view.limit, reduceOnly: view.reduceOnly },
+      time: Number(found.blockTime) * 1000,
+    };
+  }
+
+  async function testnetAccount(wallet: string, stats: any[]) {
+    const positions = rows.positions(wallet).map(({ market, size, entry }) => {
+      const mark: number | null = stats.find((s) => s.symbol === market)?.mark_price ?? null;
+      return { subaccount: 0, market, size, entry, mark, unrealizedPnl: mark === null ? null : size * (mark - entry), initialMargin: null, maintenanceMargin: null, liquidationPrice: null };
+    });
+    return { wallet, slot: null, subaccounts: [], positions };
+  }
+
   async function route(method: string, url: URL, req: IncomingMessage) {
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
     if (row && method === "DELETE") return rows.delete(row[1]);
@@ -146,19 +175,24 @@ export function relay(
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
     if (url.pathname === "/v1/rows") return { rows: rows.list() };
+    const audited = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})\/audit$/);
+    if (audited) return audit(audited[1]);
     if (url.pathname === "/v1/state") {
       const wallet = url.searchParams.get("wallet");
       if (wallet && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) throw new RowError(400, "bad wallet");
+      const network = url.searchParams.get("network") ?? "mainnet";
+      if (network !== "mainnet" && network !== "testnet") throw new RowError(400, "network is mainnet or testnet");
       const symbols = url.searchParams.get("markets")?.split(",") ?? null;
       const [list, stats, state] = await Promise.all([
         cached("/v1/view/exchange/markets", 60_000),
         cached("/v1/markets/stats/latest", 2_000),
-        wallet ? cached(`/v1/trader/state/${wallet}`, 2_000) : null,
+        wallet && network === "mainnet" ? cached(`/v1/trader/state/${wallet}`, 2_000) : null,
       ]);
       return {
         asOf: Date.now(),
+        network,
         markets: markets(list, stats.markets, symbols, Date.now()),
-        account: state ? account(state, list, stats.markets) : null,
+        account: state ? account(state, list, stats.markets) : wallet && network === "testnet" ? await testnetAccount(wallet, stats.markets) : null,
       };
     }
     const book = url.pathname.match(/^\/v1\/book\/([A-Za-z0-9]{1,16})$/);

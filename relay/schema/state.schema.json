@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "GET /v1/state?wallet=<pubkey, optional>&markets=<SYM,SYM, optional: all>",
+  "title": "GET /v1/state?wallet=<pubkey, optional>&markets=<SYM,SYM, optional: all>&network=<mainnet (default) | testnet>",
   "description": "Header: Authorization: Bearer <RELAY_TOKEN>. Errors are {\"error\": string} with 400, 401, 404, 405, 429 (back off) or 502. GET /v1/book/<SYM> returns {asOf, market, slot, bids: [[priceUsd, baseUnits]], asks: [...]}, best first. Times are Unix milliseconds. Money is USD.",
   "type": "object",
-  "required": ["asOf", "markets", "account"],
+  "required": ["asOf", "network", "markets", "account"],
   "properties": {
     "asOf": { "type": "integer" },
+    "network": { "enum": ["mainnet", "testnet"], "description": "Whose positions account holds. testnet: net of the relay's own fill records; margins and liquidationPrice are null, subaccounts is empty. Market prices are Phoenix's in both" },
     "markets": { "type": "object", "additionalProperties": { "$ref": "#/$defs/market" } },
     "account": { "anyOf": [{ "$ref": "#/$defs/account" }, { "type": "null" }] }
   },
@@ -31,7 +32,7 @@
       "required": ["wallet", "slot", "subaccounts", "positions"],
       "properties": {
         "wallet": { "type": "string" },
-        "slot": { "type": "integer" },
+        "slot": { "type": ["integer", "null"] },
         "subaccounts": { "type": "array", "items": { "$ref": "#/$defs/subaccount" } },
         "positions": { "type": "array", "items": { "$ref": "#/$defs/position" } }
       }
