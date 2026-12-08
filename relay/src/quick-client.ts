@@ -1,5 +1,5 @@
 // Runs on /quick. Signs the quick-trade orders together, and sends one per tap. It only ever asks a
-// wallet to sign bytes that plan() has passed; the wallet never sends.
+// wallet to sign bytes that plan() has passed and that are on the screen; the wallet never sends.
 import { plan, type Step } from "./steps.ts";
 import { el, signAll, table, wallets } from "./wallet-page.ts";
 
@@ -27,29 +27,47 @@ async function steps(buttons: Button[], kinds: Step["step"][]) {
   return found;
 }
 
-// one prompt per wallet address; every transaction is checked against its row first
-async function signAndSubmit(wallet: any, found: Awaited<ReturnType<typeof steps>>) {
-  for (const address of new Set(found.map((f) => f.button.wallet))) {
-    const mine = found.filter((f) => f.button.wallet === address);
-    const plans = await Promise.all(mine.map((f) => plan(f.step)));
-    const bad = plans.flatMap((p) => p.problems);
-    if (bad.length) throw new Error(`Not signed. This differs from the row: ${bad.join(", ")}.`);
-    const signed = await signAll(wallet, address, plans.map((p) => p.bytes!));
-    for (const [i, { button, step }] of mine.entries()) {
-      if (step.step === "order") await call(`/signed/${button.id}?k=${button.key}`, { transaction: signed[i], nonceAccount: step.nonceAccount, nonce: step.nonce });
-      else await call(`/sign/${button.id}?k=${button.key}`, { transaction: signed[i], blockhash: step.blockhash, lastValidBlockHeight: step.lastValidBlockHeight });
-    }
-  }
-}
-
-const ACTIONS: [label: string, kinds: Step["step"][], then: Step["step"][]][] = [
-  ["Sign all orders", ["setup", "order"], ["order"]],
-  ["Cancel all", ["cancel"], []],
-  ["Return deposits", ["reclaim"], []],
+const ACTIONS: [label: string, kinds: Step["step"][]][] = [
+  ["Sign all orders", ["setup", "order"]],
+  ["Cancel all", ["cancel"]],
+  ["Return deposits", ["reclaim"]],
 ];
 
+// what is on the screen, waiting for the second press
+type Review = { wallet: any; label: string; kinds: Step["step"][]; items: { button: Button; step: Step; plan: Awaited<ReturnType<typeof plan>> }[] };
+let review: Review | null = null;
 let busy = false;
 let note = "";
+
+/** Reads what `label` would sign, to be shown. Nothing is sent to the wallet here. */
+async function prepare(wallet: any, label: string, kinds: Step["step"][]) {
+  let found = await steps(await list(), kinds);
+  if (!found.length) throw new Error("Nothing to sign for this.");
+  // accounts are made first; the orders that use them are shown once they exist
+  if (found.some((f) => f.step.step === "setup")) found = found.filter((f) => f.step.step === "setup");
+  const items = await Promise.all(found.map(async (f) => ({ ...f, plan: await plan(f.step) })));
+  review = { wallet, label, kinds, items };
+  note = "Read what you are about to sign.";
+}
+
+// exactly the bytes that were shown, in one prompt per wallet address
+async function signShown({ wallet, label, kinds, items }: Review) {
+  review = null;
+  for (const address of new Set(items.map((i) => i.button.wallet))) {
+    const mine = items.filter((i) => i.button.wallet === address);
+    const signed = await signAll(wallet, address, mine.map((i) => i.plan.bytes!));
+    for (const [n, { button, step }] of mine.entries()) {
+      if (step.step === "order") await call(`/signed/${button.id}?k=${button.key}`, { transaction: signed[n], nonceAccount: step.nonceAccount, nonce: step.nonce });
+      else await call(`/sign/${button.id}?k=${button.key}`, { transaction: signed[n], blockhash: step.blockhash, lastValidBlockHeight: step.lastValidBlockHeight });
+    }
+  }
+  note = "Done.";
+  if (items.some((i) => i.step.step === "setup")) {
+    // the new accounts take a moment to appear; then the orders are shown for their own press
+    await wait(5000);
+    await prepare(wallet, label, kinds);
+  }
+}
 
 async function act(work: () => Promise<unknown>) {
   if (busy) return;
@@ -58,28 +76,44 @@ async function act(work: () => Promise<unknown>) {
   await show();
   try {
     await work();
-    note = "Done.";
   } catch (e) {
     note = (e as Error).message;
   }
   busy = false;
-  await show(true);
+  await show();
 }
 
-async function run(wallet: any, kinds: Step["step"][], then: Step["step"][]) {
-  const buttons = await list();
-  const first = await steps(buttons, kinds);
-  if (!first.length) throw new Error("Nothing to sign for this.");
-  const setups = first.filter((f) => f.step.step === "setup");
-  await signAndSubmit(wallet, setups.length ? setups : first);
-  if (!setups.length || !then.length) return;
-  // the new accounts take a moment to appear
-  await wait(5000);
-  await signAndSubmit(wallet, await steps(buttons, then));
+function reviewNodes(r: Review) {
+  const nodes = r.items.flatMap(({ plan: p }) => [
+    el("h2", p.title),
+    ...(p.problems.length ? [el("p", `Do not sign. This differs from the row: ${p.problems.join(", ")}.`, { class: "bad", role: "alert" })] : []),
+    table(p.lines),
+  ]);
+  const go = el("button", `Sign these ${r.items.length} with ${r.wallet.name}`);
+  go.disabled = busy || r.items.some((i) => !i.plan.bytes);
+  go.addEventListener("click", () => act(() => signShown(r)));
+  const back = el("button", "Back");
+  back.addEventListener("click", () => {
+    review = null;
+    note = "";
+    void show();
+  });
+  return [...nodes, go, back];
 }
 
-let actions: any;
-async function show(redraw = false) {
+function walletNodes() {
+  if (!wallets.length) return [el("p", "To sign or cancel, open this page in your wallet's browser, or on a computer with its extension.")];
+  return wallets.flatMap((wallet) =>
+    ACTIONS.map(([label, kinds]) => {
+      const button = el("button", `${label} with ${wallet.name}`);
+      button.disabled = busy;
+      button.addEventListener("click", () => act(() => prepare(wallet, label, kinds)));
+      return button;
+    }),
+  );
+}
+
+async function show() {
   const buttons = await list();
   const out = document.getElementById("out");
   document.getElementById("title").textContent = "Quick trade";
@@ -90,29 +124,17 @@ async function show(redraw = false) {
     const ready = b.status === "signed" && now >= b.notBefore && now <= b.notAfter;
     const button = el("button", ready ? label : `${label} (${b.status === "pending" ? "not signed" : b.status === "signed" ? "window not open" : b.status})`);
     button.disabled = !ready || busy;
-    button.addEventListener("click", () => act(() => call(`/quick/tap/${b.id}?k=${encodeURIComponent(k)}`, {})));
+    button.addEventListener("click", () => act(async () => (note = (await call(`/quick/tap/${b.id}?k=${encodeURIComponent(k)}`, {})).message)));
     const away = b.mark ? `${((Number(b.limit) / b.mark - 1) * 100).toFixed(2)}% from the mark ${b.mark}` : "mark unknown";
     nodes.push(button, el("p", `Limit ${away}. Until ${new Date(b.notAfter * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC.`));
   }
   if (!buttons.length) nodes.push(el("p", 'No quick-trade orders. Add an order row with the mode "tap".'));
-  // the wallet buttons and what they would sign are rebuilt only after an action: reading them costs RPC calls
-  if (redraw || !actions) {
-    actions = el("div");
-    const waiting = await steps(buttons, ["order"]);
-    for (const { step } of waiting) actions.append(table((await plan(step)).lines));
-    for (const wallet of wallets)
-      for (const [text, kinds, then] of ACTIONS) {
-        const button = el("button", `${text} with ${wallet.name}`);
-        button.addEventListener("click", () => act(() => run(wallet, kinds, then)));
-        actions.append(button);
-      }
-    if (!wallets.length) actions.append(el("p", "To sign or cancel, open this page in your wallet's browser, or on a computer with its extension."));
-  }
-  out.replaceChildren(...nodes, actions);
+  else nodes.push(el("p", "After a tap, the order can still land later inside its window, at its limit. Only Cancel all, or the end of the window, stops that."));
+  out.replaceChildren(...nodes, ...(review ? reviewNodes(review) : walletNodes()));
 }
 
 const refresh = async () => {
-  if (!busy) await show().catch((e) => (document.getElementById("title").textContent = e.message));
+  if (!busy && !review) await show().catch((e) => (document.getElementById("title").textContent = e.message));
   setTimeout(refresh, 5000);
 };
 // wallets may register just after the page loads

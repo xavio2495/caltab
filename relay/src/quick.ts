@@ -33,19 +33,21 @@ export function quickTrade(linkSecret: string, publicUrl: string, rows: ReturnTy
       const row = rows.get(id);
       if (!row || row.mode !== "tap") throw new RowError(404, "no such button");
       // a second tap while the first is on its way changes nothing
-      if (row.status === "sent") return { status: "sent", signature: row.signed!.signature };
+      if (row.status === "sent") return { status: "sent", signature: row.signed!.signature, message: "already sent, watching" };
       if (row.status !== "signed") throw new RowError(409, `this button is ${row.status}`);
       if (now < row.notBefore) throw new RowError(409, "its window has not opened yet");
       if (now > row.notAfter) throw new RowError(409, "its window is over");
       if (!rpc) throw new RowError(409, "no testnet venue");
       // recorded first: if the answer is lost, the watcher still follows the order
       if (!rows.save(id, "signed", { status: "sent", tappedAt: now }, row.v)) throw new RowError(409, "the order changed; reload");
-      const result = await sendIfSimulates(rpc, row.signed!.wire).catch((e: Error) => ({ sent: false as const, error: e.message }));
+      const result = await sendIfSimulates(rpc, row.signed!.wire).catch(() => null);
+      // an error can come after the broadcast left, so the row stays "sent" and the watcher finds out
+      if (!result) return { status: "sent", signature: row.signed!.signature, message: "may have been sent, watching" };
       if (!result.sent) {
         rows.save(id, "sent", { status: "signed", tappedAt: undefined }, row.v);
         throw new RowError(409, "not sent: the network refused it in simulation (the price may be past your limit)");
       }
-      return { status: "sent", signature: row.signed!.signature };
+      return { status: "sent", signature: row.signed!.signature, message: "sent, watching" };
     },
   };
 }

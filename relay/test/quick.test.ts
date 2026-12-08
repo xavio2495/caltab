@@ -15,10 +15,14 @@ const nonce = (blockhash: string) =>
 const sends = <T>(value: () => T) => () => ({ send: async () => value() });
 
 async function start() {
-  const chain = { refuses: false, sent: 0 };
+  const chain = { refuses: false, drops: false, sent: 0 };
   const rpc: any = {
     simulateTransaction: sends(() => ({ value: { err: chain.refuses ? "InstructionError" : null } })),
-    sendTransaction: sends(() => (chain.sent++, "sig")),
+    sendTransaction: sends(() => {
+      chain.sent++;
+      if (chain.drops) throw new Error("timeout");
+      return "sig";
+    }),
     getSignatureStatuses: sends(() => ({ value: [null] })),
     getMultipleAccounts: () => ({ send: async () => ({ context: { slot: 1n }, value: [null] }) }),
     getBalance: sends(() => ({ value: 0n })),
@@ -104,5 +108,26 @@ test("a tap the network refuses leaves the button usable", async () => {
   assert.equal((await t.tap()).status, 409);
   assert.equal(t.chain.sent, 0);
   assert.equal(t.server.rows.get(ID)!.status, "signed");
+  t.server.close();
+});
+
+test("a send that fails without an answer may have gone out, and says so", async () => {
+  const t = await start();
+  await t.call("PUT", `/v1/rows/${ID}`, t.order());
+  t.signed();
+  t.chain.drops = true;
+  const answer = await t.tap();
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.message, "may have been sent, watching");
+  assert.equal(t.server.rows.get(ID)!.status, "sent");
+  t.server.close();
+});
+
+test("taps are rate limited like the row pages", async () => {
+  const t = await start();
+  await t.call("PUT", `/v1/rows/${ID}`, t.order());
+  const seen = new Set<number>();
+  for (let i = 0; i < 125; i++) seen.add((await t.tap()).status);
+  assert.deepEqual([...seen], [409, 429]);
   t.server.close();
 });

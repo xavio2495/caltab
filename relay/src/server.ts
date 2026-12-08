@@ -241,6 +241,9 @@ export function relay(
   const used = new Map<string, { minute: number; count: number }>();
   function limit(id: string, k: string) {
     rows.open(id, k);
+    count(id);
+  }
+  function count(id: string) {
     const minute = Math.floor(Date.now() / 60_000);
     const seen = used.get(id);
     if (!seen || seen.minute !== minute) used.set(id, { minute, count: 1 });
@@ -344,6 +347,8 @@ export function relay(
         const [, what, id] = quickPath;
         if (id) {
           if (req.method !== "POST") throw new RowError(405, "method not allowed");
+          quick.check(k);
+          count(`tap:${id}`);
           return send(200, await quick.tap(k, id, testVenue ? rpc : null));
         }
         quick.check(k);
