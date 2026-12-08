@@ -27,16 +27,15 @@ function serve(options: object = {}) {
   };
   // a signed-in person at the site, each from their own address
   let ip = 0;
-  const join = async () => {
-    const who = person();
-    const from = { "x-caltab-proxy": proxy, "x-client-ip": `10.0.0.${++ip}` };
+  const join = async (address = `10.0.0.${++ip}`, who = person()) => {
+    const from = { "x-caltab-proxy": proxy, "x-client-ip": address };
     const { body } = await call("POST", "/v1/auth/challenge", { wallet: who.wallet }, from);
     const done = await call("POST", "/v1/auth/verify", { ticket: body.ticket, signature: who.sign(body.message) }, from);
     const cookie = done.set.split(";")[0];
     const as = (method: string, path: string, body?: unknown) => call(method, path, body, { cookie });
     return { ...who, as, status: done.status, hosted: (method: string, path: string, body?: unknown, more = {}) => call(method, path, body, { authorization: `Bearer ${worker}`, "x-tenant": who.wallet, ...more }) };
   };
-  return { server, call, join };
+  return { server, base, call, join };
 }
 
 const order = (wallet: string, change: object = {}) => ({ wallet, mode: "sign", market: "SOL", side: "buy", units: 1, limitPrice: 60, notBefore: Date.now(), notAfter: Date.now() + 600_000, reduceOnly: false, ...change });
@@ -137,14 +136,46 @@ test("sign-in is limited by address, accounts by number, and a tenant by orders 
   for (let i = 0; i < 20; i++) await from(`9.9.9.${i}`, "wrong");
   assert.equal((await from("3.3.3.3", "wrong")).status, 429);
 
+  // from one address, three new accounts a day; accounts that hold nothing do not fill the relay
+  for (const status of [200, 200, 200, 429]) assert.equal((await join("4.4.4.4")).status, status);
   const ann = await join();
   const bob = await join();
+  for (const who of [ann, bob]) assert.equal((await who.as("POST", "/v1/tokens", { label: "x" })).status, 200);
   assert.equal((await join()).status, 503);
+  // an account that exists signs in whatever the count
+  assert.equal((await join("4.4.4.4", ann)).status, 200);
   assert.equal((await call("GET", "/v1/rows", undefined, { authorization: `Bearer ${worker}`, "x-tenant": person().wallet })).status, 403);
   let last = 200;
   for (let i = 0; i < 51; i++) last = (await ann.as("PUT", `/v1/rows/${String(i).padStart(12, "0")}`, order(ann.wallet))).status;
   assert.equal(last, 429);
   for (let i = 0; i < 21; i++) last = (await bob.as("PUT", `/v1/watches/${String(i).padStart(12, "0")}`, { market: "SOL", condition: "price_above", value: 1, cooldownMinutes: 15, paused: false })).status;
   assert.equal(last, 429);
+  server.close();
+});
+
+test("a retired link stays retired after the account's data is deleted", async () => {
+  const { server, base, join } = serve();
+  const ann = await join();
+  const links = async (who: typeof ann) => [(await who.as("GET", "/v1/quick")).body.url, (await who.as("GET", "/v1/ics")).body.url] as string[];
+  const first = await links(ann);
+  await ann.as("POST", "/v1/links/rotate", { which: "quick" });
+  const second = await links(ann);
+  await ann.as("DELETE", "/v1/me");
+  const back = await join("5.5.5.5", ann);
+  const now = await links(back);
+  for (const old of [...first, ...second]) assert.equal(now.includes(old), false, old);
+  const path = (url: string) => url.slice(url.indexOf("/", 8));
+  assert.equal((await fetch(base + path(first[0]).replace("/quick?", "/quick/rows?"))).status, 404);
+  assert.equal((await fetch(base + path(first[1]))).status, 404);
+  assert.equal((await fetch(base + path(now[0]).replace("/quick?", "/quick/rows?"))).status, 200);
+  server.close();
+});
+
+test("the hosted worker's requests do not use up the dashboard's", async () => {
+  const { server, join } = serve();
+  const ann = await join();
+  for (let i = 0; i < 300; i++) await ann.hosted("GET", "/v1/watches");
+  assert.equal((await ann.hosted("GET", "/v1/watches")).status, 429);
+  assert.equal((await ann.as("GET", "/v1/watches")).status, 200);
   server.close();
 });

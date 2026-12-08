@@ -1,7 +1,7 @@
 // What a hosted relay keeps about a tenant besides orders: its settings, and which of its documents the
 // hosted worker may serve. A document is served only after the worker has found, inside it, the code
 // shown to the tenant here.
-import { randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { RowError } from "./rows.ts";
 
@@ -14,6 +14,8 @@ export type Settings = {
   mcp?: number;
 };
 
+const NEW_A_DAY = 3;
+
 export function tenants(db: DatabaseSync, cap: number) {
   const read = (tenant: string) => {
     const hit = db.prepare("SELECT body FROM tenants WHERE tenant = ?").get(tenant) as { body: string } | undefined;
@@ -23,9 +25,16 @@ export function tenants(db: DatabaseSync, cap: number) {
   return {
     read,
     /** Records a tenant signing in for the first time; refuses once the relay is full. */
-    join(tenant: string) {
+    join(tenant: string, ip: string) {
       if (read(tenant)) return;
-      if ((db.prepare("SELECT count(*) AS n FROM tenants").get() as { n: number }).n >= cap) throw new RowError(503, "this relay is not taking new accounts");
+      // wallets are free, so new accounts are counted by address, and only accounts in use fill the relay
+      const from = createHash("sha256").update(ip).digest("hex");
+      db.prepare("DELETE FROM joins WHERE at < ?").run(Date.now() - 86_400_000);
+      if ((db.prepare("SELECT count(*) AS n FROM joins WHERE ip = ?").get(from) as { n: number }).n >= NEW_A_DAY)
+        throw new RowError(429, "too many new accounts from this address today");
+      const used = ["rows", "watches", "connections", "tokens"].map((t) => `SELECT tenant FROM ${t}`).join(" UNION ");
+      if ((db.prepare(`SELECT count(*) AS n FROM tenants WHERE tenant IN (${used})`).get() as { n: number }).n >= cap) throw new RowError(503, "this relay is not taking new accounts");
+      db.prepare("INSERT INTO joins (ip, at) VALUES (?, ?)").run(from, Date.now());
       write(tenant, { created: Date.now() });
     },
     update(tenant: string, change: Partial<Settings>) {
@@ -45,7 +54,11 @@ export function tenants(db: DatabaseSync, cap: number) {
       this.update(tenant, { agent: { maxNotionalUsd, draftsPerDay, markets } });
       return { agent: read(tenant)!.agent };
     },
-    forget: (tenant: string) => db.prepare("DELETE FROM tenants WHERE tenant = ?").run(tenant),
+    // What was retired stays retired: an account made afresh must not bring back an old link or AI sign-in.
+    retire(tenant: string) {
+      const { ics = 0, quick = 0, mcp = 0 } = read(tenant) ?? {};
+      write(tenant, { created: Date.now(), ics: ics + 1, quick: quick + 1, mcp: mcp + 1 });
+    },
   };
 }
 

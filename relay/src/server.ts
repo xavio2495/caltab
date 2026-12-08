@@ -388,10 +388,7 @@ export function relay(
     }
     for (const table of ["watches", "fired", "drafts", "hedges", "policy", "connections", "events", "tokens", "sessions"])
       store.prepare(`DELETE FROM ${table} WHERE tenant = ?`).run(tenant);
-    // its AI sign-ins must not come back to life with a fresh account
-    const mcp = (settings.read(tenant)?.mcp ?? 0) + 1;
-    settings.forget(tenant);
-    settings.update(tenant, { mcp });
+    settings.retire(tenant);
     return { removed, kept };
   }
 
@@ -564,9 +561,9 @@ export function relay(
         if (proxySecret && timingSafeEqual(sha(given), sha(proxySecret))) return String(req.headers["x-client-ip"] ?? "");
         return String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() || (req.socket.remoteAddress ?? "");
       };
-      // a hosted tenant's own allowance; the home tenant is the operator's
-      const busy = (who: string) => {
-        if (who !== home) count(`tenant:${who}`, 300);
+      // a hosted tenant's own allowance, the hosted worker's apart from the rest; the home tenant is the operator's
+      const busy = (who: string, by = "tenant") => {
+        if (who !== home) count(`${by}:${who}`, 300);
       };
       // a browser sends the cookie by itself, so a change must also come from the site's own pages
       const fromSite = () => {
@@ -580,7 +577,7 @@ export function relay(
         if (url.pathname === "/v1/auth/challenge") return send(200, users.challenge(body?.wallet));
         if (url.pathname === "/v1/auth/verify") {
           const { wallet, cookie } = users.signIn(body?.ticket, body?.signature);
-          settings.join(wallet);
+          settings.join(wallet, caller());
           res.setHeader("set-cookie", cookie);
           return send(200, { wallet });
         }
@@ -631,7 +628,7 @@ export function relay(
         if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tenant)) throw new RowError(400, "x-tenant names the wallet to act for");
         // on a hosted relay only wallets that have signed in exist
         if (users && tenant !== home && !settings.read(tenant)) throw new RowError(403, "this wallet has not signed in on the site");
-        busy(tenant);
+        busy(tenant, is(wantWorker) ? "worker" : "tenant");
         if (is(wantMcp)) {
           const current = String(settings.read(tenant)?.mcp ?? 0);
           if (url.pathname === "/v1/mcp-version" && method === "GET") return send(200, { version: current });
