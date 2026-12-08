@@ -1,0 +1,204 @@
+// Hosted mode: one worker serving many owners. The relay lists their connections; each is served only
+// while it carries its one-time code, and nothing is written to it before the code matches.
+import { createHmac, constants, privateDecrypt } from "node:crypto";
+import { calendar, type Calendar } from "./calendar.ts";
+import { api, oneTick, sheets, type Sheets } from "./google.ts";
+import { client, type Call } from "./notion.ts";
+import { notionSurface, setupNotion } from "./notion-surface.ts";
+import type { Relay } from "./orders-core.ts";
+import { relayClient } from "./relay.ts";
+import { runSurface } from "./runner.ts";
+import { ensure } from "./setup.ts";
+import { tick } from "./sync.ts";
+
+export type Connection = {
+  id: string;
+  tenant: string;
+  kind: "sheet" | "calendar" | "notion";
+  ref: string;
+  code: string;
+  nextAt?: number | null;
+  lastTickAt?: number | null;
+  tokenBox?: string;
+};
+
+const ACTIVE_MS = 60_000;
+const IDLE_MS = 5 * 60_000;
+const LONGEST_WAIT_MS = 30 * 60_000;
+const OPEN = ["pending", "signed", "sent"];
+
+class NotProven extends Error {}
+
+export type Deps = {
+  /** lists every owner's connections: asked with no tenant */
+  registry: Relay;
+  relayFor(tenant: string): Relay;
+  sheets(ref: string): Sheets;
+  /** `owner` is who proved the calendar, the only person whose event titles are read as orders */
+  calendar(ref: string, key: string, owner: string): Calendar;
+  events(calendarId: string, query: string): Promise<any[]>;
+  notion(connection: Connection): Call;
+  /** runs one proven sheet, or one proven Notion page */
+  runSheet(s: Sheets, relay: Relay, cal: Calendar | null, ref: string): Promise<void>;
+  runNotion(c: Connection, call: Call, owner: string, relay: Relay, cal: Calendar | null): Promise<void>;
+  now(): number;
+};
+
+const line = (code: string) => `Caltab code ${code}`;
+
+/** Who proved it ("" for a sheet, where editing it is the proof). Throws NotProven. */
+async function prove(d: Deps, c: Connection): Promise<string> {
+  if (c.kind === "sheet") {
+    // a missing tab is a 400 from Google, which is also "not there yet"
+    const [cell] = await d.sheets(c.ref).get(["'Caltab code'!A1"]).catch((e) => (e.status === 400 ? [[]] : Promise.reject(e)));
+    if (String(cell[0]?.[0] ?? "").trim() !== c.code) throw new NotProven(`add a tab named "Caltab code" and put ${c.code} in A1`);
+    return "";
+  }
+  if (c.kind === "calendar") {
+    const found = (await d.events(c.ref, line(c.code))).find(
+      // an invitation from outside also lands in a calendar: only one made on this calendar counts
+      (e) => e.summary?.trim() === line(c.code) && e.status !== "cancelled" && e.organizer?.self === true && !e.attendees?.length && e.creator?.email,
+    );
+    if (!found) throw new NotProven(`create an event titled "${line(c.code)}" in this calendar`);
+    return found.creator.email;
+  }
+  const call = d.notion(c);
+  const { results } = await call("GET", `/blocks/${encodeURIComponent(c.ref)}/children?page_size=100`);
+  const found = results.find((b: any) => {
+    const text = (b[b.type]?.rich_text ?? []).map((t: any) => t.plain_text).join("").trim();
+    return text === line(c.code) && b.created_by?.id && b.created_by.id === b.last_edited_by?.id;
+  });
+  if (!found) throw new NotProven(`add the line "${line(c.code)}" near the top of the page`);
+  return found.created_by.id;
+}
+
+/** What the dashboard may show: never an upstream body, which can quote cells. */
+export function shown(e: any): string {
+  if (e instanceof NotProven) return e.message;
+  const message = String(e?.message ?? "");
+  if (message.startsWith("the sheet already has its own tab")) return message.slice(0, 300);
+  if (e?.status === 403 || e?.status === 404 || /^notion 40[134]$/.test(message)) return "cannot open it: check that it is shared with Caltab, with edit rights";
+  if (e?.status === 429 || message === "notion 429") return "the service's quota is used up for now; it is retried";
+  return `refresh failed${e?.status ? ` (${e.status})` : ""}; it is retried`;
+}
+
+export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
+  const busy = new Set<string>(); // tenants still running: two ticks of one sheet would flip the same cell
+  const failures = new Map<string, number>();
+
+  async function serveTenant(tenant: string, list: Connection[]) {
+    const relay = d.relayFor(tenant);
+    const proven = new Map<Connection, string>();
+    const errors = new Map<Connection, string>();
+    const attempt = async (c: Connection, work: () => Promise<void>) => {
+      try {
+        await work();
+      } catch (e) {
+        errors.set(c, shown(e));
+        // the id only: messages can carry what the owner typed
+        console.error(`connection ${c.id}: ${e instanceof NotProven ? "not proven" : ((e as any)?.status ?? "failed")}`);
+      }
+    };
+    for (const c of list) await attempt(c, async () => void proven.set(c, await prove(d, c)));
+
+    // the relay refuses a second owner of the same thing, who is then not served
+    const claimed: [Connection, string][] = [];
+    for (const [c, owner] of proven)
+      await attempt(c, async () => {
+        await relay(`/v1/connections/${c.id}`, "PUT", { status: "active", ...(owner && { owner }) });
+        claimed.push([c, owner]);
+      });
+
+    const of = (kind: Connection["kind"]) => claimed.filter(([c]) => c.kind === kind);
+    const [cal] = of("calendar");
+    const workspaces = [...of("sheet"), ...of("notion")];
+    // one calendar serves one workspace, the first: two would remove each other's events
+    for (const [i, [c, owner]] of workspaces.entries())
+      await attempt(c, async () => {
+        const events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
+        if (c.kind === "sheet") await d.runSheet(oneTick(d.sheets(c.ref)), relay, events, c.ref);
+        else await d.runNotion(c, d.notion(c), owner, relay, events);
+      });
+    if (cal && !workspaces.length) errors.set(cal[0], "connected; it needs a sheet or a Notion page to work with");
+
+    const active = await relay("/v1/rows").then((r) => r.rows.some((x: any) => OPEN.includes(x.status)), () => false);
+    const now = d.now();
+    for (const c of list) {
+      const error = errors.get(c) ?? "";
+      const failed = error && !(cal?.[0] === c && !workspaces.length);
+      const count = failed ? (failures.get(c.id) ?? 0) + 1 : 0;
+      failures.set(c.id, count);
+      // waiting for a code is retried every minute; other failures back off
+      const unproven = !claimed.some(([x]) => x === c);
+      const wait = count ? (unproven && count < 30 ? ACTIVE_MS : Math.min(ACTIVE_MS * 2 ** (count - 1), LONGEST_WAIT_MS)) : active ? ACTIVE_MS : IDLE_MS;
+      await relay(`/v1/connections/${c.id}`, "PUT", {
+        status: unproven ? "pending" : failed ? "error" : "active",
+        lastTickAt: now,
+        // a little early, so a tick that comes once a minute is not skipped by seconds
+        nextAt: now + wait - 5_000,
+        error,
+      }).catch((e) => e.status === 404 || console.error(`connection ${c.id}: status not saved`));
+    }
+  }
+
+  return async function run() {
+    const { connections } = (await d.registry("/v1/connections")) as { connections: Connection[] };
+    const tenants = new Map<string, Connection[]>();
+    for (const c of connections) tenants.set(c.tenant, [...(tenants.get(c.tenant) ?? []), c]);
+    const now = d.now();
+    const oldest = (list: Connection[]) => Math.min(...list.map((c) => c.lastTickAt ?? 0));
+    const due = [...tenants]
+      .filter(([tenant, list]) => !busy.has(tenant) && list.some((c) => (c.nextAt ?? 0) <= now))
+      .sort((a, b) => oldest(a[1]) - oldest(b[1]));
+
+    const started = Date.now();
+    // what does not start in time is served first next minute
+    const lane = async () => {
+      for (let next = due.shift(); next && Date.now() - started < budgetMs; next = due.shift()) {
+        const [tenant, list] = next;
+        busy.add(tenant);
+        const work = serveTenant(tenant, list)
+          .catch(() => console.error("a tenant's refresh failed"))
+          .finally(() => busy.delete(tenant));
+        // a stuck one gives up its lane, and stays busy until it ends
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([work, new Promise((done) => (timer = setTimeout(done, budgetMs)))]);
+        clearTimeout(timer);
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, lane));
+  };
+}
+
+/** The Notion token as the dashboard sealed it to this worker's public key. */
+export const openBox = (box: string, privateKey: string) =>
+  privateDecrypt({ key: privateKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, Buffer.from(box, "base64")).toString("utf8");
+
+export function realDeps(relayUrl: string, token: string, boxKey: string): Deps {
+  const calls = new Map<string, Call>(); // one pacer per token
+  const notionCall = (c: Connection) => {
+    if (!boxKey || !c.tokenBox) throw new Error("no Notion token for this connection");
+    let call = calls.get(c.tokenBox);
+    if (!call) calls.set(c.tokenBox, (call = client(openBox(c.tokenBox, boxKey))));
+    return call;
+  };
+  return {
+    registry: relayClient(relayUrl, token),
+    relayFor: (tenant) => relayClient(relayUrl, token, { "x-tenant": tenant }),
+    sheets,
+    calendar: (ref, key, owner) => calendar(ref, key, undefined, owner),
+    events: async (id, q) =>
+      (await api("GET", `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(id)}/events?q=${encodeURIComponent(q)}&singleEvents=true&maxResults=20`)).items,
+    notion: notionCall,
+    async runSheet(s, relay, cal, ref) {
+      await ensure(s);
+      await tick(s, relay, cal, false, `https://docs.google.com/spreadsheets/d/${ref}`);
+    },
+    async runNotion(c, call, owner, relay, cal) {
+      // stable across restarts, and different for every owner's page
+      const secret = createHmac("sha256", boxKey).update(`caltab-notion-mark:${c.tenant}:${c.ref}`).digest("base64url");
+      await runSurface(notionSurface(call, await setupNotion(call, c.ref, secret), owner, secret), relay, cal, Date.now());
+    },
+    now: Date.now,
+  };
+}
