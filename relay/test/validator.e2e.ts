@@ -428,3 +428,35 @@ test("a sign-at-time row can only run once, and its deposit comes back after the
   assert.equal((await send((await partiallySignTransaction([owner.keyPair], { messageBytes: bytes as never, signatures: { [owner.address]: null } })) as Transaction)).err, null);
   assert.equal((await rpc.getBalance(account, { commitment: "confirmed" }).send()).value, 0n);
 });
+
+test("a tap row stays put until tapped, then fills; a cancelled one cannot be tapped", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const market = await generateKeyPairSigner();
+  await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 59 }] }), { testVenue: venue, rpc }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const auth = { authorization: `Bearer ${token}` };
+  const k = new URL(((await (await fetch(`${base}/v1/quick`, { headers: auth })).json()) as any).url).searchParams.get("k");
+  const make = async (id: string) => {
+    const start = Number(await chainTime()) - 30;
+    await fetch(`${base}/v1/rows/${id}`, { method: "PUT", headers: auth, body: JSON.stringify({ wallet: owner.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 600) * 1000, mode: "tap", reduceOnly: false }) });
+    const { nonceAccount, nonce } = await createNonce(id);
+    const transaction = wire(await partiallySignTransaction([owner.keyPair], await buildTransaction(server.rows.get(id)!, venue, { nonceAccount, nonce })));
+    const key = new URL(server.rows.list().find((r) => r.id === id)!.link!).searchParams.get("k");
+    assert.equal((await fetch(`${base}/signed/${id}?k=${key}`, { method: "POST", body: JSON.stringify({ transaction, nonceAccount, nonce }) })).status, 200);
+    return nonceAccount;
+  };
+  await make("eeeeeeeeee01");
+  const second = await make("eeeeeeeeee02");
+  for (let i = 0; i < 3; i++) await tick(server.rows, rpc, venue);
+  assert.equal(server.rows.get("eeeeeeeeee01")!.status, "signed");
+  assert.equal((await fetch(`${base}/quick/tap/eeeeeeeeee01?k=${k}`, { method: "POST" })).status, 200);
+  await until("filled", async () => (await tick(server.rows, rpc, venue), server.rows.get("eeeeeeeeee01")!.status === "filled"));
+  await sendNow([getAdvanceNonceAccountInstruction({ nonceAccount: second, nonceAuthority: owner })]);
+  let ahead = Math.floor(Date.now() / 1000);
+  await until("cancelled", async () => (await tick(server.rows, rpc, venue, (ahead += 31)), server.rows.get("eeeeeeeeee02")!.status === "cancelled"));
+  assert.equal((await fetch(`${base}/quick/tap/eeeeeeeeee02?k=${k}`, { method: "POST" })).status, 409);
+  server.close();
+});
