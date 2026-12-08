@@ -9,6 +9,7 @@ import type { Relay } from "./orders-core.ts";
 import { relayClient } from "./relay.ts";
 import { runSurface } from "./runner.ts";
 import { ensure } from "./setup.ts";
+import { snapshot } from "./snapshot.ts";
 import { tick } from "./sync.ts";
 
 export type Connection = {
@@ -116,7 +117,7 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
     for (const [i, [c, owner]] of workspaces.entries())
       await attempt(c, async () => {
         const events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
-        if (c.kind === "sheet") await d.runSheet(oneTick(d.sheets(c.ref)), relay, events, c.ref);
+        if (c.kind === "sheet") await d.runSheet(snapshot(oneTick(d.sheets(c.ref))), relay, events, c.ref);
         else await d.runNotion(c, d.notion(c), owner, relay, events);
       });
     if (cal && !workspaces.length) errors.set(cal[0], "connected; it needs a sheet or a Notion page to work with");
