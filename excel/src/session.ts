@@ -1,5 +1,5 @@
 // One refresh: the worker's tick over this workbook, then what the functions show.
-import { LAYOUT as L } from "../../worker/template/template.ts";
+import { CONTENT, LAYOUT as L } from "../../worker/template/template.ts";
 import type { Cell, Sheets } from "../../worker/src/google.ts";
 import type { Relay } from "../../worker/src/orders.ts";
 import { restore } from "../../worker/src/sensitivity.ts";
@@ -9,6 +9,31 @@ import type { Market, Snapshot } from "./functions.ts";
 // Live data the Google Sheet's formulas read. Here the functions hold it in memory, and
 // writing it every refresh would wipe the undo history.
 const UNREAD = new Set([L.meta, L.markets, L.positions, L.accounts]);
+
+// Tabs the shared tick writes to that "Create tabs" does not make, so any here may be the user's own.
+const NOT_MADE_HERE = ["Odds", "Intents", "Watches", "Alerts", "Policy"];
+
+/** The workbook without those of them that lack our headings: the tick then neither reads nor writes them. */
+function ours(sheets: Sheets): Sheets {
+  return {
+    ...sheets,
+    async meta(fields) {
+      const all = await sheets.meta(fields);
+      const kept = [];
+      for (const tab of all.sheets) {
+        // Excel tab names ignore case
+        const name = NOT_MADE_HERE.find((t) => t.toLowerCase() === tab.properties.title.toLowerCase());
+        if (name) {
+          const [range, [want]] = CONTENT.find(([r]) => r.startsWith(`${name}!A1`))!;
+          const [got] = await sheets.get([range]);
+          if (want.some((heading, i) => got[0]?.[i] !== heading)) continue;
+        }
+        kept.push(tab);
+      }
+      return { ...all, sheets: kept };
+    },
+  };
+}
 
 export function session(sheets: Sheets, relay: () => Relay, bound: () => boolean) {
   let snapshot: Snapshot | null = null;
@@ -46,7 +71,7 @@ export function session(sheets: Sheets, relay: () => Relay, bound: () => boolean
     };
     // Excel is testnet only
     await sheets.set([["Settings!B3", [["testnet"]]]]);
-    const quiet: Sheets = { ...sheets, set: (data, input) => sheets.set(data.filter(([range]) => !UNREAD.has(range)), input) };
+    const quiet: Sheets = { ...ours(sheets), set: (data, input) => sheets.set(data.filter(([range]) => !UNREAD.has(range)), input) };
     await tick(quiet, capture, null, false, "", null, "excel");
     const [names, hedges] = await sheets.get(["Drivers!A2:A51", "Drivers!K2:O51"]);
     // the model's drivers too; one of the same name in Drivers wins
