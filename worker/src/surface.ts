@@ -1,6 +1,17 @@
 // What a place the user works in (Notion, a spreadsheet) gives the core and gets back.
 // The core computes everything; a surface only reads the owner's input and shows results.
-// Times are Unix milliseconds. null means "no value", never zero.
+// Plain data only: no ranges, no spreadsheet types. Times are Unix milliseconds; null means
+// "no value", never zero. Every item has a stable id so a surface can update it in place:
+// market symbol; wallet + subaccount + market; model cell name; driver name; order id.
+//
+// State between ticks lives with the item it describes, not in the worker. For the owner check a
+// surface stores `ownerMark(...)` on the item: only the worker can make it, so nobody else who can
+// edit the item can pass their words off as the owner's.
+import { createHmac } from "node:crypto";
+
+/** Proof that these words were the owner's when the worker last saw them. */
+export const ownerMark = (secret: string, itemId: string, words: string, window?: { from: number; to: number }) =>
+  createHmac("sha256", secret).update(JSON.stringify(["caltab-owner", itemId, words, window?.from ?? null, window?.to ?? null])).digest("base64url");
 
 /** One named cell of the user's model. */
 export type ModelCell = {
@@ -43,6 +54,7 @@ export type MarketView = { symbol: string; mark: number | null; index: number | 
 
 export type PositionView = {
   wallet: string;
+  subaccount: number;
   market: string;
   size: number | null;
   entry: number | null;
@@ -81,7 +93,7 @@ export type OrderView = {
 export type AuditLine = { id: string; verdict: string; tx: string; memo: string };
 
 /** What was understood from one intent, and the order made from it. */
-export type Answer = { id: string; readback: string; status: string; rowId?: string; link?: string; tx?: string };
+export type Answer = { readback: string; status: string; rowId?: string; link?: string; tx?: string };
 
 export type Published = {
   asOf: number;
@@ -90,7 +102,6 @@ export type Published = {
   hedges: HedgeResult[];
   orders: OrderView[];
   audit: AuditLine[];
-  answers: Answer[];
 };
 
 export interface Surface {
@@ -98,13 +109,18 @@ export interface Surface {
   name: string;
   settings(): Promise<Settings>;
   model(): Promise<ModelCell[]>;
+  /** Only the owner's words: the item was made by the owner, and written by the owner or unchanged since its mark. */
   intents(): Promise<Intent[]>;
+  /**
+   * Writes one intent's readback, called after any order it made exists on the relay. With a rowId
+   * the "create" tick is cleared in the same write. Order ids are derived from the intent, so a
+   * repeat after a failure orders nothing twice. Never write to an item that failed the owner check.
+   */
+  answer(id: string, answer: Answer): Promise<void>;
   /** drivers whose "place the hedge" the owner ticked */
   placements(): Promise<string[]>;
-  /**
-   * Shows the results, writing only what changed. For an answer with a rowId, the "create" tick is
-   * cleared in the same write that records the rowId; ticked placements are cleared here too.
-   * A repeat is harmless: order ids are derived from the intent, so nothing is ordered twice.
-   */
+  /** clears that tick, saying what came of it; called after the order exists */
+  clearPlacement(driver: string, note: string, rowId?: string): Promise<void>;
+  /** shows the results, writing only what changed */
   publish(state: Published): Promise<void>;
 }
