@@ -12,6 +12,12 @@ services:
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       WATCH_RPC_URL: ${WATCH_RPC_URL:-}
       SOLANA_WS_URL: ${SOLANA_WS_URL:-}
+      # only for bonded orders: the separate keeper service, which alone holds the keeper key
+      KEEPER_URL: ${KEEPER_URL:-}
+      KEEPER_TOKEN: ${KEEPER_TOKEN:-}
+      KEEPER_ADDRESS: ${KEEPER_ADDRESS:-}
+      DUTY_PROGRAM: ${DUTY_PROGRAM:-}
+      KEEPER_PAYOUT_LAMPORTS: ${KEEPER_PAYOUT_LAMPORTS:-}
       # only for an AI agent's tools (the mcp/ server): a second token and its limits
       RELAY_AGENT_TOKEN: ${RELAY_AGENT_TOKEN:-}
       AGENT_WALLET: ${AGENT_WALLET:-}

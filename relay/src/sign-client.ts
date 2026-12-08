@@ -17,13 +17,15 @@ async function call(path: string, body?: object) {
 
 async function sign(wallet: any, step: Step, bytes: Uint8Array) {
   const [transaction] = await signAll(wallet, step.row.wallet, [bytes]);
+  if (step.step === "bond") throw new Error("internal: a bond signs two transactions");
   if (step.step === "order") await call(`/signed/${id}`, { transaction, nonceAccount: step.nonceAccount, nonce: step.nonce });
   else await call(`/sign/${id}`, { transaction, blockhash: step.blockhash, lastValidBlockHeight: step.lastValidBlockHeight });
 }
 
 async function show(message = "") {
   const step: Step = await call(`/sign/${id}/step`);
-  const { title, lines, problems, bytes } = await plan(step);
+  const planned = await plan(step);
+  const { title, lines, problems, bytes } = planned;
   const out = document.getElementById("out");
   document.getElementById("title").textContent = title;
   out.replaceChildren();
@@ -37,7 +39,10 @@ async function show(message = "") {
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
-        await sign(wallet, step, bytes);
+        if (step.step === "bond") {
+          const [open, landing] = await signAll(wallet, step.row.wallet, [(planned as { open: Uint8Array }).open, bytes]);
+          await call(`/signed/${id}`, { open, landing, nonceAccount: step.nonceAccount, nonce: step.nonce, blockhash: step.blockhash, lastValidBlockHeight: step.lastValidBlockHeight });
+        } else await sign(wallet, step, bytes);
         // give the network a moment before asking what comes next
         await new Promise((r) => setTimeout(r, 3000));
         await show("Signed.");

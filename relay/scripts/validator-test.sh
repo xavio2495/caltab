@@ -18,10 +18,12 @@ fi
 VENUE_SO=testvenue/target/deploy/caltab_test_venue.so
 (cd testvenue && CARGO_BUILD_JOBS=2 cargo build-sbf >/dev/null)
 export VENUE_ID=$(solana address -k testvenue/target/deploy/caltab_test_venue-keypair.json)
+(cd ../guard && CARGO_BUILD_JOBS=4 cargo build-sbf >/dev/null)
+export DUTY_ID=$(solana address -k ../guard/target/deploy/caltab_duty-keypair.json)
 
 LEDGER=$(mktemp -d "$TMPDIR/ledger.XXXXXX")
 timeout 400 solana-test-validator --reset --quiet --ledger "$LEDGER" --limit-ledger-size 10000 \
-  --rpc-port 18899 --faucet-port 19900 --bpf-program "$LIGHTHOUSE" "$TMPDIR/lighthouse.so" --bpf-program "$VENUE_ID" "$VENUE_SO" \
+  --rpc-port 18899 --faucet-port 19900 --bpf-program "$LIGHTHOUSE" "$TMPDIR/lighthouse.so" --bpf-program "$VENUE_ID" "$VENUE_SO" --bpf-program "$DUTY_ID" ../guard/target/deploy/caltab_duty.so \
   >"$LEDGER.log" 2>&1 9>&- &
 VALIDATOR=$!
 trap 'kill $VALIDATOR 2>/dev/null; wait $VALIDATOR 2>/dev/null; rm -rf "$LEDGER" "$LEDGER.log"' EXIT

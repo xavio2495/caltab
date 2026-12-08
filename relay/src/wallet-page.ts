@@ -26,11 +26,12 @@ export function table(lines: string[][]) {
   return node;
 }
 
-// one signature slot, empty, in front of the message
+// an empty slot for each signature the message asks for, in front of it
 const unsigned = (message: Uint8Array) => {
-  const tx = new Uint8Array(65 + message.length);
-  tx[0] = 1;
-  tx.set(message, 65);
+  const signers = message[message[0] & 0x80 ? 1 : 0];
+  const tx = new Uint8Array(1 + 64 * signers + message.length);
+  tx[0] = signers;
+  tx.set(message, 1 + 64 * signers);
   return tx;
 };
 

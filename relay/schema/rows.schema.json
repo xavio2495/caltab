@@ -27,7 +27,7 @@
         "limitPrice": { "type": "number", "exclusiveMinimum": 0, "description": "USD, near the mark when the row is put" },
         "notBefore": { "type": "integer", "description": "Unix ms" },
         "notAfter": { "type": "integer", "description": "Unix ms, at least 300 s after notBefore" },
-        "mode": { "enum": ["sign", "presigned", "tap"] },
+        "mode": { "enum": ["sign", "presigned", "tap", "bonded"], "description": "bonded: pre-signed and backed by a keeper's bond; only where a keeper is configured, and the window must be ahead" },
         "reduceOnly": { "type": "boolean" },
         "maxUnits": { "type": "number", "exclusiveMinimum": 0, "description": "Per-row cap" }
       }
@@ -40,6 +40,7 @@
         "status": { "enum": ["pending", "signed", "sent", "filled", "missed", "cancelled"] },
         "link": { "type": "string", "description": "Absolute review and sign URL" },
         "source": { "const": "agent", "description": "Made by an AI agent or a watch. Such rows also carry wallet, market, side, units, limitPrice, notBefore, notAfter and reduceOnly, because no sheet holds them yet" },
+        "duty": { "type": "object", "description": "Bonded rows: {account, payout (lamports), state: open | landed | late | early | cancelled | claimed | released | spent}" },
         "ran": { "const": true, "description": "Present only when the order ran on chain but no fill was read: show that, not just the status" },
         "account": { "type": "string", "description": "With ran: the account only a run of this order creates" },
         "fill": {

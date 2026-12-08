@@ -15,9 +15,12 @@ import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
 import { agentMay, checkAgent, drafts, type Agent } from "./agent.ts";
 import { watchStore } from "./watches.ts";
+import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
+import { DUTY_SIZE, poolAddress, readPool } from "./duty.ts";
+import { keeperClient } from "./keeper-client.ts";
 import { quickTrade } from "./quick.ts";
 import { RowError, rowStore } from "./rows.ts";
-import { findFill, run } from "./watch.ts";
+import { dutyState, findFill, run, type Bonded } from "./watch.ts";
 import { account, markets } from "./state.ts";
 
 const PHOENIX = process.env.PHOENIX_API_URL || "https://perp-api.phoenix.trade";
@@ -53,6 +56,8 @@ export function relay(
     rowLimit = 120,
     // a second, narrower token for an AI agent's tools
     agent = null as Agent | null,
+    // the keeper service, when bonded rows are offered
+    bonded = null as Bonded | null,
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
@@ -60,7 +65,7 @@ export function relay(
   if (agent) checkAgent(agent, token);
   const wantAgent = agent && sha(`Bearer ${agent.token}`);
   if (builder) address(builder); // refuse to start with a malformed code
-  const rows = rowStore(db, linkSecret, publicUrl, bandPct);
+  const rows = rowStore(db, linkSecret, publicUrl, bandPct, bonded !== null);
   const ics = icsFeed(linkSecret, publicUrl, rows.schedule, icsFeedVersion);
   const agentDrafts = drafts(rows, agent);
   const watches = watchStore(rows, agentDrafts);
@@ -127,6 +132,7 @@ export function relay(
     if (method !== "POST") throw new RowError(405, "method not allowed");
     const row = rows.open(id, k);
     if (row.mode === "sign" || row.status !== "pending") throw new RowError(409, `a ${row.mode} row that is ${row.status}`);
+    if (row.mode === "bonded") return open(row, await json(req));
     const { transaction, nonceAccount, nonce } = (await json(req)) ?? {};
     if (!testVenue) throw new RowError(409, "no testnet venue");
     if (![transaction, nonceAccount, nonce].every((v) => typeof v === "string")) throw new RowError(400, "transaction, nonceAccount and nonce are required");
@@ -144,28 +150,83 @@ export function relay(
     return { status: "signed" };
   }
 
+  // A bonded order: the relay checks both transactions, then asks the keeper to accept the duty.
+  async function open(row: ReturnType<typeof rows.open>, body: any) {
+    if (!testVenue || !bonded || !rpc) throw new RowError(409, "bonded orders are not offered here");
+    const { open: opening, landing, nonceAccount, nonce, blockhash: hash, lastValidBlockHeight } = body ?? {};
+    const latest = { blockhash: hash, lastValidBlockHeight };
+    const good = async () => {
+      if (nonceAccount !== (await nonceAddress(row.wallet, row.id))) return false;
+      const decode = (wire: string) => getTransactionDecoder().decode(getBase64Encoder().encode(wire));
+      return (await carries(decode(opening), await openTransaction(row, testVenue, bonded, nonceAccount, nonce, latest), row.wallet)) &&
+        (await carries(decode(landing), await landTransaction(row, testVenue, bonded, nonceAccount, nonce), row.wallet));
+    };
+    if (!(await good().catch(() => false))) throw new RowError(400, "not this row's bonded order signed by its wallet");
+    const { duty } = await accounts(row, bonded, nonceAccount, nonce);
+    // When the opening can no longer land, by this relay's own reading: the request's word is not signed.
+    const openUntil = String((await rpc!.getBlockHeight({ commitment: "confirmed" }).send()) + 160n);
+    // stored first: if the keeper's answer is lost, the duty on chain is still followed
+    const stored = { status: "signed", duty: { account: duty as string, payout: bonded.payout, state: "open", openUntil }, signed: { wire: landing, nonceAccount, nonce, signature: "" as Signature } };
+    if (!rows.save(row.id, "pending", stored, row.v)) throw new RowError(409, "row changed");
+    try {
+      await bonded.ask("/accept", { row, nonceAccount, open: opening, landing, blockhash: hash, lastValidBlockHeight });
+    } catch (e) {
+      // Only the keeper's own refusal means nothing was sent. After a timeout or a lost answer the duty
+      // may be opening, and dropping the order then would let it be claimed as never sent.
+      const status = (e as { status?: number }).status;
+      if (!status || status < 400 || status >= 500) return { status: "signed", note: "waiting to see the bond on chain" };
+      rows.save(row.id, "signed", { status: "pending", duty: undefined, signed: undefined }, row.v);
+      throw new RowError(409, `the keeper did not accept: ${(e as Error).message}`);
+    }
+    return { status: "signed" };
+  }
+
   // What the signing page should do next for a pre-signed row.
   async function nextStep(id: string, k: string) {
     const row = rows.open(id, k);
     if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
     if (row.mode === "sign") return refundStep(row);
     const nonceAccount = await nonceAddress(row.wallet, row.id);
-    const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue, nonceAccount };
+    const bond = row.mode === "bonded" && bonded ? { program: bonded.program, keeper: bonded.keeper, venue: bonded.venue, payout: row.duty?.payout ?? bonded.payout } : undefined;
+    const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue, nonceAccount, ...(bond && { bond, nonce: row.signed?.nonce }) };
     const open = row.status === "pending" && Date.now() / 1000 < row.notAfter;
     const live = row.status === "signed" || row.status === "sent";
     const account = await fetchMaybeNonce(rpc, nonceAccount, { commitment: "confirmed" });
     if (!open && !live && !account.exists) return { ...base, step: "done" as const };
     const { value } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
     const latest = { blockhash: value.blockhash, lastValidBlockHeight: String(value.lastValidBlockHeight) };
+    // a payout comes first: returning the deposit would destroy the proof that the order was never sent
+    if (bond && !live && !open && row.duty && row.signed && (await claimable(row))) return { ...base, ...latest, step: "claim" as const };
+    if (bond && open && account.exists) {
+      const pool = await rpc.getAccountInfo(await poolAddress(bond.program as Address, bond.keeper as Address, bond.venue as Address), { encoding: "base64", commitment: "confirmed" }).send();
+      if (!pool.value) throw new RowError(409, "the keeper has no bond pool");
+      const fee = readPool(getBase64Encoder().encode(pool.value.data[0]) as Uint8Array).fee;
+      const rent = await rpc.getMinimumBalanceForRentExemption(DUTY_SIZE).send();
+      return { ...base, ...latest, step: "bond" as const, nonce: account.data.blockhash as string, feeLamports: String(fee), dutyRentLamports: String(rent) };
+    }
     if (live) return { ...base, ...latest, step: "cancel" as const };
     // the row is over: its nonce account still holds the user's deposit
     if (!open) {
       const { value: lamports } = await rpc.getBalance(nonceAccount, { commitment: "confirmed" }).send();
-      return { ...base, ...latest, step: "reclaim" as const, lamports: String(lamports) };
+      // a finished bond's account is closed in the same step, returning its deposit too
+      const state = bond && row.duty ? (await dutyState(rpc, row.duty.account))?.state : undefined;
+      const closes = state && ["landed", "claimed", "cancelled", "released"].includes(state) ? row.duty!.account : undefined;
+      return { ...base, ...latest, step: "reclaim" as const, lamports: String(lamports), ...(closes && { closes }) };
     }
     if (account.exists) return { ...base, step: "order" as const, nonce: account.data.blockhash as string };
     const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(getNonceSize())).send();
     return { ...base, ...latest, step: "setup" as const, lamports: String(lamports) };
+  }
+
+  // Late or early on record, or never sent: the window is over and the nonce still unspent.
+  async function claimable(row: ReturnType<typeof rows.open>) {
+    const duty = await dutyState(rpc!, row.duty!.account);
+    if (!duty) return false;
+    if (duty.state === "late" || duty.state === "early") return true;
+    if (duty.state !== "open" || (await rpc!.getAccountInfo(address(row.signed!.nonceAccount), { encoding: "base64", commitment: "confirmed" }).send()).value === null) return false;
+    const held = await fetchMaybeNonce(rpc!, address(row.signed!.nonceAccount), { commitment: "confirmed" });
+    const clock = chainTime ? await chainTime() : Number((await fetchSysvarClock(rpc!, { commitment: "confirmed" })).unixTimestamp);
+    return held.exists && held.data.blockhash === row.signed!.nonce && clock > Number(duty.instant + duty.sla);
   }
 
   // A sign-at-time row's run-once deposit goes back once nothing offered for it can run.
@@ -185,7 +246,7 @@ export function relay(
   // A signed nonce setup, cancel or deposit return comes back: it must be exactly what the page was given.
   async function submit(id: string, k: string, req: IncomingMessage) {
     const next = await nextStep(id, k);
-    if (next.step === "order" || next.step === "done") throw new RowError(409, `nothing to submit, next is ${next.step}`);
+    if (next.step === "order" || next.step === "bond" || next.step === "done") throw new RowError(409, `nothing to submit, next is ${next.step}`);
     const { transaction, blockhash, lastValidBlockHeight } = (await json(req)) ?? {};
     const good = async () => {
       const asked = { ...next, blockhash, lastValidBlockHeight };
@@ -442,8 +503,20 @@ if (import.meta.main) {
         markets: process.env.AGENT_MARKETS?.split(",") ?? null,
       }
     : null;
+  const { KEEPER_URL, KEEPER_TOKEN, KEEPER_ADDRESS, DUTY_PROGRAM } = process.env;
+  const bonded: Bonded | null = KEEPER_URL && KEEPER_TOKEN && KEEPER_ADDRESS && DUTY_PROGRAM && venue
+    ? {
+        program: DUTY_PROGRAM,
+        venue: venue.exchange.programId,
+        keeper: KEEPER_ADDRESS,
+        payout: process.env.KEEPER_PAYOUT_LAMPORTS || "20000000",
+        // K_SERVICE is set by Cloud Run
+        ask: keeperClient(KEEPER_URL, KEEPER_TOKEN, Boolean(process.env.K_SERVICE)),
+      }
+    : null;
   const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {
     agent,
+    bonded,
     linkSecret,
     testVenue: venue,
     builder: process.env.PHOENIX_BUILDER_CODE || "",
@@ -459,5 +532,5 @@ if (import.meta.main) {
   server.listen(port, () => console.log(`relay on :${port}`));
   // This process, not the sheet, decides when orders go out.
   // WATCH_RPC_URL gives the watcher an RPC of its own, apart from the one the public pages use.
-  if (venue) run(server.rows, process.env.WATCH_RPC_URL ? patientRpc(process.env.WATCH_RPC_URL) : rpc, venue, ws);
+  if (venue) run(server.rows, process.env.WATCH_RPC_URL ? patientRpc(process.env.WATCH_RPC_URL) : rpc, venue, ws, bonded);
 }

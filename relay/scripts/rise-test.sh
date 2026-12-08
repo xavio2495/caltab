@@ -16,4 +16,4 @@ for p in EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih:eternal EMBERpYNE6ehWmXymZ
   rm -f "$TMPDIR/dump-signer.json"
   sleep 3
 done
-PROGRAMS="$DIR" NODE_OPTIONS=--max-old-space-size=2048 timeout 300 node --test --test-force-exit test/rise.e2e.ts
+PROGRAMS="$DIR" NODE_OPTIONS=--max-old-space-size=2048 timeout 300 node --test --test-force-exit "${TEST_FILE:-test/rise.e2e.ts}"

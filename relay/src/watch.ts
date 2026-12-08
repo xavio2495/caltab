@@ -13,6 +13,8 @@ import {
   type SolanaRpcApi,
 } from "@solana/kit";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Bond } from "./bonded.ts";
+import { readDuty } from "./duty.ts";
 import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { orderInstruction, type Venue } from "./order.ts";
 import type { rowStore, Stored } from "./rows.ts";
@@ -20,6 +22,7 @@ import { TAP_SECONDS } from "./quick.ts";
 import { sendIfSimulates } from "./send.ts";
 
 const GRACE = 60; // seconds after the window before a row with nothing on chain is closed
+const LAG = 600; // seconds past a window that the keeper is still asked, in case the chain clock trails
 const SETTLE = 60; // seconds a nonce must look moved, with nothing on chain, before that is a cancel
 const PAGE = 1000;
 const PAGES = 5; // shortcut: 5,000 transactions since the window opened, then the row stays open
@@ -142,6 +145,103 @@ async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: n
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;
 }
 
+// The relay's side of the keeper service: the address and terms it builds with, and the two requests.
+export type Bonded = Bond & { fee?: string; ask: (path: "/accept" | "/land" | "/release", body: object) => Promise<{ signature: string }> };
+
+export async function dutyState(rpc: Rpc<SolanaRpcApi>, account: string) {
+  const { value } = await rpc.getAccountInfo(address(account), { encoding: "base64", commitment: "confirmed" }).send();
+  return value ? readDuty(getBase64Encoder().encode(value.data[0]) as Uint8Array) : null;
+}
+
+// Calls to the keeper run beside the passes, so a slow one holds up no other row. One per row at a time.
+const asking = new Set<string>();
+function ask(row: Stored, bonded: Bonded, path: "/land" | "/release", body: object, done?: (signature: string) => void) {
+  if (asking.has(row.id)) return;
+  asking.add(row.id);
+  bonded
+    .ask(path, body)
+    .then((answer) => done?.(answer.signature))
+    .catch((e: Error) => console.error(`row ${row.id}: keeper ${path}: ${e.message}`))
+    .finally(() => asking.delete(row.id));
+}
+
+// The transaction that ran a duty, found from the chain, so a lost keeper answer loses nothing. Only the
+// duty program's own land of this duty counts, and only a fill line the venue logged under it.
+async function landing(rpc: Rpc<SolanaRpcApi>, account: string, program: string, venue: string) {
+  const list = await rpc.getSignaturesForAddress(address(account), { limit: 50, commitment: "confirmed" }).send();
+  for (const s of list) {
+    if (s.err) continue;
+    const tx = await rpc.getTransaction(s.signature, { commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 0 }).send();
+    if (!tx?.meta || tx.meta.err) continue;
+    const { messageBytes } = getTransactionDecoder().decode(getBase64Encoder().encode(tx.transaction[0]));
+    const message = decompileTransactionMessage(getCompiledTransactionMessageDecoder().decode(messageBytes), { lastValidBlockHeight: 0n });
+    if (!message.instructions.some((i) => i.programAddress === program && i.data?.[0] === 3 && i.accounts?.[3]?.address === account)) continue;
+    const logs = tx.meta.logMessages ?? [];
+    const at = logs.indexOf(`Program ${venue} invoke [2]`);
+    const hit = at < 0 ? null : logs[at + 1]?.match(/^Program log: caltab-fill market=\w+ side=\d lots=\d+ ticks=(\d+)$/);
+    if (hit) return { signature: s.signature, ticks: Number(hit[1]), time: Number(tx.blockTime) * 1000 };
+  }
+  return null;
+}
+
+// Follows a bonded row until its duty is finished on chain, whatever the row already says: while a duty
+// is open, a nonce taken from the user or spent for nothing has to be released.
+async function settle(row: Stored, rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, bonded: Bonded) {
+  const signed = row.signed!;
+  const save = (change: Partial<Stored>) => rows.save(row.id, row.status, change, row.v);
+  const seen = (state: string) => ({ ...row.duty!, state });
+  let duty = await dutyState(rpc, row.duty!.account);
+
+  if (!duty) {
+    // While the opening can still land, its absence says nothing.
+    if ((await rpc.getBlockHeight({ commitment: "confirmed" }).send()) <= BigInt(row.duty!.openUntil ?? 0)) return;
+    // Read again, after the height: now it is there, was opened and since closed, or never will be.
+    duty = await dutyState(rpc, row.duty!.account);
+    if (!duty) {
+      const history = await rpc.getSignaturesForAddress(address(row.duty!.account), { limit: 20, commitment: "confirmed" }).send();
+      if (history.some((s) => !s.err)) return save({ duty: seen("closed"), ...(row.status === "filled" ? {} : { status: "missed" }) });
+      return save({ status: "pending", duty: undefined, signed: undefined }); // no bond exists: sign again
+    }
+  }
+  const deadline = Number(duty.instant + duty.sla);
+
+  if (duty.state === "landed") {
+    const m = venue.markets.find((x) => x.symbol === row.market)!;
+    if (duty.baseLots === 0n) return save({ duty: seen("landed"), status: "missed" }); // tried in time; the price was past the limit
+    const ran = await landing(rpc, row.duty!.account, bonded.program, venue.exchange.programId);
+    if (!ran) return; // not served yet
+    return save({
+      duty: seen("landed"),
+      status: "filled",
+      signed: { ...signed, signature: ran.signature },
+      fill: {
+        price: (ran.ticks * m.tickSize * 10 ** m.baseLotsDecimals) / 1e6,
+        units: Number(duty.baseLots) / 10 ** m.baseLotsDecimals,
+        fee: 0,
+        signature: ran.signature,
+        url: `https://explorer.solana.com/tx/${ran.signature}?cluster=devnet`,
+        time: ran.time,
+      },
+    });
+  }
+  if (duty.state === "cancelled") return save({ duty: seen("cancelled"), status: "cancelled" });
+  if (duty.state !== "open") return save({ duty: seen(duty.state), status: "missed" });
+
+  const nonce = (await fetchAllMaybeNonce(rpc, [address(signed.nonceAccount)], { commitment: "confirmed" }))[0];
+  const theirs = nonce.exists && nonce.data.authority === row.wallet;
+  const held = theirs && nonce.data.blockhash === signed.nonce;
+  const release = { row, nonceAccount: signed.nonceAccount, nonce: signed.nonce };
+  // Taken from the user: release at any time, before it can be handed back and claimed against.
+  // Spent for nothing (the venue refused): release once the window is over; the program checks the clock.
+  if (!theirs || (!held && now > deadline)) ask(row, bonded, "/release", release);
+  // Asked well past the deadline, because the keeper goes by the chain's clock, which trails.
+  else if (held && now >= row.notBefore && now <= deadline + LAG)
+    ask(row, bonded, "/land", { row, nonceAccount: signed.nonceAccount, landing: signed.wire }, (signature) => {
+      rows.save(row.id, row.status, { status: "sent", signed: { ...signed, signature: signature as Signature } }, row.v);
+    });
+  if (now > deadline + GRACE && row.status !== "missed") save({ duty: seen(held ? "open" : "spent"), status: "missed" });
+}
+
 // One pass. `scanWallets` also looks through wallet histories, which costs a request per waiting row.
 export async function tick(
   rows: ReturnType<typeof rowStore>,
@@ -149,8 +249,12 @@ export async function tick(
   venue: Venue,
   now = Math.floor(Date.now() / 1000),
   scanWallets = true,
+  bonded: Bonded | null = null,
 ) {
-  const due = rows.active().filter((r) => now >= r.notBefore);
+  const all = rows.active();
+  const due = all.filter((r) => r.mode !== "bonded" && now >= r.notBefore);
+  // a bonded order goes out through its keeper, and its duty account says what happened
+  if (bonded) await Promise.all(all.filter((r) => r.mode === "bonded").map((row) => settle(row, rows, rpc, venue, now, bonded).catch((e) => console.error(`row ${row.id}: ${e.message}`))));
   const signed = due.filter((r) => r.status !== "pending");
   const chain = signed.length ? await look(rpc, signed) : null;
   const work = scanWallets ? due : signed;
@@ -172,7 +276,7 @@ export async function tick(
 
 // Runs the passes. A websocket notice of any venue transaction triggers one at once, so a fill is seen
 // when it is confirmed; the one-second timer sends due orders and covers a dropped socket.
-export function run(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, wsUrl: string) {
+export function run(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, wsUrl: string, bonded: Bonded | null = null) {
   const stop = new AbortController();
   let pass = 0;
   let busy = false;
@@ -188,7 +292,7 @@ export function run(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, v
     clearTimeout(timer);
     try {
       // wallet histories cost a request per waiting row: on a notice, else every fifth pass
-      await tick(rows, rpc, venue, undefined, woken || pass++ % 5 === 0);
+      await tick(rows, rpc, venue, undefined, woken || pass++ % 5 === 0, bonded);
     } catch (e) {
       console.error(`watch: ${(e as Error).message}`);
     }
