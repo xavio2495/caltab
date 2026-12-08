@@ -20,6 +20,7 @@ const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", 
 
 export function rowStore(file: string, linkSecret: string, publicUrl: string, bandPct: number) {
   const db = new DatabaseSync(file);
+  db.exec("PRAGMA busy_timeout = 5000"); // a replicator may hold the file for a moment
   db.exec("CREATE TABLE IF NOT EXISTS rows (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
   const load = (id: string): Stored | null => {
     const hit = db.prepare("SELECT body FROM rows WHERE id = ?").get(id) as { body: string } | undefined;
