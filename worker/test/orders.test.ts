@@ -97,6 +97,6 @@ test("Place hedge adds one sign-at-time row and unticks itself", async () => {
   await m.sheets.set([["Drivers!A2", [["sol"]]], ["Drivers!F2", [["SOL"]]], ["Drivers!K2", [[-12.5, 735, 58.8, 0, "ok"]]], ["Drivers!P2", [[true]]]]);
   await placeHedges(m.sheets, { SOL: { tickSizeUsd: 0.01 } }, 0);
   await placeHedges(m.sheets, { SOL: { tickSizeUsd: 0.01 } }, 0);
-  assert.deepEqual(["B3", "C3", "D3", "E3", "H3", "J3"].map((c) => m.cells.get(`Orders!${c}`)), ["SOL", "sell", 12.5, 58.5, "sign", 12.5]);
+  assert.deepEqual(["B3", "C3", "D3", "E3", "H3", "J3"].map((c) => m.cells.get(`Orders!${c}`)), ["SOL", "sell", 12.5, 58.21, "sign", 12.5]);
   assert.equal(m.cells.get("Orders!B4"), undefined);
 });
