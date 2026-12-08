@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { csv, TEMPLATES } from "../template/gallery.ts";
 import { paste } from "../template/template.ts";
 import { calendar } from "./calendar.ts";
+import { fleet, realDeps } from "./fleet.ts";
 import { oneTick, sheets } from "./google.ts";
 import { client, notion } from "./notion.ts";
 import { notionSurface, setupNotion } from "./notion-surface.ts";
@@ -49,11 +50,20 @@ async function serve(run: () => Promise<void>) {
   }).listen(Number(process.env.PORT || 8080));
 }
 
+// hosted: every owner's connections come from the relay
+const hosted = process.env.WORKER_SERVICE_TOKEN;
+if (hosted) {
+  const run = fleet(realDeps(need("RELAY_URL"), hosted, process.env.NOTION_BOX_PRIVATE_KEY ?? ""));
+  await serve(run);
+}
+
 // without a sheet, a Notion page is the whole workspace
 const sheetless = !process.env.CALTAB_SHEET_ID && process.env.NOTION_PAGE_ID;
-const sheet = sheetless ? null! : sheets(need("CALTAB_SHEET_ID"));
+const sheet = hosted || sheetless ? null! : sheets(need("CALTAB_SHEET_ID"));
 
-if (sheetless) {
+if (hosted) {
+  // served above
+} else if (sheetless) {
   const token = need("RELAY_TOKEN");
   const relay = relayClient(need("RELAY_URL"), token);
   const call = client(need("NOTION_TOKEN"));
