@@ -85,11 +85,13 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
 
 export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null) {
   await restore(s);
-  const [walletCell, runCell, rows] = await s.get([L.walletCell, L.runCell, L.drivers]);
+  const [walletCell, runCell, rows, from] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom]);
   if (runCell[0]?.[0] === true) await runSensitivities(s, rows);
 
   const wallet = String(walletCell[0]?.[0] ?? "").trim();
-  const state = await relay(`/v1/state?network=testnet${wallet ? `&wallet=${encodeURIComponent(wallet)}` : ""}`);
+  // one network per refresh, so real and testnet positions are never shown together
+  const network = from[0]?.[0] === "mainnet" ? "mainnet" : "testnet";
+  const state = await relay(`/v1/state?network=${network}${wallet ? `&wallet=${encodeURIComponent(wallet)}` : ""}`);
 
   const markets = Object.entries<any>(state.markets).map(([symbol, m]) => [
     symbol, m.mark, m.index, serial(m.priceTime), m.fundingRatePct, m.fundingIntervalSeconds / 3600, serial(m.nextFundingTime), m.status,

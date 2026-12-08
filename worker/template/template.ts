@@ -3,6 +3,7 @@
 export const LAYOUT = {
   walletCell: "Settings!B1",
   runCell: "Settings!B2",
+  positionsFrom: "Settings!B3",
   drivers: "Drivers!A2:G51",
   stored: "Drivers!H2:J51",
   hedges: "Drivers!K2:O51",
@@ -73,13 +74,14 @@ const after = ["P", "Q", "R", "S", "T"];
 
 /** Cells written once by setup. */
 export const CONTENT: [string, (string | number | boolean)[][]][] = [
-  ["Settings!A1:B3", [["Wallet (public key)", ""], ["Run sensitivities", false], ["Network", "Testnet"]]],
+  ["Settings!A1:B4", [["Wallet (public key)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet (read only)", "testnet"], ["Orders network", "Testnet"]]],
   ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
   ["Orders!A1:S1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit"]]],
   ["Audit!A1:B1", [["re-verify all", false]]],
   ["Audit!A2:H2", [["row id", "verdict", "market", "side", "units", "limit", "transaction", "receipt"]]],
   ["_caltab!A1", [["as of (UTC)"]]],
   ["_caltab!A4:Y4", [["market", "mark", "index", "price time", "funding %", "interval h", "next funding", "status", "", "wallet", "subaccount", "market", "size", "entry", "mark", "uPnL", "initial margin", "liq price", "liq distance %", "", "wallet", "subaccount", "effective collateral", "initial margin", "margin use %"]]],
+  ["Risk!A4:B4", [["Positions from", "=Settings!B3"]]],
   ["Risk!A1:B3", [["Data as of (UTC)", "=_caltab!B1"], ["Margin use % (highest subaccount)", `=IF(COUNT(${col("Y", 104)}), MAX(${col("Y", 104)}), "#N/A: no account")`], ["Funding per day USD (+ received)", '=IF(COUNT(J7:J106), SUM(J7:J106), "#N/A: no positions")']]],
   ["Risk!J5:T5", [["", "P&L at shock %", "", "", "", "weekend gap", "liq distance % after shock", "", "", "", ""]]],
   // shock sizes are inputs; O6 is the weekend gap

@@ -70,3 +70,12 @@ test("after a crash the journal restores the driver, but not over a user's edit"
   assert.equal(m.cells.get("Model!B1"), 0.38);
   assert.equal(m.cells.get("Model!B2"), 99);
 });
+
+test("positions come from the network chosen in Settings, testnet unless it says mainnet", async () => {
+  for (const [cell, want] of [["", "testnet"], ["mainnet", "mainnet"], ["Mainet", "testnet"]]) {
+    const m = fake({ "Settings!B1": wallet, "Settings!B3": cell });
+    const asked: string[] = [];
+    await tick(m.sheets, async (path) => (asked.push(path), relay(path)));
+    assert.equal(asked[0], `/v1/state?network=${want}&wallet=${wallet}`);
+  }
+});

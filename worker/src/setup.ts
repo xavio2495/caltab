@@ -22,6 +22,10 @@ export async function setup(s: Sheets) {
     const checkbox = { condition: { type: "BOOLEAN" } };
     const requests: unknown[] = [];
     if (missing.includes("Settings")) requests.push({ setDataValidation: { range: range("Settings", 1, 1, 1), rule: checkbox } });
+    if (missing.includes("Settings")) {
+      const oneOf = { type: "ONE_OF_LIST", values: [{ userEnteredValue: "testnet" }, { userEnteredValue: "mainnet" }] };
+      requests.push({ setDataValidation: { range: range("Settings", 2, 1, 1), rule: { condition: oneOf, strict: true, showCustomUi: true } } });
+    }
     if (missing.includes("Drivers")) requests.push({ setDataValidation: { range: range("Drivers", 1, 50, 15), rule: checkbox } });
     if (missing.includes("Audit")) {
       requests.push({ setDataValidation: { range: range("Audit", 0, 1, 1), rule: checkbox } });
