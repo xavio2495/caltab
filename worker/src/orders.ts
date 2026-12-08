@@ -131,7 +131,8 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
       continue;
     }
     if (id) {
-      const body = parse(rows[i], wallet);
+      // an order stays with the wallet it was made for, whatever Settings lists first now
+      const body = parse(rows[i], known[id]?.wallet ?? wallet);
       if (typeof body === "string") problem = body;
       else if (!states.has(id) || JSON.stringify(body) !== JSON.stringify(known[id])) {
         try {
