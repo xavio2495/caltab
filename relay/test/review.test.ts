@@ -82,3 +82,18 @@ test("signing links open the signing page in a wallet, and carry nothing but its
   ]);
   assert.doesNotMatch(await page(row, view, ["units"], null, "", "https://relay.example/sign/x"), /Open in/);
 });
+
+test("signing opens by the chain's clock, which trails", async () => {
+  const start = Math.floor(Date.now() / 1000) - 2;
+  let chain = start - 1;
+  const server = relay("t".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, blockhash: async () => life, chainTime: async () => chain }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const put = await fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: { authorization: `Bearer ${"t".repeat(32)}` }, body: JSON.stringify({ wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.755, notBefore: start * 1000, notAfter: (start + 600) * 1000, mode: "sign", reduceOnly: true }) });
+  const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
+  const post = () => fetch(`${base}/pay/${row.id}?k=${k}`, { method: "POST", body: JSON.stringify({ account: wallet }) });
+  assert.equal((await post()).status, 409);
+  assert.doesNotMatch(await (await fetch(`${base}/r/${row.id}?k=${k}`)).text(), /Open in wallet/);
+  chain = start;
+  assert.equal((await post()).status, 200);
+  server.close();
+});
