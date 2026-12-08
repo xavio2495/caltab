@@ -10,7 +10,7 @@ export const LAYOUT = {
   place: "Drivers!P2:P51",
   orders: "Orders!A2:J101",
   orderIds: "Orders!A2:A101",
-  orderStatus: "Orders!A2:Q101",
+  orderStatus: "Orders!A2:R101",
   orderStates: "Orders!K2:R101",
   estimates: "Orders!S2:S101",
   known: "_caltab!AH1",
@@ -21,6 +21,9 @@ export const LAYOUT = {
   positions: "_caltab!J5:S104",
   accounts: "_caltab!U5:Y104",
 };
+
+/** Size of each tab the worker owns: every range it reads or writes must fit. */
+export const GRID = { rowCount: 1000, columnCount: 40 };
 
 export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab"];
 
@@ -41,19 +44,19 @@ export const NAMED_FUNCTIONS = [
     name: "PERP_QUOTE",
     args: ["market"],
     description: "Mark, index, price time (UTC)",
-    formula: `=ARRAYFORMULA(IFS(${STALE}, ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, TRUE, LET(line, XMATCH(market, ${MARKET}), val, INDEX(${col("B")}, line), IF(val="", "#N/A: no mark for "&market, HSTACK(val, INDEX(${col("C")}, line), INDEX(${col("D")}, line))))))`,
+    formula: `=ARRAYFORMULA(IF(${STALE}, IF(ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, LET(line, XMATCH(market, ${MARKET}), val, INDEX(${col("B")}, line), IF(val="", "#N/A: no mark for "&market, HSTACK(val, INDEX(${col("C")}, line), INDEX(${col("D")}, line)))))))`,
   },
   {
     name: "FUNDING",
     args: ["market"],
     description: "Funding percent per interval, next funding time (UTC), interval in hours",
-    formula: `=ARRAYFORMULA(IFS(${STALE}, ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, TRUE, LET(line, XMATCH(market, ${MARKET}), val, INDEX(${col("E")}, line), IF(val="", "#N/A: no funding for "&market, HSTACK(val, INDEX(${col("G")}, line), INDEX(${col("F")}, line))))))`,
+    formula: `=ARRAYFORMULA(IF(${STALE}, IF(ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, LET(line, XMATCH(market, ${MARKET}), val, INDEX(${col("E")}, line), IF(val="", "#N/A: no funding for "&market, HSTACK(val, INDEX(${col("G")}, line), INDEX(${col("F")}, line)))))))`,
   },
   {
     name: "POSITIONS",
     args: ["wallet"],
     description: "Positions with headers: wallet, subaccount, market, size, entry, mark, uPnL, initial margin, liquidation price",
-    formula: `=ARRAYFORMULA(IF(${STALE}, IFNA(VSTACK(_caltab!$J$4:$R$4, FILTER(_caltab!$J$5:$R$104, ${col("J", 104)}=wallet)), "#N/A: no positions for this wallet (set it in Settings)")))`,
+    formula: `=ARRAYFORMULA(IF(${STALE}, IF(ISNA(XMATCH(wallet, ${col("J", 104)})), "#N/A: no positions for this wallet (set it in Settings)", VSTACK(_caltab!$J$4:$R$4, FILTER(_caltab!$J$5:$R$104, ${col("J", 104)}=wallet)))))`,
   },
   {
     name: "LIQ_DISTANCE",
@@ -65,7 +68,7 @@ export const NAMED_FUNCTIONS = [
     name: "HEDGE",
     args: ["driver"],
     description: "Units (+ buy, - sell), notional USD, average fill, residual swing",
-    formula: `=ARRAYFORMULA(IFS(${STALE}, ISNA(XMATCH(driver, Drivers!$A$2:$A$51)), "#N/A: no driver "&driver, TRUE, LET(line, XMATCH(driver, Drivers!$A$2:$A$51), state, INDEX(Drivers!$O$2:$O$51, line), IF(state<>"ok", "#N/A: "&state, HSTACK(INDEX(Drivers!$K$2:$K$51, line), INDEX(Drivers!$L$2:$L$51, line), INDEX(Drivers!$M$2:$M$51, line), INDEX(Drivers!$N$2:$N$51, line))))))`,
+    formula: `=ARRAYFORMULA(IF(${STALE}, IF(ISNA(XMATCH(driver, Drivers!$A$2:$A$51)), "#N/A: no driver "&driver, LET(line, XMATCH(driver, Drivers!$A$2:$A$51), state, INDEX(Drivers!$O$2:$O$51, line), IF(state<>"ok", "#N/A: "&state, HSTACK(INDEX(Drivers!$K$2:$K$51, line), INDEX(Drivers!$L$2:$L$51, line), INDEX(Drivers!$M$2:$M$51, line), INDEX(Drivers!$N$2:$N$51, line)))))))`,
   },
 ];
 
