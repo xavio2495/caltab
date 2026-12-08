@@ -102,3 +102,26 @@ test("a daily or weekly event becomes a recurring line, switched off when the ev
   await w.tick();
   assert.equal(w.m.cells.get("Recurring!L2"), false);
 });
+
+test('the weekly "Swap 10 USDC to …" event: a recurring perp buy, or a question for an unknown market', async () => {
+  const sunday = { start: { dateTime: "2027-01-03T11:30:00+05:30" }, end: { dateTime: "2027-01-03T12:30:00+05:30" }, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=SU"] };
+  const w = world(event("ok", "Swap 10 USDC to SOL", sunday), event("rbtc", "Swap 10 USDC to RBTC", sunday));
+  w.m.sheets.meta = async () => ({ sheets: ["Orders", "Recurring"].map((title) => ({ properties: { title } })) });
+  await w.tick();
+  assert.deepEqual(["B", "C", "D", "E", "F", "G", "I"].map((c) => w.m.cells.get(`Recurring!${c}2`)), ["SOL", "buy", "$10", "sun", "06:00", 60, 1]);
+  assert.equal(w.m.cells.get("Recurring!B3"), undefined);
+  assert.equal(w.store.get("ok").summary, "[REPEATS] Swap 10 USDC to SOL");
+  assert.match(w.store.get("ok").description, /Each sun at 06:00 UTC for 60 minutes: buy \$10 of SOL, no price written, so at market, within 1% of the mark\. This opens a perp position, not a spot swap/);
+  assert.equal(w.store.get("rbtc").summary, "[NEEDS FIX] Swap 10 USDC to RBTC");
+  assert.match(w.store.get("rbtc").description, /unknown market RBTC; markets: SOL/);
+});
+
+test("a one-off swap or priceless title is a pending order at market, in the event's window", async () => {
+  const w = world(event("e1", "Swap 2 SOL to USDC"), event("e2", "Swap 10 USDC for SOL"), event("e3", "Swap 1 SOL to BTC"));
+  await w.tick();
+  assert.equal(w.rows.size, 2);
+  const row = (n: number) => ["C", "D", "E"].map((c) => w.m.cells.get(`Orders!${c}${n}`));
+  assert.deepEqual([row(2), row(3)], [["sell", 2, 58.41], ["buy", 0.16, 59.59]]);
+  assert.match(w.store.get("e2").description, /No price written: at market, within 1% of the mark\. This opens a perp position, not a spot swap/);
+  assert.match(w.store.get("e3").summary, /^\[NEEDS FIX\]/);
+});

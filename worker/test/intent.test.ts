@@ -80,3 +80,8 @@ test("exact numbers, with slipped digits and wrong directions stopped", () => {
     assert.match((run(text) as { fix: string }).fix, why, text);
   }
 });
+
+test("the Intents tab still needs a price or \"at market\"", () => {
+  assert.match((parse("swap 10 USDC to SOL") as { fix: string }).fix, /say a price/);
+  assert.deepEqual(parse("swap 10 USDC to SOL at market"), { side: "buy", size: { usd: 10 }, market: "SOL", price: { within: 1 }, from: at("2026-12-08T10:05Z"), to: at("2026-12-08T11:05Z"), swap: true });
+});

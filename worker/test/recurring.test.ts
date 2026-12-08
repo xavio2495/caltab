@@ -174,3 +174,9 @@ test("a sheet made before the Recurring tab still syncs its orders", async () =>
   });
   assert.ok(listed);
 });
+
+test("a dollar amount is sized at the mark of the period", () => {
+  const got = line(["", "SOL", "buy", "$10", "daily", "06:00", 60, 60, 1, "sign", ""]) as { amount: number; usd: boolean };
+  assert.deepEqual([got.amount, got.usd], [10, true]);
+  assert.equal(typeof line(["", "SOL", "reduce", "$10", "daily", "06:00", 60, 60, 1, "sign", ""]), "string");
+});
