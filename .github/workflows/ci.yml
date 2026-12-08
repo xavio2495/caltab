@@ -15,7 +15,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
-      matrix: { dir: [relay, worker] }
+      matrix: { dir: [relay, worker, excel] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

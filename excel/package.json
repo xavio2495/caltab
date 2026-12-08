@@ -1,0 +1,15 @@
+{
+  "name": "caltab-excel",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@noble/hashes": "^2.5.0",
+    "esbuild": "^0.28.2"
+  }
+}
