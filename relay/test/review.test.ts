@@ -97,3 +97,19 @@ test("signing opens by the chain's clock, which trails", async () => {
   assert.equal((await post()).status, 200);
   server.close();
 });
+
+test("after a transaction is offered, the row cannot be changed or removed under it", async () => {
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, blockhash: async () => life }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const auth = { authorization: `Bearer ${token}` };
+  const body = { wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.75, notBefore: Date.now() - 60_000, notAfter: Date.now() + 600_000, mode: "sign", reduceOnly: true };
+  const put = (change = {}) => fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: auth, body: JSON.stringify({ ...body, ...change }) });
+  const k = new URL(((await (await put()).json()) as { link: string }).link).searchParams.get("k");
+  assert.equal((await put({ units: 1 })).status, 200);
+  assert.equal((await fetch(`${base}/pay/${row.id}?k=${k}`, { method: "POST", body: JSON.stringify({ account: wallet }) })).status, 200);
+  assert.equal((await put({ units: 5 })).status, 409);
+  assert.equal((await put({ units: 1 })).status, 200); // the same row again is fine
+  assert.equal((await fetch(`${base}/v1/rows/${row.id}`, { method: "DELETE", headers: auth })).status, 409);
+  server.close();
+});

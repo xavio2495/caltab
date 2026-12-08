@@ -9,6 +9,7 @@ import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./or
 import { describe, differences, page, STYLE } from "./review.ts";
 import { sendIfSimulates } from "./send.ts";
 import { nonceAddress, stepTransaction } from "./steps.ts";
+import { onceAddress } from "./once.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
 import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
@@ -103,6 +104,7 @@ export function relay(
     if (account !== row.wallet) throw new RowError(400, "this order is for another wallet");
     if (problems.length) throw new RowError(409, "transaction does not match the row");
     if (closed) throw new RowError(409, closed);
+    rows.offered(id);
     return { transaction: wire(tx), message: `Caltab ${row.side} ${row.units} ${row.market}` };
   }
 
@@ -125,7 +127,8 @@ export function relay(
   // What the signing page should do next for a pre-signed row.
   async function nextStep(id: string, k: string) {
     const row = rows.open(id, k);
-    if (!testVenue || !rpc || row.mode !== "presigned") throw new RowError(409, "nothing to sign here");
+    if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
+    if (row.mode === "sign") return refundStep(row);
     const nonceAccount = await nonceAddress(row.wallet, row.id);
     const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue, nonceAccount };
     const open = row.status === "pending" && Date.now() / 1000 < row.notAfter;
@@ -143,6 +146,17 @@ export function relay(
     if (account.exists) return { ...base, step: "order" as const, nonce: account.data.blockhash as string };
     const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(getNonceSize())).send();
     return { ...base, ...latest, step: "setup" as const, lamports: String(lamports) };
+  }
+
+  // A sign-at-time row's run-once deposit goes back once nothing offered for it can run.
+  async function refundStep(row: ReturnType<typeof rows.open>) {
+    const nonceAccount = await onceAddress(row.wallet, row.id);
+    const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue!, nonceAccount };
+    const { value: lamports } = await rpc!.getBalance(nonceAccount, { commitment: "confirmed" }).send();
+    // the time check refuses every offered transaction after the window; the chain clock trails
+    if (!lamports || Date.now() / 1000 < row.notAfter + 60) return { ...base, step: "done" as const };
+    const { value } = await rpc!.getLatestBlockhash({ commitment: "confirmed" }).send();
+    return { ...base, step: "refund" as const, lamports: String(lamports), blockhash: value.blockhash as string, lastValidBlockHeight: String(value.lastValidBlockHeight) };
   }
 
   // A signed nonce setup, cancel or deposit return comes back: it must be exactly what the page was given.
@@ -264,7 +278,7 @@ export function relay(
         if (kind === "sign") {
           if (req.method === "POST") return send(200, await submit(id, k, req));
           const row = rows.open(id, k);
-          if (!testVenue || !rpc || row.mode !== "presigned") throw new RowError(409, "nothing to sign here");
+          if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
           res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
           res.setHeader("x-frame-options", "DENY");
           return reply(200, "text/html; charset=utf-8", signShell);
@@ -280,7 +294,7 @@ export function relay(
         }
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
-        const signUrl = row.mode === "presigned" && testVenue && rpc ? `${publicUrl}/sign/${id}?k=${k}` : null;
+        const signUrl = testVenue && rpc && (row.mode === "presigned" || Date.now() / 1000 >= row.notAfter + 60) ? `${publicUrl}/sign/${id}?k=${k}` : null;
         res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));

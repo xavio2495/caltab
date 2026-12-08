@@ -5,7 +5,10 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed };
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number };
+
+// how long an offered transaction can still land: a little over a blockhash's life
+const OFFER_MS = 150_000;
 export type Fill = { price: number; units: number; fee: number; signature: string; time: number; url?: string };
 
 export class RowError extends Error {
@@ -82,6 +85,12 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         status: "pending",
         fill: null,
       };
+      // an offered transaction carries the old terms, so they stay until it can no longer land
+      if (old && (old.offeredUntil ?? 0) > Date.now()) {
+        const same = (["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const).every((k) => old[k] === row[k]);
+        if (!same) throw new RowError(409, "this order was just offered to a wallet; change it in a few minutes");
+        return view(old);
+      }
       const why = invalid(row, venue, { mark: mark(market), now: Math.floor(Date.now() / 1000), cap: maxUnits, bandPct });
       if (why) throw new RowError(400, why);
       db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));
@@ -89,6 +98,11 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     },
 
     get: (id: string) => load(id),
+
+    offered(id: string) {
+      const row = load(id);
+      if (row) db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, offeredUntil: Date.now() + OFFER_MS }), id);
+    },
 
     // Testnet positions: the net of a wallet's fills, at average entry.
     positions(wallet: string) {
@@ -128,6 +142,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       const row = load(id);
       if (!row) throw new RowError(404, "no such row");
       if (!["pending", "missed", "cancelled"].includes(row.status)) throw new RowError(409, `row is ${row.status}`);
+      if ((row.offeredUntil ?? 0) > Date.now()) throw new RowError(409, "this order was just offered to a wallet; remove it in a few minutes");
       db.prepare("DELETE FROM rows WHERE id = ?").run(id);
       return { deleted: true };
     },

@@ -18,6 +18,7 @@ import {
   type SignatureBytes,
   type Instruction,
 } from "@solana/kit";
+import { onceInstruction } from "./once.ts";
 import { guardedMessage, type Lifetime } from "./tx.ts";
 
 export type Row = {
@@ -128,7 +129,8 @@ export async function buildTransaction(row: Row, venue: Venue, lifetime: Lifetim
       lifetime,
       notBefore: BigInt(row.notBefore),
       notAfter: BigInt(row.notAfter),
-      order: [await orderInstruction(row, venue)],
+      // without a durable nonce, only the account makes the row run once
+      order: [...("nonce" in lifetime ? [] : [await onceInstruction(row.wallet, row.id)]), await orderInstruction(row, venue)],
       memo: `caltab:${row.id}`,
     }),
   );

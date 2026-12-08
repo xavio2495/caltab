@@ -21,12 +21,13 @@ import {
   type Blockhash,
 } from "@solana/kit";
 import { describe, differences } from "./decode.ts";
+import { onceAddress, refundInstruction } from "./once.ts";
 import { buildTransaction, type Row, type Venue } from "./order.ts";
 
 const MAX_DEPOSIT = 2_000_000n; // lamports; a nonce account's rent is about 1.45 million
 
 export type Step = {
-  step: "setup" | "order" | "cancel" | "reclaim" | "done";
+  step: "setup" | "order" | "cancel" | "reclaim" | "refund" | "done";
   row: Row;
   venue: Venue;
   nonceAccount: Address;
@@ -46,7 +47,9 @@ export async function stepTransaction(s: Step) {
   if (s.step === "order") return buildTransaction(s.row, s.venue, { nonceAccount: s.nonceAccount, nonce: s.nonce! });
   const owner = createNoopSigner(address(s.row.wallet));
   const instructions =
-    s.step === "setup"
+    s.step === "refund"
+      ? [await refundInstruction(s.row.wallet, s.row.id, BigInt(s.lamports!))]
+      : s.step === "setup"
       ? [
           getCreateAccountWithSeedInstruction({
             payer: owner,
@@ -77,13 +80,14 @@ const same = (a: ArrayLike<number>, b: ArrayLike<number>) => a.length === b.leng
 export async function plan(s: Step, offered: Uint8Array | null = null) {
   const lines: [string, string, string][] = [];
   const problems: string[] = [];
-  const title = { setup: "Step 1: create the order's nonce account", order: "Step 2: sign the order", cancel: "Cancel the order", reclaim: "Get your deposit back", done: "Nothing to sign" }[s.step];
+  const title = { setup: "Step 1: create the order's nonce account", order: "Step 2: sign the order", cancel: "Cancel the order", reclaim: "Get your deposit back", refund: "Get your deposit back", done: "Nothing to sign" }[s.step];
   if (s.step === "done") return { title, lines, problems, bytes: null };
 
   const expected = await stepTransaction(s);
   const messageBytes = offered ?? new Uint8Array(expected.messageBytes);
   if (!same(messageBytes, expected.messageBytes)) problems.push("bytes differ from this step");
-  if (s.nonceAccount !== (await nonceAddress(s.row.wallet, s.row.id))) problems.push("nonce account");
+  const derived = s.step === "refund" ? onceAddress : nonceAddress;
+  if (s.nonceAccount !== (await derived(s.row.wallet, s.row.id))) problems.push("nonce account");
 
   if (s.step === "order") {
     const view = await describe({ ...expected, messageBytes: messageBytes as never }, s.venue).catch((e: Error) => void problems.push(e.message));
@@ -96,12 +100,12 @@ export async function plan(s: Step, offered: Uint8Array | null = null) {
       lines.push(["Not before", utc(s.row.notBefore), utc(view.notBefore)], ["Not after", utc(s.row.notAfter), utc(view.notAfter)]);
     }
   } else {
-    lines.push(["Wallet", s.row.wallet, s.row.wallet], ["Nonce account", "yours, for this row", s.nonceAccount]);
+    lines.push(["Wallet", s.row.wallet, s.row.wallet], [s.step === "refund" ? "Run-once account" : "Nonce account", "yours, for this row", s.nonceAccount]);
     if (s.step === "setup") {
       if (BigInt(s.lamports!) > MAX_DEPOSIT) problems.push("deposit is too large");
       lines.push(["Deposit (SOL)", "refundable rent", String(Number(s.lamports) / 1e9)]);
     } else if (s.step === "cancel") lines.push(["Effect", "cancel", "the signed order can never be sent"]);
-    else lines.push(["Returned to you (SOL)", "the nonce account's whole balance", String(Number(s.lamports) / 1e9)]);
+    else lines.push(["Returned to you (SOL)", "the account's whole balance", String(Number(s.lamports) / 1e9)]);
   }
   return { title, lines, problems, bytes: problems.length ? null : new Uint8Array(expected.messageBytes) };
 }

@@ -33,6 +33,7 @@ import { describe, differences } from "../src/review.ts";
 import { sendIfSimulates } from "../src/send.ts";
 import { relay } from "../src/server.ts";
 import { plan, type Step } from "../src/steps.ts";
+import { onceAddress } from "../src/once.ts";
 import { run, tick } from "../src/watch.ts";
 import { rowStore } from "../src/rows.ts";
 import { createMarketInstructions, MARKET_SIZE, setPriceInstruction, testVenue } from "../src/testvenue.ts";
@@ -377,4 +378,31 @@ test("the websocket brings a wallet-sent fill into the row within two seconds of
   stop();
   console.log(`row filled ${took.join(", ")} ms after confirmation`);
   assert.ok(Math.max(...took) < 2000);
+});
+
+test("a sign-at-time row can only run once, and its deposit comes back after the window", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const market = await generateKeyPairSigner();
+  await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+  const now = Number(await chainTime());
+  const row: Row = { id: "0a0a0a0a0a0a", wallet: owner.address, market: "SOL", side: "buy", units: "0.5", limit: "59.5", notBefore: now - 30, notAfter: now + 600, reduceOnly: false };
+  const offer = async () => {
+    const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+    return (await partiallySignTransaction([owner.keyPair], await buildTransaction(row, venue, latest))) as Transaction;
+  };
+  const first = await offer();
+  await sleep(1500); // a later blockhash, as a second scan gets
+  const second = await offer();
+  assert.notEqual(getSignatureFromTransaction(first), getSignatureFromTransaction(second));
+  assert.equal((await send(first)).err, null);
+  assert.ok((await send(second, true)).err, "the second offer must fail on chain");
+  // the refund, as the signing page builds it
+  const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+  const account = await onceAddress(owner.address, row.id);
+  const refund: Step = { step: "refund", row, venue, nonceAccount: account, lamports: "1000000", blockhash: latest.blockhash, lastValidBlockHeight: String(latest.lastValidBlockHeight) };
+  const { bytes, problems } = await plan(refund);
+  assert.deepEqual(problems, []);
+  assert.equal((await send((await partiallySignTransaction([owner.keyPair], { messageBytes: bytes as never, signatures: { [owner.address]: null } })) as Transaction)).err, null);
+  assert.equal((await rpc.getBalance(account, { commitment: "confirmed" }).send()).value, 0n);
 });
