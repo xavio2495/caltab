@@ -6,3 +6,8 @@ services:
       - "${PORT:-8787}:8787"
     environment:
       RELAY_TOKEN: ${RELAY_TOKEN:?set RELAY_TOKEN, for example with openssl rand -hex 32}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8787}
+    volumes:
+      - rows:/app/data
+volumes:
+  rows:

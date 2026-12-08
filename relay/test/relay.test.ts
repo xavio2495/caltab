@@ -53,6 +53,7 @@ test("refuses bad tokens, writes and bad wallets", async () => {
   assert.equal((await call("/v1/state", "Bearer nope")).status, 401);
   assert.equal((await call("/v1/state", "")).status, 401);
   assert.equal((await call("/v1/state", undefined, "POST")).status, 405);
+  assert.equal((await call("/v1/rows/0123456789ab", "Bearer nope", "DELETE")).status, 401);
   assert.equal((await call("/v1/state?wallet=../x")).status, 400);
   assert.throws(() => relay(""));
 });

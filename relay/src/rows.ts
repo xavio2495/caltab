@@ -1,0 +1,79 @@
+// Row store. A row link carries its own key, so a phone can open it without the relay token.
+import { createHmac } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { address } from "@solana/kit";
+import { invalid, type Row, type Venue } from "./order.ts";
+
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: object | null };
+
+export class RowError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", "notAfter", "mode", "reduceOnly", "maxUnits"];
+
+export function rowStore(file: string, token: string, publicUrl: string, bandPct: number) {
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE IF NOT EXISTS rows (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+  const load = (id: string): Stored | null => {
+    const hit = db.prepare("SELECT body FROM rows WHERE id = ?").get(id) as { body: string } | undefined;
+    return hit ? JSON.parse(hit.body) : null;
+  };
+  // An unsigned row whose window has passed is missed.
+  const status = (r: Stored) => (r.status === "pending" && r.notAfter * 1000 <= Date.now() ? "missed" : r.status);
+  const view = (r: Stored) => ({
+    id: r.id,
+    status: status(r),
+    link: `${publicUrl}/r/${r.id}?k=${createHmac("sha256", token).update(r.id).digest("base64url")}`,
+    fill: r.fill,
+  });
+
+  return {
+    list: () => (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[]).map((x) => view(JSON.parse(x.body))),
+
+    put(id: string, body: any, venue: Venue, mark: (market: string) => number) {
+      const old = load(id);
+      if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
+      if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
+      const extra = Object.keys(body).find((k) => !FIELDS.includes(k));
+      if (extra) throw new RowError(400, `unknown field ${extra}`);
+      const { wallet, market, side, units, limitPrice, notBefore, notAfter, mode, reduceOnly, maxUnits } = body;
+      try {
+        address(wallet);
+      } catch {
+        throw new RowError(400, "bad wallet");
+      }
+      for (const [name, v] of Object.entries({ units, limitPrice, notBefore, notAfter }))
+        if (typeof v !== "number") throw new RowError(400, `${name} must be a number`);
+      if (maxUnits !== undefined && !(typeof maxUnits === "number" && maxUnits > 0)) throw new RowError(400, "maxUnits must be positive");
+      if (mode !== "sign" && mode !== "presigned") throw new RowError(400, "mode must be sign or presigned");
+      if (typeof reduceOnly !== "boolean") throw new RowError(400, "reduceOnly must be true or false");
+      const row: Stored = {
+        id, wallet, market, side, reduceOnly, mode,
+        units: String(units),
+        limit: String(limitPrice),
+        // the on-chain window never reaches outside the asked one
+        notBefore: Math.ceil(notBefore / 1000),
+        notAfter: Math.floor(notAfter / 1000),
+        status: "pending",
+        fill: null,
+      };
+      const why = invalid(row, venue, { mark: mark(market), now: Math.floor(Date.now() / 1000), cap: maxUnits, bandPct });
+      if (why) throw new RowError(400, why);
+      db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));
+      return view(row);
+    },
+
+    delete(id: string) {
+      const row = load(id);
+      if (!row) throw new RowError(404, "no such row");
+      if (!["pending", "missed", "cancelled"].includes(row.status)) throw new RowError(409, `row is ${row.status}`);
+      db.prepare("DELETE FROM rows WHERE id = ?").run(id);
+      return { deleted: true };
+    },
+  };
+}
