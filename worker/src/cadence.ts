@@ -10,6 +10,8 @@ const ACTIVE_MS = 60_000;
 const IDLE_MS = 5 * 60_000;
 // a little early, so a wake-up that comes seconds before its time is not skipped
 const EARLY_MS = 5_000;
+// an order waiting for a signature matters from this long before its window
+const SOON_MS = 30 * 60_000;
 
 /** `typed` changes when the owner enters something; `busy` is asked only after a full refresh. */
 export function paced(full: () => Promise<unknown>, typed: () => Promise<string>, busy: () => Promise<boolean>, now = Date.now) {
@@ -31,10 +33,15 @@ export function paced(full: () => Promise<unknown>, typed: () => Promise<string>
   };
 }
 
-/** Open orders, and watches that are waiting for their level, are looked after every minute. */
-export const open = async (relay: Relay) => {
+/**
+ * Looked after every minute: orders signed or on their way, orders to sign whose window is open or
+ * near, and watches waiting for their level.
+ */
+export const open = async (relay: Relay, now = Date.now()) => {
   const [{ rows }, { watches }] = await Promise.all([relay("/v1/rows"), relay("/v1/watches").catch(() => ({ watches: [] }))]);
-  return rows.some((r: any) => ["pending", "signed", "sent"].includes(r.status)) || watches.some((w: any) => !w.paused);
+  // a row without its window is taken as near
+  const near = (r: any) => !(r.notBefore - now > SOON_MS);
+  return rows.some((r: any) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && near(r))) || watches.some((w: any) => !w.paused);
 };
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
