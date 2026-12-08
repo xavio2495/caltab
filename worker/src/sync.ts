@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
 import { fill, size, type Level } from "./hedge.ts";
+import type { Calendar } from "./calendar.ts";
+import { placeHedges, syncOrders, type Relay } from "./orders.ts";
 import { restore, sensitivity } from "./sensitivity.ts";
 
-export type Relay = (path: string) => Promise<any>;
-
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
-const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers"]);
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders"]);
 
 /** Fixed-size block, so rows that disappeared are blanked in the same write. */
 function block(rows: unknown[][], height: number, width: number): Cell[][] {
@@ -82,7 +82,7 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
   }
 }
 
-export async function tick(s: Sheets, relay: Relay) {
+export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null) {
   await restore(s);
   const [walletCell, runCell, rows] = await s.get([L.walletCell, L.runCell, L.drivers]);
   if (runCell[0]?.[0] === true) await runSensitivities(s, rows);
@@ -118,4 +118,7 @@ export async function tick(s: Sheets, relay: Relay) {
     writes.push([L.hedges, block(hedges, 50, 5)]);
   }
   await s.set(writes);
+
+  await placeHedges(s, state.markets, Date.now());
+  await syncOrders(s, relay, cal, wallet);
 }

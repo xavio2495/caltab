@@ -1,8 +1,10 @@
 // `setup` prepares a shared sheet, `once` runs one tick, no argument serves POST /tick.
 import { createServer } from "node:http";
-import { sheets } from "./google.ts";
+import { calendar } from "./calendar.ts";
+import { ApiError, sheets } from "./google.ts";
 import { setup } from "./setup.ts";
-import { tick, type Relay } from "./sync.ts";
+import type { Relay } from "./orders.ts";
+import { tick } from "./sync.ts";
 
 const need = (name: string) => {
   const v = process.env[name];
@@ -16,12 +18,18 @@ if (process.argv[2] === "setup") await setup(sheet);
 else {
   const url = need("RELAY_URL").replace(/\/$/, "");
   const token = need("RELAY_TOKEN");
-  const relay: Relay = async (path) => {
-    const res = await fetch(url + path, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) });
-    if (!res.ok) throw new Error(`relay ${res.status}`);
+  const relay: Relay = async (path, method = "GET", body) => {
+    const res = await fetch(url + path, {
+      method,
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `relay ${res.status}`);
     return res.json();
   };
-  if (process.argv[2] === "once") await tick(sheet, relay);
+  const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID) : null;
+  if (process.argv[2] === "once") await tick(sheet, relay, cal);
   else {
     // Ticks must not overlap: two at once would flip the same driver cell.
     // Run with one instance only.
@@ -31,7 +39,7 @@ else {
       if (running) return res.writeHead(409).end();
       running = true;
       try {
-        await tick(sheet, relay);
+        await tick(sheet, relay, cal);
         res.writeHead(204).end();
       } catch (e) {
         console.error((e as Error).message);

@@ -14,12 +14,35 @@ export async function setup(s: Sheets) {
     ]);
     // only into tabs we just created, so a second run never resets the wallet or the shocks
     await s.set(CONTENT.filter(([range]) => missing.includes(range.split("!")[0])), "USER_ENTERED");
-    if (missing.includes("Settings")) {
-      const id = (await s.meta()).sheets.find((x: any) => x.properties.title === "Settings").properties.sheetId;
-      await s.update([
-        { setDataValidation: { range: { sheetId: id, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 1, endColumnIndex: 2 }, rule: { condition: { type: "BOOLEAN" } } } },
-      ]);
+    const ids = new Map<string, number>((await s.meta()).sheets.map((x: any) => [x.properties.title, x.properties.sheetId]));
+    // zero-based, end exclusive
+    const range = (tab: string, row: number, rows: number, col: number, cols = 1) => ({
+      sheetId: ids.get(tab), startRowIndex: row, endRowIndex: row + rows, startColumnIndex: col, endColumnIndex: col + cols,
+    });
+    const checkbox = { condition: { type: "BOOLEAN" } };
+    const requests: unknown[] = [];
+    if (missing.includes("Settings")) requests.push({ setDataValidation: { range: range("Settings", 1, 1, 1), rule: checkbox } });
+    if (missing.includes("Drivers")) requests.push({ setDataValidation: { range: range("Drivers", 1, 50, 15), rule: checkbox } });
+    if (missing.includes("Orders")) {
+      const format = (col: number, cols: number) => ({
+        repeatCell: { range: range("Orders", 1, 100, col, cols), cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME", pattern: "yyyy-mm-dd hh:mm" } } }, fields: "userEnteredFormat.numberFormat" },
+      });
+      requests.push(
+        { setDataValidation: { range: range("Orders", 1, 100, 8), rule: checkbox } },
+        format(5, 2),
+        format(17, 1),
+        {
+          addConditionalFormatRule: {
+            index: 0,
+            rule: {
+              ranges: [range("Orders", 1, 100, 0, 18)],
+              booleanRule: { condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: '=$K2="refused"' }] }, format: { backgroundColor: { red: 0.96, green: 0.8, blue: 0.8 } } },
+            },
+          },
+        },
+      );
     }
+    if (requests.length) await s.update(requests);
   }
   console.log("Named functions (Data > Named functions, once per template):");
   for (const f of NAMED_FUNCTIONS) console.log(`\n${f.name}(${f.args.join(", ")})\n${f.formula}`);
