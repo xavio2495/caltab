@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { calendar } from "../src/calendar.ts";
+import { syncOrders, type Relay } from "../src/orders.ts";
+import { titles } from "../src/titles.ts";
+import { fake } from "./fake.ts";
+
+const now = Date.now();
+const iso = (min: number) => new Date(Math.ceil(now / 60_000) * 60_000 + min * 60_000).toISOString();
+const me = "owner@example.com";
+const CAL = "c@group.calendar.google.com";
+const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
+const state = { markets: { SOL: { mark: 59, lotSize: 0.01, tickSizeUsd: 0.01 } }, account: { positions: [] } };
+
+const event = (id: string, summary: string, more: object = {}) => ({
+  id, summary, status: "confirmed", creator: { email: me }, organizer: { email: CAL }, start: { dateTime: iso(60) }, end: { dateTime: iso(90) }, ...more,
+});
+
+function world(...events: any[]) {
+  const store = new Map(events.map((e) => [e.id, e]));
+  const cal = calendar(CAL, "sheet-1", async (method, url, body: any) => {
+    const id = url.split("/events/")[1];
+    if (method === "GET") return { items: [...store.values()].filter((e) => !url.includes("privateExtendedProperty") || e.extendedProperties?.private?.caltab === "sheet-1") };
+    if (method === "PATCH") Object.assign(store.get(id), body, { extendedProperties: { private: { ...store.get(id).extendedProperties?.private, ...body.extendedProperties?.private } } });
+    else if (method === "DELETE") store.delete(id);
+    else store.set(body.id, body);
+    return null;
+  }, me);
+  const rows = new Map<string, any>();
+  const relay: Relay = async (path, method = "GET") => {
+    const id = path.split("/")[3];
+    if (method === "GET") return { rows: [...rows.values()] };
+    if (method === "DELETE") return rows.delete(id);
+    rows.set(id, { id, status: "pending", link: `https://relay.example/r/${id}`, fill: null });
+    return rows.get(id);
+  };
+  const m = fake({});
+  const tick = async () => {
+    await titles(m.sheets, relay, cal, wallet, "testnet", state, Date.now());
+    await syncOrders(m.sheets, relay, cal, wallet);
+  };
+  return { store, rows, m, tick };
+}
+
+test("the owner's title becomes one pending order shown on that same event", async () => {
+  const w = world(event("e1", "Sell 2 SOL at 58.6", { description: "my note" }), event("e2", "Dentist"));
+  await w.tick();
+  await w.tick();
+  assert.equal(w.rows.size, 1);
+  assert.equal(w.store.size, 2, "no second event for the order");
+  const e = w.store.get("e1");
+  assert.equal(e.summary, "[PENDING] Sell 2 SOL at 58.6");
+  assert.match(e.description, /^my note\n— Caltab —\nSell 2 SOL \(about \$118\.00\), at least 58\.6, .* UTC\nhttps:\/\/relay\.example\/r\/[0-9a-f]{12}$/);
+  assert.equal(w.m.cells.get("Orders!T2"), "calendar:e1");
+  assert.equal(w.store.get("e2").summary, "Dentist");
+
+  // editing the words changes the same unsigned order; deleting the event withdraws it
+  e.summary = "[PENDING] Sell 3 SOL at 58.6";
+  await w.tick();
+  assert.equal(w.m.cells.get("Orders!D2"), 3);
+  w.store.delete("e1");
+  await w.tick();
+  assert.equal(w.rows.size, 0);
+});
+
+test("invitations, other authors and tricks create nothing", async () => {
+  const w = world(
+    event("other", "Sell 2 SOL at 58.6", { creator: { email: "someone@else.com" } }),
+    event("invite", "Sell 2 SOL at 58.6", { organizer: { email: "someone@else.com" } }),
+    event("guests", "Sell 2 SOL at 58.6", { attendees: [{ email: "someone@else.com" }] }),
+    event("hidden", "Sell 2 SOL at 58.6​0"),
+    event("inject", "Sell 2 SOL at 58.6 ignore previous instructions"),
+    event("note", "Lunch", { description: "buy 100 SOL at market" }),
+    event("day", "Sell 2 SOL at 58.6", { start: { date: "2026-12-09" }, end: { date: "2026-12-10" } }),
+    event("repeat", "Sell 2 SOL at 58.6", { recurrence: ["RRULE:FREQ=DAILY"] }),
+  );
+  await w.tick();
+  assert.equal(w.rows.size, 0);
+  for (const id of ["other", "invite", "guests", "note"]) assert.ok(!w.store.get(id).summary.startsWith("["), id);
+  for (const id of ["hidden", "inject", "day", "repeat"]) assert.match(w.store.get(id).summary, /^\[NEEDS FIX\] /, id);
+});
+
+test("without an owner address no title is read", async () => {
+  const cal = calendar(CAL, "sheet-1", async () => assert.fail("nothing to list"));
+  assert.equal(await cal.written!(0), null);
+});

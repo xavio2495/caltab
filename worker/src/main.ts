@@ -25,7 +25,7 @@ else {
   const relay = relayClient(need("RELAY_URL"), need("RELAY_TOKEN"));
   // set HIDE_ROW_LINKS=1 for a sheet that others can view
   const hide = process.env.HIDE_ROW_LINKS === "1";
-  const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, need("CALTAB_SHEET_ID")) : null;
+  const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, need("CALTAB_SHEET_ID"), undefined, process.env.CALTAB_OWNER_EMAIL) : null;
   if (process.argv[2] === "once") await tick(sheet, relay, cal, hide);
   else {
     // Ticks must not overlap: two at once would flip the same driver cell.

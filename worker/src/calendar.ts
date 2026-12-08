@@ -11,7 +11,8 @@ const PREFIX: Record<string, string> = { filled: "[FILLED] ", missed: "[MISSED] 
 export type Calendar = ReturnType<typeof calendar>;
 
 /** `owner` marks this sheet's events, so two sheets on one calendar leave each other's alone. */
-export function calendar(calendarId: string, owner: string, call = api) {
+/** `person` is the only author whose event titles are read as orders; without it none are. */
+export function calendar(calendarId: string, owner: string, call = api, person = "") {
   const events = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
   return {
     async list() {
@@ -35,6 +36,26 @@ export function calendar(calendarId: string, owner: string, call = api) {
       }
     },
     remove: (id: string) => call("DELETE", `${events}/${id}`),
+    /** Events the person wrote on this calendar themselves, or null when none are read. */
+    async written(since: number): Promise<Written[] | null> {
+      if (!person) return null;
+      const out: any[] = [];
+      let page = "";
+      do {
+        const res = await call("GET", `${events}?maxResults=2500&timeMin=${new Date(since).toISOString()}${page && `&pageToken=${page}`}`);
+        out.push(...res.items);
+        page = res.nextPageToken ?? "";
+      } while (page);
+      const me = person.toLowerCase();
+      const here = [me, calendarId.toLowerCase()];
+      // invitations, other people's events and our own mirror events are not the person's words
+      return out.filter(
+        (e) =>
+          e.status !== "cancelled" && !e.attendees?.length && !e.recurringEventId && !e.extendedProperties?.private?.caltab &&
+          e.creator?.email?.toLowerCase() === me && here.includes(String(e.organizer?.email).toLowerCase()),
+      );
+    },
+    change: (id: string, body: object) => call("PATCH", `${events}/${id}`, body),
   };
 }
 
@@ -72,3 +93,28 @@ export async function mirror(cal: Calendar, actions: Action[], keep: string[] = 
   }
   for (const id of existing.keys()) await cal.remove(id);
 }
+
+export type Written = {
+  id: string;
+  summary?: string;
+  description?: string;
+  start?: { dateTime?: string; date?: string };
+  end?: { dateTime?: string; date?: string };
+  recurrence?: string[];
+  extendedProperties?: { private?: Record<string, string> };
+};
+
+const TAG: Record<string, string> = { pending: "PENDING", signed: "SIGNED", sent: "SENT", ...Object.fromEntries(Object.entries(PREFIX).map(([k, v]) => [k, v.slice(1, -2)])) };
+const MARK = "\n— Caltab —\n";
+
+export const words = (title = "") => title.replace(/^\[[A-Z ]+\] /, "");
+
+/** The person's own event with its status in the title and Caltab's lines under their text. */
+export function annotated(e: Written, tag: string, lines: string[]) {
+  const [theirs] = (e.description ?? "").split(MARK.trim());
+  const summary = `[${tag}] ${words(e.summary)}`;
+  const description = `${theirs.trimEnd()}${MARK}${lines.filter(Boolean).join("\n")}`;
+  return summary === e.summary && description === e.description ? null : { summary, description };
+}
+
+export const tagFor = (status: string) => TAG[status] ?? "PENDING";

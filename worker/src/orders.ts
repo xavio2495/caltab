@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { LAYOUT as L } from "../template/template.ts";
-import { mirror, type Action, type Calendar } from "./calendar.ts";
+import { annotated, mirror, tagFor, type Action, type Calendar } from "./calendar.ts";
 import { ApiError, type Cell, type Sheets } from "./google.ts";
 
 export type Relay = (path: string, method?: string, body?: unknown) => Promise<any>;
@@ -161,8 +161,17 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const state = states.get(id);
     return state ? [{ id, status: state.status, link: state.link, receipt: state.receipt || undefined, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
   });
+  // an order written as a calendar event lives on that event, not on a second one
+  const from = new Map(ids.flatMap((id, i) => (String(rows[i]?.[19] ?? "").startsWith("calendar:") ? [[id, String(rows[i][19]).slice(9)] as const] : [])));
   // the events of finished orders this relay does not know stay as they are
-  await mirror(cal, actions, ids.filter((id, i) => id && lost(i)));
+  await mirror(cal, actions.filter((a) => !from.has(a.id)), ids.filter((id, i) => id && lost(i)));
+  if (!from.size) return;
+  const written = (await cal.written?.(Date.now() - 86_400_000)) ?? [];
+  for (const a of actions) {
+    const event = written.find((e) => e.id === from.get(a.id));
+    const change = event && annotated(event, tagFor(a.status), [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
+    if (change) await cal.change(event!.id, change);
+  }
 }
 
 /** Turns each ticked, current hedge into an Orders row to review: sign-at-time, one hour. */

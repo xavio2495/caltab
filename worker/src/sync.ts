@@ -8,6 +8,7 @@ import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
 import { intents } from "./intents.ts";
 import { odds } from "./odds.ts";
+import { titles } from "./titles.ts";
 import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 
@@ -147,6 +148,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   await placeHedges(s, state.markets, Date.now());
   await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());
   await intents(s, relay, wallets[0] ?? "", network, state, Date.now());
+  if (cal) await titles(s, relay, cal, wallets[0] ?? "", network, state, Date.now());
   await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
   await audit(s, relay, state.markets);
   await odds(s, relay);
