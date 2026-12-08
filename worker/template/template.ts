@@ -10,7 +10,10 @@ export const LAYOUT = {
   place: "Drivers!P2:P51",
   orders: "Orders!A2:J101",
   orderIds: "Orders!A2:A101",
-  orderStatus: "Orders!A2:R101",
+  orderStatus: "Orders!A2:T101",
+  orderLines: "Orders!T2:T101",
+  recurring: "Recurring!A2:O51",
+  recurringIds: "Recurring!A2:A51",
   orderStates: "Orders!K2:R101",
   estimates: "Orders!S2:S101",
   known: "_caltab!AH1",
@@ -25,7 +28,7 @@ export const LAYOUT = {
 /** Size of each tab the worker owns: every range it reads or writes must fit. */
 export const GRID = { rowCount: 1000, columnCount: 40 };
 
-export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab"];
+export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring"];
 
 const MARKET = "_caltab!$A$5:$A$304";
 const STALE = 'NOW()-_caltab!$B$1>10/1440, "#N/A: data older than 10 minutes"';
@@ -91,7 +94,8 @@ const perDollar = `${driver("H")}/${driver("I")}`;
 export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["Settings!A1:B4", [["Wallets (public keys, comma separated; orders use the first)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet (read only)", "testnet"], ["Orders network", "Testnet"]]],
   ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell (or none)", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
-  ["Orders!A1:S1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit"]]],
+  ["Orders!A1:T1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit", "recurring line"]]],
+  ["Recurring!A1:O1", [["line id", "market", "action (reduce/buy/sell/target)", "amount (reduce %, units, or target position)", "every (daily, mon..sun)", "time (UTC)", "window minutes", "create minutes before", "limit % past the mark (max 2)", "mode (sign/presigned)", "cap units", "on", "last period (UTC)", "last order id", "status"]]],
   ["Audit!A1:B1", [["re-verify all", false]]],
   ["Audit!A2:H2", [["row id", "verdict", "market", "side", "units", "limit", "transaction", "receipt"]]],
   ["_caltab!A1", [["as of (UTC)"]]],

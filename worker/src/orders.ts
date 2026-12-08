@@ -114,7 +114,9 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const open = id && !["sent", "filled", "missed", "cancelled"].includes(states.get(id)?.status);
     return [open ? fillEstimate(rows[i], markets[String(rows[i][1])]?.mark, Date.now()) : ""];
   });
-  await s.set([[L.known, [[JSON.stringify(known)]]], [L.orderStates, out], [L.estimates, estimates]]);
+  await s.set([[L.known, [[JSON.stringify(known)]]], [L.orderStates, out], [L.estimates, estimates],
+    // a slot with no order forgets which recurring line filled it
+    [L.orderLines, ids.map((id, i) => [id ? (rows[i]?.[19] ?? "") : ""])]]);
 
   if (!cal) return;
   const actions: Action[] = Object.entries(known).flatMap(([id, body]) => {
