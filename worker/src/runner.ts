@@ -6,7 +6,7 @@ import { model, run } from "./engine.ts";
 import { key } from "./formula.ts";
 import { parseIntent, understand, type Hedge, type Order, type Parsed } from "./intent.ts";
 import { intentId } from "./intents.ts";
-import { actionsFor, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States } from "./orders-core.ts";
+import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States } from "./orders-core.ts";
 import { testnetPositions } from "./recurring.ts";
 import type { Answer, AuditLine, ModelCell, ModelValue, OrderView, Published, Settings, Surface } from "./surface.ts";
 
@@ -42,7 +42,8 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   for (const w of wallets.length ? wallets.slice(0, 5) : [""]) accounts.push({ wallet: w, state: await relay(url(w)) });
   const state = accounts[0].state;
 
-  const cells = await attempt<ModelCell[]>(() => surface.model(), []);
+  const read = await attempt<ModelCell[] | null>(() => surface.model(), null);
+  const cells = read ?? [];
   const computed: ModelValue[] = [];
   const hedges = await attempt(async () => {
     const m = model(cells);
@@ -60,14 +61,14 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   const states = await relayRows(relay);
   const markets = Object.keys(state.markets);
 
-  const memory: Memory = { pages: [], events: {}, ...JSON.parse((await surface.memory()) || "{}") };
+  // memory that cannot be trusted is empty: nothing is withdrawn on its say-so
+  const memory: Memory = { pages: [], events: {}, ...(await attempt<Partial<Memory>>(async () => JSON.parse((await surface.memory()) || "{}"), {})) };
   const here = new Set(await surface.orderPages());
   const written = (await cal?.written?.(now - 86_400_000)) ?? null;
   // an unsigned order whose page or event the owner removed is withdrawn
-  const gone = [
-    ...memory.pages.filter((id) => !here.has(id)),
-    ...(written ? Object.keys(memory.events).filter((id) => !written.some((e) => e.id === memory.events[id])) : []),
-  ];
+  const gone = memory.pages.filter((id) => !here.has(id));
+  for (const [id, event] of written ? Object.entries(memory.events) : [])
+    if (!written!.some((e) => e.id === event) && !(await cal!.exists(event))) gone.push(id);
   if (gone.length) {
     const held = Object.fromEntries(gone.flatMap((id) => (states.get(id)?.status === "pending" ? [[id, {} as OrderBody]] : [])));
     for (const h of await withdraw(relay, states, held, new Set())) problems.push(`order ${h.id} was removed but the relay still holds it: ${h.reason}`);
@@ -82,6 +83,11 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
       await cal.change(e.id, made.change);
     }
   }
+
+  // which event each order was written on: the event says so itself, and memory covers the ones not read
+  const onEvent: Record<string, string> = {};
+  for (const e of written ?? []) if (e.extendedProperties?.private?.caltabRow) onEvent[e.extendedProperties.private.caltabRow] = e.id;
+  Object.assign(onEvent, memory.events);
 
   for (const intent of settings ? await surface.intents() : []) {
     if (intent.rowId && !intent.create) {
@@ -143,18 +149,21 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     status: problems.join("; "),
     model: computed,
     markets: Object.entries<any>(state.markets).map(([symbol, m]) => ({ symbol, mark: m.mark, index: m.index, fundingRatePct: m.fundingRatePct, nextFundingTime: m.nextFundingTime })),
-    positions: accounts.flatMap(({ wallet: w, state: s }) =>
+    positions: !settings ? null : accounts.flatMap(({ wallet: w, state: s }) =>
       (s.account?.positions ?? []).map((p: any) => ({
         wallet: w, subaccount: p.subaccount, market: p.market, size: p.size, entry: p.entry, mark: p.mark, unrealizedPnl: p.unrealizedPnl,
         liquidationPrice: p.liquidationPrice > 0 ? p.liquidationPrice : null,
       })),
     ),
-    hedges,
+    hedges: read ? hedges : null,
     orders,
     audit,
   };
   await surface.publish(published);
   memory.pages = (await surface.orderPages()).filter((id) => states.get(id)?.status === "pending");
+  // events are remembered only while it can still matter, so the memory does not grow for ever
+  const old = (id: string) => FINISHED.includes(states.get(id)?.status) && !(fields(states.get(id))?.notAfter! >= now - 86_400_000);
+  memory.events = Object.fromEntries(Object.entries(onEvent).filter(([id]) => states.has(id) && !old(id)));
   await surface.remember(JSON.stringify(memory));
 
   if (!cal) return;
@@ -162,9 +171,10 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   const actions = actionsFor(states, held);
   // an order written as a calendar event lives on that event, not on a second one
   // events of orders whose times this relay does not send are left as they are
-  await mirror(cal, actions.filter((a) => !memory.events[a.id]), [...states.keys()].filter((id) => !held[id]));
+  // and a long-finished one gets no new event: the one it was written on may no longer be read
+  await mirror(cal, actions.filter((a) => !onEvent[a.id] && !old(a.id)), [...states.keys()].filter((id) => !held[id] || old(id)));
   for (const a of actions) {
-    const event = written?.find((e) => e.id === memory.events[a.id]);
+    const event = written?.find((e) => e.id === onEvent[a.id]);
     const change = event && annotated(event, tagFor(a.status), [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
     if (change) await cal.change(event!.id, change);
   }

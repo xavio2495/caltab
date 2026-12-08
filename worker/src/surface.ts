@@ -104,8 +104,9 @@ export type Published = {
   status: string;
   model: ModelValue[];
   markets: MarketView[];
-  positions: PositionView[];
-  hedges: HedgeResult[];
+  /** positions and hedges are null when their input could not be read: leave what is shown */
+  positions: PositionView[] | null;
+  hedges: HedgeResult[] | null;
   orders: OrderView[];
   audit: AuditLine[];
 };
@@ -131,7 +132,7 @@ export interface Surface {
   publish(state: Published): Promise<void>;
   /** ids of the orders that have an item here now, whoever made the item */
   orderPages(): Promise<string[]>;
-  /** a short text the core keeps between ticks, so it can tell that something was removed */
+  /** a text the core keeps between ticks, so it can tell that something was removed; throws if it was changed by anyone else */
   memory(): Promise<string>;
   remember(value: string): Promise<void>;
 }

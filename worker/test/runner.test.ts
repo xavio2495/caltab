@@ -122,7 +122,8 @@ test("the owner's event title becomes one order on that event; deleting it withd
   const at = (min: number) => ({ dateTime: new Date(now + min * 60_000).toISOString() });
   const written = new Map<string, any>([["e1", { id: "e1", summary: "Sell 2 SOL", start: at(60), end: at(90) }]]);
   Object.assign(w.cal, {
-    written: async () => [...written.values()],
+    written: async () => [...written.values()].filter((e) => !e.attendees),
+    exists: async (id: string) => written.has(id),
     change: async (id: string, body: any) => void Object.assign(written.get(id), body),
   });
   await runSurface(w.surface, w.relay, w.cal, now);
@@ -130,7 +131,52 @@ test("the owner's event title becomes one order on that event; deleting it withd
   assert.equal(w.puts.length, 1);
   assert.equal(written.get("e1").summary, "[PENDING] Sell 2 SOL");
   assert.equal(w.events.size, 0, "no second event");
-  written.clear();
+  // a guest takes the event out of what is read; the order stays
+  written.get("e1").attendees = [{}];
   await runSurface(w.surface, w.relay, w.cal, now + 2000);
+  assert.deepEqual([w.rows.size, w.events.size], [1, 0]);
+  written.clear();
+  await runSurface(w.surface, w.relay, w.cal, now + 3000);
   assert.equal(w.rows.size, 0);
+});
+
+test("memory that cannot be trusted withdraws nothing, is reported once and replaced", async () => {
+  const w = world();
+  await runSurface(w.surface, w.relay, w.cal, now);
+  const before = w.rows.size;
+  w.pages.clear();
+  w.intents.clear();
+  const good = w.surface.memory;
+  w.surface.memory = async () => Promise.reject(new Error("the Caltab memory line was changed or cut, so it was ignored"));
+  await runSurface(w.surface, w.relay, w.cal, now + 1000);
+  assert.equal(w.rows.size, before);
+  assert.match(w.shown().status, /ignored/);
+  w.surface.memory = good;
+  await runSurface(w.surface, w.relay, w.cal, now + 2000);
+  assert.equal(w.shown().status, "");
+});
+
+test("the events remembered do not grow with finished orders, and none gets a second event", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  const at = (min: number) => ({ dateTime: new Date(now + min * 60_000).toISOString() });
+  const written = new Map<string, any>([["e1", { id: "e1", summary: "Sell 2 SOL", start: at(60), end: at(90) }]]);
+  Object.assign(w.cal, { written: async () => [...written.values()], exists: async (id: string) => written.has(id), change: async (id: string, body: any) => void Object.assign(written.get(id), body) });
+  await runSurface(w.surface, w.relay, w.cal, now);
+  assert.match(await w.surface.memory(), /e1/);
+  for (const row of w.rows.values()) row.status = "filled";
+  written.clear(); // two days later the event is no longer listed
+  await runSurface(w.surface, w.relay, w.cal, now + 2 * 86_400_000);
+  await runSurface(w.surface, w.relay, w.cal, now + 2 * 86_400_000 + 1000);
+  assert.doesNotMatch(await w.surface.memory(), /e1/);
+  assert.equal(w.events.size, 0);
+});
+
+test("what could not be read this time is not published as empty", async () => {
+  const w = world();
+  w.surface.model = async () => Promise.reject(new Error("notion 502"));
+  w.surface.settings = async () => Promise.reject(new Error("notion 502"));
+  await runSurface(w.surface, w.relay, w.cal, now);
+  assert.deepEqual([w.shown().hedges, w.shown().positions], [null, null]);
 });

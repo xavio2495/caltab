@@ -37,6 +37,7 @@ function workspace() {
       Object.assign(d.properties, body.properties);
       return json({ properties: d.properties });
     }
+    if (init.method === "GET") return json(structuredClone(pages.find((p) => p.id === id)));
     writes.push(`${init.method} ${databases.find((d) => d.source === (body.parent?.data_source_id ?? pages.find((p) => p.id === id)?.source))!.title}`);
     const page = init.method === "POST" ? { id: `p${++n}`, source: body.parent.data_source_id, created_by: { id: "bot" }, properties: {} as any } : pages.find((p) => p.id === id);
     if (init.method === "POST") pages.push(page);
@@ -166,4 +167,45 @@ test("asked to slow down, the client waits as told and tries again", async () =>
   assert.deepEqual(w.waits, [7000, 7000]);
   w.limit(4);
   await assert.rejects(w.call("GET", "/users/me"), /notion 429/);
+});
+
+test("a long memory comes back whole; one anyone changed is refused", async () => {
+  const w = await start();
+  assert.equal(await w.surface.memory(), "");
+  const value = JSON.stringify({ pages: Array.from({ length: 600 }, (_, i) => `${i}`.padStart(12, "0")), events: {} });
+  await w.surface.remember(value);
+  assert.equal(await w.surface.memory(), value);
+  const line = w.rows("Settings").find((p) => textOf(p.properties.Name) === "Caltab memory")!;
+  assert.ok(line.properties.Value.rich_text.length > 3 && line.properties.Value.rich_text.every((t: any) => t.text.content.length <= 2000));
+  const text = textOf(line.properties.Value);
+  for (const forged of [text.replace("000000000001", "ffffffffffff"), text.slice(0, 2000), '{"pages":["abc"]}']) {
+    w.edit(line, { Value: { rich_text: [{ plain_text: forged }] } }, "stranger");
+    await assert.rejects(w.surface.memory(), /ignored/);
+  }
+});
+
+test("a page edited while the worker was computing is left as the owner left it", async () => {
+  const w = await start();
+  const cell = w.type("Model", { Name: words("price"), Value: { number: 60 } });
+  const order = w.type("Caltab orders", { Intent: words("buy 1 SOL at 59"), Create: { checkbox: true } });
+  await w.surface.model();
+  await w.surface.intents();
+  w.edit(cell, { Value: { number: 61 } });
+  w.edit(order, { Intent: words("buy 2 SOL at 59") });
+  const before = w.writes.length;
+  await w.surface.publish({ ...empty, model: [{ name: "price", value: 60 }] });
+  await w.surface.answer(order.id, { readback: "Buy 1 SOL", status: "pending", rowId: "abc" });
+  assert.equal(w.writes.length, before);
+  assert.deepEqual((await w.surface.model())[0].value, 61);
+  assert.equal((await w.surface.intents())[0].words, "buy 2 SOL at 59");
+});
+
+test("what was not read keeps its pages", async () => {
+  const w = await start();
+  const position = { wallet: "W", subaccount: 0, market: "SOL", size: 1, entry: 60, mark: 60, unrealizedPnl: 0, liquidationPrice: null };
+  const hedge = { driver: "price", market: "SOL", swing: 1, units: 1, notional: 60, avgFill: 60, residual: 0, status: "ok" };
+  const markets = [{ symbol: "SOL", mark: 60, index: 60, fundingRatePct: 0, nextFundingTime: null }];
+  await w.surface.publish({ ...empty, markets, positions: [position], hedges: [hedge] });
+  await w.surface.publish({ ...empty, markets, positions: null, hedges: null });
+  assert.deepEqual([w.rows("Positions").length, w.rows("Hedges").length, w.rows("Markets").length], [1, 1, 1]);
 });
