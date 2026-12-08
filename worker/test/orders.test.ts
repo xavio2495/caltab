@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Calendar } from "../src/calendar.ts";
+import { ApiError, type Cell } from "../src/google.ts";
+import { placeHedges, syncOrders, type Relay } from "../src/orders.ts";
+import { fake } from "./fake.ts";
+
+const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
+const order: Cell[] = ["", "SOL", "sell", 2, 58.5, 47_000, 47_000.05, "sign", false, ""];
+
+// The rows endpoints as the contract describes them.
+function relayFake() {
+  const rows = new Map<string, any>();
+  const calls: string[] = [];
+  const relay: Relay = async (path, method = "GET", body: any) => {
+    const id = path.split("/")[3];
+    calls.push(method);
+    if (method === "GET") return { rows: [...rows.values()] };
+    if (rows.get(id)?.status === "signed") throw new ApiError(409, "signed");
+    if (method === "DELETE") return rows.delete(id);
+    if (body.units > 100) throw new ApiError(400, "units above cap");
+    const state = { id, status: "pending", link: `https://relay.example/r/${id}`, fill: null };
+    rows.set(id, state);
+    return state;
+  };
+  return { relay, rows, calls };
+}
+
+const calFake = () => {
+  const events = new Map<string, any>();
+  const cal: Calendar = { list: async () => [...events.values()], put: async (e: any) => void events.set(e.id, e), remove: async (id) => events.delete(id) };
+  return { cal, events };
+};
+
+const sheetWith = (...orders: Cell[][]) => {
+  const m = fake({});
+  orders.forEach((r, i) => void m.sheets.set([[`Orders!A${i + 2}`, [r]]]));
+  return m;
+};
+
+test("a row is put once, mirrored, written back, and removed with its event", async () => {
+  const m = sheetWith(order);
+  const { relay, rows, calls } = relayFake();
+  const { cal, events } = calFake();
+  await syncOrders(m.sheets, relay, cal, wallet);
+  const id = String(m.cells.get("Orders!A2"));
+  assert.match(id, /^[0-9a-f]{12}$/);
+  assert.equal(m.cells.get("Orders!K2"), "pending");
+  assert.equal(events.size, 1);
+
+  calls.length = 0;
+  await syncOrders(m.sheets, relay, cal, wallet);
+  assert.deepEqual(calls, ["GET"]);
+
+  rows.get(id).status = "filled";
+  rows.get(id).fill = { price: 58.6, units: 2, fee: 0.04, signature: "sig", time: 0 };
+  await syncOrders(m.sheets, relay, cal, wallet);
+  assert.equal(m.cells.get("Orders!K2"), "filled");
+  assert.equal(m.cells.get("Orders!Q2"), "https://solscan.io/tx/sig?cluster=devnet");
+  assert.match([...events.values()][0].summary, /^\[FILLED\]/);
+
+  await m.sheets.set([["Orders!B2", [[""]]]]);
+  await syncOrders(m.sheets, relay, cal, wallet);
+  assert.equal(rows.size, 0);
+  assert.equal(events.size, 0);
+});
+
+test("bad rows are marked with a reason and pasted copies get their own id", async () => {
+  const m = sheetWith(order, ["", "SOL", "short", 2], ["", "SOL", "buy", 500, 58, 47_000, 47_000.05, "sign"]);
+  const { relay, rows } = relayFake();
+  await syncOrders(m.sheets, relay, null, wallet);
+  assert.equal(m.cells.get("Orders!K3"), "refused");
+  assert.match(String(m.cells.get("Orders!L3")), /side/);
+  assert.equal(m.cells.get("Orders!L4"), "units above cap");
+
+  await m.sheets.set([["Orders!A5", [[m.cells.get("Orders!A2")!, ...order.slice(1)]]]]);
+  await syncOrders(m.sheets, relay, null, wallet);
+  assert.notEqual(m.cells.get("Orders!A5"), m.cells.get("Orders!A2"));
+  assert.equal(rows.size, 2);
+});
+
+test("a signed row survives deletion from the sheet, and rows from elsewhere are left alone", async () => {
+  const m = sheetWith(order);
+  const { relay, rows } = relayFake();
+  const { cal, events } = calFake();
+  await syncOrders(m.sheets, relay, cal, wallet);
+  rows.get(String(m.cells.get("Orders!A2"))).status = "signed";
+  rows.set("ffffffffffff", { id: "ffffffffffff", status: "pending", link: "x", fill: null });
+  await m.sheets.set([["Orders!B2", [[""]]]]);
+  await syncOrders(m.sheets, relay, cal, wallet);
+  assert.equal(rows.size, 2);
+  assert.equal(events.size, 1);
+});
+
+test("Place hedge adds one sign-at-time row and unticks itself", async () => {
+  const m = sheetWith(order);
+  await m.sheets.set([["Drivers!A2", [["sol"]]], ["Drivers!F2", [["SOL"]]], ["Drivers!K2", [[-12.5, 735, 58.8, 0, "ok"]]], ["Drivers!P2", [[true]]]]);
+  await placeHedges(m.sheets, { SOL: { tickSizeUsd: 0.01 } }, 0);
+  await placeHedges(m.sheets, { SOL: { tickSizeUsd: 0.01 } }, 0);
+  assert.deepEqual(["B3", "C3", "D3", "E3", "H3", "J3"].map((c) => m.cells.get(`Orders!${c}`)), ["SOL", "sell", 12.5, 58.5, "sign", 12.5]);
+  assert.equal(m.cells.get("Orders!B4"), undefined);
+});

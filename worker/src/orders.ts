@@ -1,0 +1,118 @@
+// Orders tab <-> relay rows <-> calendar events. The relay validates; this keeps them in step.
+import { randomBytes } from "node:crypto";
+import { LAYOUT as L } from "../template/template.ts";
+import { mirror, type Action, type Calendar } from "./calendar.ts";
+import { ApiError, type Cell, type Sheets } from "./google.ts";
+
+export type Relay = (path: string, method?: string, body?: unknown) => Promise<any>;
+
+const ms = (serial: number) => Math.round((serial - 25_569) * 86_400) * 1000;
+const serial = (t: number) => t / 86_400_000 + 25_569;
+
+/** The relay row for one sheet row, or the reason it cannot be one. */
+export function parse(r: Cell[], wallet: string) {
+  const [, market, side, units, limitPrice, from, to, mode, reduceOnly, cap] = r;
+  if (!wallet) return "set the wallet in Settings";
+  if (side !== "buy" && side !== "sell") return "side must be buy or sell";
+  if (typeof units !== "number" || !(units > 0)) return "units must be a number above 0";
+  if (typeof limitPrice !== "number" || !(limitPrice > 0)) return "limit must be a number above 0";
+  if (typeof from !== "number" || typeof to !== "number") return "not before / not after must be date-times (UTC)";
+  if (mode !== "sign" && mode !== "presigned") return "mode must be sign or presigned";
+  const capped = typeof cap === "number" && cap > 0;
+  if (cap !== undefined && cap !== "" && !capped) return "cap must be a number above 0, or empty";
+  return {
+    wallet, market: String(market), side, units, limitPrice, notBefore: ms(from), notAfter: ms(to), mode,
+    reduceOnly: reduceOnly === true, ...(capped ? { maxUnits: cap } : {}),
+  };
+}
+
+export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, wallet: string) {
+  const [rows, stored] = await s.get([L.orders, L.known]);
+  // what the relay last accepted from this sheet, by row id; only these are ever deleted
+  const known: Record<string, any> = JSON.parse(String(stored[0]?.[0] || "{}"));
+  const states = new Map<string, any>((await relay("/v1/rows")).rows.map((x: any) => [x.id, x]));
+
+  const seen = new Set<string>();
+  const ids = Array.from({ length: 100 }, (_, i) => {
+    const r = rows[i] ?? [];
+    if (!r[1]) return "";
+    let id = String(r[0] ?? "");
+    // a pasted copy of a row is a new order
+    if (!/^[0-9a-f]{12}$/.test(id) || seen.has(id)) id = randomBytes(6).toString("hex");
+    seen.add(id);
+    return id;
+  });
+  // ids are saved before the relay hears of them, so a crash cannot duplicate an order
+  await s.set([[L.orderIds, ids.map((id) => [id])]]);
+
+  const out: Cell[][] = [];
+  for (const [i, id] of ids.entries()) {
+    let problem = "";
+    if (id) {
+      const body = parse(rows[i], wallet);
+      if (typeof body === "string") problem = body;
+      else if (!states.has(id) || JSON.stringify(body) !== JSON.stringify(known[id])) {
+        try {
+          states.set(id, await relay(`/v1/rows/${id}`, "PUT", body));
+          known[id] = body;
+        } catch (e) {
+          const { status, message } = e as ApiError;
+          if (status !== 400 && status !== 409) throw e;
+          problem = status === 409 ? "already signed: undo the edit, or cancel through the link" : message;
+        }
+      }
+      // the relay may still hold an earlier version, which stays signable
+      if (problem && known[id] && states.has(id)) problem += " (the relay still holds the previous version)";
+    }
+    const state = states.get(id);
+    const f = state?.fill;
+    out.push([
+      problem ? "refused" : (state?.status ?? ""), problem, state?.link ?? "",
+      f?.price ?? "", f?.units ?? "", f?.fee ?? "", f ? `https://solscan.io/tx/${f.signature}?cluster=devnet` : "", f ? serial(f.time) : "",
+    ]);
+  }
+
+  for (const id of Object.keys(known)) {
+    if (seen.has(id)) continue;
+    try {
+      if (states.has(id)) await relay(`/v1/rows/${id}`, "DELETE");
+      states.delete(id);
+      delete known[id];
+    } catch (e) {
+      // signed bytes exist: keep the row and its event until it is cancelled on chain
+      if ((e as ApiError).status !== 409) throw e;
+    }
+  }
+  await s.set([[L.known, [[JSON.stringify(known)]]], [L.orderStates, out]]);
+
+  if (!cal) return;
+  const actions: Action[] = Object.entries(known).flatMap(([id, body]) => {
+    const state = states.get(id);
+    return state ? [{ id, status: state.status, link: state.link, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
+  });
+  await mirror(cal, actions);
+}
+
+/** Turns each ticked, current hedge into an Orders row to review: sign-at-time, one hour. */
+export async function placeHedges(s: Sheets, markets: any, now: number) {
+  const [drivers, ticks, orders] = await s.get([L.drivers, L.place, L.orders]);
+  let free = 0;
+  for (const [i, tick] of ticks.entries()) {
+    if (tick[0] !== true) continue;
+    const [row] = await s.get([`Drivers!K${i + 2}:O${i + 2}`]);
+    const [units, , avgFill, , status] = row[0] ?? [];
+    const m = markets[String(drivers[i]?.[5])];
+    await s.set([[`Drivers!P${i + 2}`, [[false]]]]);
+    if (status !== "ok" || !m || !units || typeof units !== "number" || typeof avgFill !== "number") continue;
+    while (orders[free]?.[1]) free++;
+    if (free >= 100) throw new Error("Orders tab is full");
+    // half a percent past the average fill, on the order's tick
+    const buy = units > 0;
+    const limit = (buy ? Math.ceil : Math.floor)((avgFill * (buy ? 1.005 : 0.995)) / m.tickSizeUsd) * m.tickSizeUsd;
+    await s.set([[`Orders!B${free + 2}:J${free + 2}`, [[
+      String(drivers[i][5]), buy ? "buy" : "sell", Math.abs(units), Number(limit.toFixed(8)),
+      serial(now + 5 * 60_000), serial(now + 65 * 60_000), "sign", false, Math.abs(units),
+    ]]]]);
+    free++;
+  }
+}
