@@ -62,7 +62,9 @@ export async function setupNotion(call: Call, page: string, secret: string): Pro
     } else {
       sources[name] = (await call("GET", `/databases/${found[name]}`)).data_sources[0].id;
       const have = (await call("GET", `/data_sources/${sources[name]}`)).properties;
-      const missing = Object.entries(properties).filter(([key, v]) => !have[key] && !("title" in v) && !(key === "Tx URL" && have.Tx));
+      const missing = Object.entries(properties).filter(([key, v]) => !have[key] && !("title" in v) && !(key === "Tx URL" && have.Tx)
+        // in a database already marked by us, a missing "Row id" was renamed: an empty new one would hide that
+        && !(name === ORDERS && key === "Row id" && have.Mark));
       if (missing.length) await call("PATCH", `/data_sources/${sources[name]}`, { properties: Object.fromEntries(missing) });
     }
   }
@@ -135,6 +137,9 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     await change(page, { ...set, ...(page.created_by?.id === owner && { Mark: rich(said(page).mark) }) }, ["Intent", "When", "Create", "Row id"]);
   };
 
+  // without this column no page says which order it is, which must not look like the order was removed
+  const unnamed = (list: any[]) => list.some((page) => !page.properties["Row id"]);
+
   const read = new Map<string, any>(); // intent pages returned by the last intents()
   const cells = new Map<string, { page: any; mark: string }>(); // model pages trusted by the last model()
   /** A line of the worker's own in Settings, which settings() ignores by name. */
@@ -204,7 +209,9 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     },
 
     async orderPages() {
-      return (await pages(ORDERS)).map((page) => str(page.properties["Row id"])).filter(Boolean);
+      const list = await pages(ORDERS);
+      if (unnamed(list)) throw new Error('the "Row id" column of Caltab orders is missing or renamed: put it back; until then nothing is drafted or withdrawn here');
+      return list.map((page) => str(page.properties["Row id"])).filter(Boolean);
     },
     // signed like the owner marks: what it lists is withdrawn from the relay once gone
     async memory() {
@@ -297,6 +304,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
 
       // order statuses last, so they never run ahead of what is shown beside them
       const shown = await pages(ORDERS);
+      if (unnamed(shown)) return; // or every order would get a second page
       for (const o of state.orders) {
         const at = shown.filter((page) => str(page.properties["Row id"]) === o.id);
         const result = { "Sign link": url(o.link), "Tx URL": url(o.tx), Status: rich(o.status) };
