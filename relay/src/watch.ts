@@ -1,4 +1,5 @@
 // Moves rows forward from what the chain shows: sends signed bytes inside their window, records fills.
+import { MEMO_PROGRAM_ADDRESS } from "@solana-program/memo";
 import { fetchAllMaybeNonce } from "@solana-program/system";
 import {
   address,
@@ -12,11 +13,15 @@ import {
   type SolanaRpcApi,
 } from "@solana/kit";
 import { setTimeout as sleep } from "node:timers/promises";
+import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { orderInstruction, type Venue } from "./order.ts";
 import type { rowStore, Stored } from "./rows.ts";
 import { sendIfSimulates } from "./send.ts";
 
 const GRACE = 60; // seconds after the window before a row with nothing on chain is closed
+const SETTLE = 60; // seconds a nonce must look moved, with nothing on chain, before that is a cancel
+const PAGE = 1000;
+const PAGES = 5; // shortcut: 5,000 transactions since the window opened, then the row stays open
 
 // The fill in a landed transaction, or null unless it is this row's order signed by this row's wallet.
 export async function readFill(rpc: Rpc<SolanaRpcApi>, signature: Signature, row: Stored, venue: Venue) {
@@ -30,7 +35,7 @@ export async function readFill(rpc: Rpc<SolanaRpcApi>, signature: Signature, row
   const ordered = message.instructions.some(
     (i) => i.programAddress === want.programAddress && same(i.data) && i.accounts!.map((a) => a.address).join() === want.accounts!.map((a) => a.address).join(),
   );
-  const memo = message.instructions.some((i) => new TextDecoder().decode(i.data as Uint8Array) === `caltab:${row.id}`);
+  const memo = message.instructions.some((i) => i.programAddress === MEMO_PROGRAM_ADDRESS && new TextDecoder().decode(i.data as Uint8Array) === `caltab:${row.id}`);
   if (!ordered || !memo) return null;
 
   // only a line the venue itself logged counts
@@ -69,15 +74,33 @@ async function look(rpc: Rpc<SolanaRpcApi>, signed: Stored[]) {
   return { seen, nonces };
 }
 
-// A row the user's own wallet signs and sends: find it by its receipt.
-async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boolean): Promise<Partial<Stored> | null> {
-  const recent = await rpc.getSignaturesForAddress(address(row.wallet), { limit: 50, commitment: "confirmed" }).send();
-  for (const s of recent) {
-    if (s.err || !s.memo?.endsWith(`caltab:${row.id}`)) continue;
-    const fill = await readFill(rpc, s.signature, row, venue);
-    if (fill) return { status: "filled", fill };
+// A row the user's own wallet signs and sends: find it by its receipt. `complete` is false when the
+// history was not searched far enough to say there is none.
+export async function findFill(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue) {
+  // page back to the window's start, so downtime or a busy wallet cannot hide the fill
+  let before: Signature | undefined;
+  for (let page = 0; page < PAGES; page++) {
+    const found = await rpc.getSignaturesForAddress(address(row.wallet), { limit: PAGE, commitment: "confirmed", ...(before && { before }) }).send();
+    for (const s of found) {
+      if (s.err || !s.memo?.endsWith(`caltab:${row.id}`)) continue;
+      const fill = await readFill(rpc, s.signature, row, venue);
+      if (fill) return { fill, complete: true };
+    }
+    const last = found.at(-1);
+    if (found.length < PAGE || (last?.blockTime != null && Number(last.blockTime) < row.notBefore - GRACE)) return { fill: null, complete: true };
+    before = last!.signature;
   }
-  return over ? { status: "missed" } : null;
+  return { fill: null, complete: false };
+}
+
+async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boolean): Promise<Partial<Stored> | null> {
+  const { fill, complete } = await findFill(row, rpc, venue);
+  if (fill) return { status: "filled", fill };
+  if (!complete || !over) return null;
+  // the row's run-once account exists only if one of its transactions ran
+  const account = await onceAddress(row.wallet, row.id);
+  const { value } = await rpc.getBalance(account, { commitment: "confirmed" }).send();
+  return value >= ONCE_LAMPORTS ? { status: "missed", ran: true, account } : { status: "missed" };
 }
 
 async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, seen: any, nonce: string | null) {
@@ -87,8 +110,17 @@ async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: n
     const fill = seen.err ? null : await readFill(rpc, signed.signature, row, venue);
     return fill ? { status: "filled", fill } : seen.err ? { status: "missed" } : null;
   }
-  // The nonce moved, or its account is gone, and our transaction is nowhere: the user cancelled.
-  if (nonce !== signed.nonce) return seen ? null : { status: "cancelled", signed: undefined }; // drop the dead bytes
+  // The nonce moved, or its account is gone. Either our order landed or the user cancelled, and a lagging
+  // node can show the nonce before the transaction: look for it again, and believe a cancel only once it
+  // has looked that way for a while.
+  if (nonce !== signed.nonce) {
+    if (seen) return null;
+    const fill = await readFill(rpc, signed.signature, row, venue);
+    if (fill) return { status: "filled", fill };
+    if (row.movedAt === undefined) return { movedAt: now };
+    return now - row.movedAt >= SETTLE ? { status: "cancelled", signed: undefined } : null; // drop the dead bytes
+  }
+  if (row.movedAt !== undefined) return { movedAt: undefined };
   if (now > row.notAfter) return over ? { status: "missed" } : null;
   const result = await sendIfSimulates(rpc, signed.wire);
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;
@@ -114,7 +146,7 @@ export async function tick(
           row.status === "pending"
             ? await scan(row, rpc, venue, now > row.notAfter + GRACE)
             : await advance(row, rpc, venue, now, chain!.seen.get(row.id), chain!.nonces.get(row.id)!);
-        if (change) rows.save(row.id, row.status, change as Partial<Stored>);
+        if (change) rows.save(row.id, row.status, change as Partial<Stored>, row.v);
       } catch (e) {
         console.error(`row ${row.id}: ${(e as Error).message}`);
       }

@@ -9,11 +9,12 @@ import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./or
 import { describe, differences, page, STYLE } from "./review.ts";
 import { sendIfSimulates } from "./send.ts";
 import { nonceAddress, stepTransaction } from "./steps.ts";
+import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
 import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
 import { RowError, rowStore } from "./rows.ts";
-import { run } from "./watch.ts";
+import { findFill, run } from "./watch.ts";
 import { account, markets } from "./state.ts";
 
 const PHOENIX = process.env.PHOENIX_API_URL || "https://perp-api.phoenix.trade";
@@ -43,6 +44,8 @@ export function relay(
     chainTime = null as null | (() => Promise<number>),
     odds = pmReader(),
     icsFeedVersion = "1",
+    // requests a minute for one row's pages; each can cost the RPC the watcher also needs
+    rowLimit = 120,
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
@@ -103,7 +106,8 @@ export function relay(
     if (account !== row.wallet) throw new RowError(400, "this order is for another wallet");
     if (problems.length) throw new RowError(409, "transaction does not match the row");
     if (closed) throw new RowError(409, closed);
-    return { transaction: wire(tx), message: `Caltab ${row.side} ${row.units} ${row.market}` };
+    if (!rows.offered(id, row.v)) throw new RowError(409, "the order changed while it was being prepared; open it again");
+    return { transaction: wire(tx), message: `Caltab ${row.side} ${row.units} ${row.market}. Includes a ${Number(ONCE_LAMPORTS) / 1e9} SOL deposit, returned from the order link after the window.` };
   }
 
   // The wallet hands back a pre-signed order. It is stored only if it is exactly this row's.
@@ -114,18 +118,25 @@ export function relay(
     const { transaction, nonceAccount, nonce } = (await json(req)) ?? {};
     if (!testVenue) throw new RowError(409, "no testnet venue");
     if (![transaction, nonceAccount, nonce].every((v) => typeof v === "string")) throw new RowError(400, "transaction, nonceAccount and nonce are required");
+    // only the row's own nonce account at its current value, or the deposit and the cancel pages lose track of it
+    if (nonceAccount !== (await nonceAddress(row.wallet, row.id))) throw new RowError(400, "not this row's nonce account");
+    if (rpc) {
+      const held = await fetchMaybeNonce(rpc, nonceAccount as Address, { commitment: "confirmed" });
+      if (!held.exists || held.data.blockhash !== nonce) throw new RowError(409, "the nonce account does not hold this nonce");
+    }
     const lifetime = { nonceAccount: nonceAccount as Address, nonce };
     const good = await signedForRow(transaction, row, testVenue, lifetime).catch(() => false);
     if (!good) throw new RowError(400, "not this row's order signed by its wallet");
     const signature = getSignatureFromTransaction(getTransactionDecoder().decode(getBase64Encoder().encode(transaction)));
-    if (!rows.save(id, "pending", { status: "signed", signed: { wire: transaction, nonceAccount, nonce, signature } })) throw new RowError(409, "row changed");
+    if (!rows.save(id, "pending", { status: "signed", signed: { wire: transaction, nonceAccount, nonce, signature } }, row.v)) throw new RowError(409, "row changed");
     return { status: "signed" };
   }
 
   // What the signing page should do next for a pre-signed row.
   async function nextStep(id: string, k: string) {
     const row = rows.open(id, k);
-    if (!testVenue || !rpc || row.mode !== "presigned") throw new RowError(409, "nothing to sign here");
+    if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
+    if (row.mode === "sign") return refundStep(row);
     const nonceAccount = await nonceAddress(row.wallet, row.id);
     const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue, nonceAccount };
     const open = row.status === "pending" && Date.now() / 1000 < row.notAfter;
@@ -143,6 +154,20 @@ export function relay(
     if (account.exists) return { ...base, step: "order" as const, nonce: account.data.blockhash as string };
     const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(getNonceSize())).send();
     return { ...base, ...latest, step: "setup" as const, lamports: String(lamports) };
+  }
+
+  // A sign-at-time row's run-once deposit goes back once nothing offered for it can run.
+  async function refundStep(row: ReturnType<typeof rows.open>) {
+    const nonceAccount = await onceAddress(row.wallet, row.id);
+    const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue!, nonceAccount };
+    const { value: lamports } = await rpc!.getBalance(nonceAccount, { commitment: "confirmed" }).send();
+    // the time check refuses every offered transaction after the window; the chain clock trails
+    if (!lamports || Date.now() / 1000 < row.notAfter + 60) return { ...base, step: "done" as const };
+    // The account is there because a transaction for this row ran. Once the deposit is back nothing on
+    // chain would stop a second one, so the row is closed to re-arming first.
+    if (row.status !== "filled") rows.ran(row.id, (await findFill(row, rpc!, testVenue!)).fill, nonceAccount);
+    const { value } = await rpc!.getLatestBlockhash({ commitment: "confirmed" }).send();
+    return { ...base, step: "refund" as const, lamports: String(lamports), blockhash: value.blockhash as string, lastValidBlockHeight: String(value.lastValidBlockHeight) };
   }
 
   // A signed nonce setup, cancel or deposit return comes back: it must be exactly what the page was given.
@@ -190,12 +215,36 @@ export function relay(
     return { wallet, slot: null, subaccounts: [], positions };
   }
 
+  // A row's deposit can only be returned from its own page, so the row stays as it is while one is held.
+  async function holdsDeposit(id: string, change?: { wallet?: unknown; mode?: unknown }) {
+    const old = rows.get(id);
+    if (!old || !rpc) return; // without an RPC no deposit was ever made here
+    if (change && change.wallet === old.wallet && change.mode === old.mode) return;
+    const account = await (old.mode === "sign" ? onceAddress : nonceAddress)(old.wallet, id);
+    const { value } = await rpc.getBalance(account, { commitment: "confirmed" }).send();
+    if (value) throw new RowError(409, "get this row's deposit back first, from its link");
+  }
+
+  // Counted only for requests that carry the row's key, so nobody else can use up a row's allowance.
+  const used = new Map<string, { minute: number; count: number }>();
+  function limit(id: string, k: string) {
+    rows.open(id, k);
+    const minute = Math.floor(Date.now() / 60_000);
+    const seen = used.get(id);
+    if (!seen || seen.minute !== minute) used.set(id, { minute, count: 1 });
+    else if (++seen.count > rowLimit) throw new RowError(429, "too many requests for this order; try again in a minute");
+  }
+
   async function route(method: string, url: URL, req: IncomingMessage) {
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
-    if (row && method === "DELETE") return rows.delete(row[1]);
+    if (row && method === "DELETE") {
+      await holdsDeposit(row[1]);
+      return rows.delete(row[1]);
+    }
     if (row && method === "PUT") {
       const body = await json(req);
       const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
+      await holdsDeposit(row[1], body ?? {});
       return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
@@ -233,7 +282,7 @@ export function relay(
 
   const server = createServer(async (req, res) => {
     const reply = (status: number, type: string, body: string) => {
-      res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+      res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "strict-transport-security": "max-age=31536000" });
       res.end(body);
     };
     const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
@@ -260,11 +309,12 @@ export function relay(
         const [, kind, id, step] = open;
         const k = url.searchParams.get("k") ?? "";
         if (step && kind !== "sign") throw new RowError(404, "not found");
+        if (req.method !== "OPTIONS") limit(id, k);
         if (step) return send(200, await nextStep(id, k));
         if (kind === "sign") {
           if (req.method === "POST") return send(200, await submit(id, k, req));
           const row = rows.open(id, k);
-          if (!testVenue || !rpc || row.mode !== "presigned") throw new RowError(409, "nothing to sign here");
+          if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
           res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
           res.setHeader("x-frame-options", "DENY");
           return reply(200, "text/html; charset=utf-8", signShell);
@@ -280,7 +330,7 @@ export function relay(
         }
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
-        const signUrl = row.mode === "presigned" && testVenue && rpc ? `${publicUrl}/sign/${id}?k=${k}` : null;
+        const signUrl = testVenue && rpc && (row.mode === "presigned" || Date.now() / 1000 >= row.notAfter + 60) ? `${publicUrl}/sign/${id}?k=${k}` : null;
         res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));
@@ -340,5 +390,6 @@ if (import.meta.main) {
   });
   server.listen(port, () => console.log(`relay on :${port}`));
   // This process, not the sheet, decides when orders go out.
-  if (venue) run(server.rows, rpc, venue, ws);
+  // WATCH_RPC_URL gives the watcher an RPC of its own, apart from the one the public pages use.
+  if (venue) run(server.rows, process.env.WATCH_RPC_URL ? patientRpc(process.env.WATCH_RPC_URL) : rpc, venue, ws);
 }

@@ -6,6 +6,7 @@ import { address, appendTransactionMessageInstruction, compileTransaction, creat
 import { buildTransaction, matchesRow, wire, type Row, type Venue } from "../src/order.ts";
 import { describe, differences, page } from "../src/review.ts";
 import { relay } from "../src/server.ts";
+import { onceAddress } from "../src/once.ts";
 
 const venue: Venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta.url), "utf8"));
 const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
@@ -95,5 +96,96 @@ test("signing opens by the chain's clock, which trails", async () => {
   assert.doesNotMatch(await (await fetch(`${base}/r/${row.id}?k=${k}`)).text(), /Open in wallet/);
   chain = start;
   assert.equal((await post()).status, 200);
+  server.close();
+});
+
+test("after a transaction is offered, the row cannot be changed or removed under it", async () => {
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, blockhash: async () => life }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const auth = { authorization: `Bearer ${token}` };
+  const body = { wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.75, notBefore: Date.now() - 60_000, notAfter: Date.now() + 600_000, mode: "sign", reduceOnly: true };
+  const put = (change = {}) => fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: auth, body: JSON.stringify({ ...body, ...change }) });
+  const k = new URL(((await (await put()).json()) as { link: string }).link).searchParams.get("k");
+  assert.equal((await put({ units: 1 })).status, 200);
+  assert.equal((await fetch(`${base}/pay/${row.id}?k=${k}`, { method: "POST", body: JSON.stringify({ account: wallet }) })).status, 200);
+  assert.equal((await put({ units: 5 })).status, 409);
+  assert.equal((await put({ units: 1 })).status, 200); // the same row again is fine
+  assert.equal((await fetch(`${base}/v1/rows/${row.id}`, { method: "DELETE", headers: auth })).status, 409);
+  server.close();
+});
+
+test("a row's pages are rate limited, and only its key counts", async () => {
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, rowLimit: 3 }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const put = await fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.75, notBefore: Date.now() + 60_000, notAfter: Date.now() + 600_000, mode: "sign", reduceOnly: true }) });
+  const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
+  const get = async (key: string) => (await fetch(`${base}/r/${row.id}?k=${key}`)).status;
+  for (let i = 0; i < 10; i++) assert.equal(await get("x".repeat(43)), 404);
+  assert.deepEqual([await get(k!), await get(k!), await get(k!), await get(k!)], [200, 200, 200, 429]);
+  server.close();
+});
+
+test("an edit that arrives while a transaction is being built wins, and no bytes are offered", async () => {
+  const token = "t".repeat(32);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let building!: () => void;
+  const started = new Promise<void>((r) => (building = r));
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, blockhash: async () => (building(), await held, life) }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const body = { wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.75, notBefore: Date.now() - 60_000, notAfter: Date.now() + 600_000, mode: "sign", reduceOnly: true };
+  const put = (change = {}) => fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ ...body, ...change }) });
+  const k = new URL(((await (await put()).json()) as { link: string }).link).searchParams.get("k");
+  const paying = fetch(`${base}/pay/${row.id}?k=${k}`, { method: "POST", body: JSON.stringify({ account: wallet }) });
+  await started;
+  assert.equal((await put({ wallet: "11111111111111111111111111111112" })).status, 200);
+  release();
+  const answer = await paying;
+  assert.equal(answer.status, 409);
+  assert.equal(((await answer.json()) as { transaction?: string }).transaction, undefined);
+  server.close();
+});
+
+test("the review page says what deposit a sign-at-time order takes and when it returns", async () => {
+  const view = await describe(await buildTransaction(row, venue, life), venue);
+  const html = await page({ ...row, mode: "sign" }, view, [], "solana:x", "");
+  assert.match(html, /0\.001 SOL deposit/);
+  assert.ok(html.includes(new Date((row.notAfter + 60) * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC")));
+  const durable = await describe(await buildTransaction(row, venue, { nonceAccount: address("SysvarC1ock11111111111111111111111111111111"), nonce: life.blockhash }), venue);
+  assert.doesNotMatch(await page(row, durable, [], null, ""), /SOL deposit/);
+  // a pre-signed row is previewed with the same blockhash transaction, but never takes that deposit
+  assert.doesNotMatch(await page({ ...row, mode: "presigned" }, view, [], null, ""), /SOL deposit/);
+  const server = relay("t".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, blockhash: async () => life }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const put = await fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: { authorization: `Bearer ${"t".repeat(32)}` }, body: JSON.stringify({ wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.755, notBefore: Date.now() + 60_000, notAfter: Date.now() + 600_000, mode: "presigned", reduceOnly: true }) });
+  const link = new URL(((await put.json()) as { link: string }).link);
+  assert.doesNotMatch(await (await fetch(`${base}${link.pathname}${link.search}`)).text(), /SOL deposit/);
+  server.close();
+});
+
+test("a deposit is offered back only after the row is closed to re-arming", async () => {
+  const token = "t".repeat(32);
+  const rpc: any = {
+    getBalance: () => ({ send: async () => ({ value: 1_000_000n }) }),
+    getSignaturesForAddress: () => ({ send: async () => [] }), // the fill cannot be found
+    getLatestBlockhash: () => ({ send: async () => ({ value: life }) }),
+  };
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, rpc }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const auth = { authorization: `Bearer ${token}` };
+  const now = Math.floor(Date.now() / 1000);
+  const body = { wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.75, notBefore: (now - 1000) * 1000, notAfter: (now + 600) * 1000, mode: "sign", reduceOnly: true };
+  const put = (change = {}) => fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: auth, body: JSON.stringify({ ...body, ...change }) });
+  const k = new URL(((await (await put()).json()) as { link: string }).link).searchParams.get("k");
+  server.rows.save(row.id, "pending", { notBefore: now - 1000, notAfter: now - 120 }); // its window has passed
+  const step = (await (await fetch(`${base}/sign/${row.id}/step?k=${k}`)).json()) as { step: string };
+  assert.equal(step.step, "refund");
+  assert.equal(server.rows.get(row.id)!.ran, true);
+  const [listed] = server.rows.list() as any[];
+  assert.equal(listed.ran, true);
+  assert.equal(listed.account, await onceAddress(wallet, row.id));
+  assert.equal((await put()).status, 409);
   server.close();
 });

@@ -26,7 +26,7 @@ const signLinks = (signUrl: string) => {
 <a class="go" href="${esc(signUrl)}">Use a wallet in this browser</a>`;
 };
 
-export async function page(row: Row, view: View | null, problems: string[], walletUrl: string | null, note: string, signUrl: string | null = null) {
+export async function page(row: Row & { mode?: string }, view: View | null, problems: string[], walletUrl: string | null, note: string, signUrl: string | null = null) {
   const lines: [string, unknown, unknown][] = [
     ["Market", row.market, view?.market],
     ["Side", row.side, view?.side],
@@ -51,5 +51,6 @@ ${lines.map(([k, a, b]) => `<tr><th scope="row">${k}</th><td>${esc(a)}</td><td>$
 </tbody></table>
 ${wallet ? `<a class="go" href="${esc(wallet)}">Open in wallet</a><p>On a computer, scan with your phone wallet:</p>${await QRCode.toString(wallet, { type: "svg", margin: 1 })}` : ""}
 <p>${esc(note)}</p>
+${view?.deposit && row.mode === "sign" ? `<p>Signing also sets aside a ${view.deposit / 1e9} SOL deposit, so this order can run only once. It is yours: get it back from this same link after ${utc(row.notAfter + 60)}. Keep the link.</p>` : ""}
 ${signUrl && !problems.length ? signLinks(signUrl) : ""}</html>`;
 }
