@@ -1,8 +1,9 @@
-// What the dashboard needs from the hosted service. The shapes follow the relay's rows, policy and
-// watches; `api` is a mock with sample data until the wallet-session API exists.
+// The dashboard's calls. The site's own /api/* answers them, with the session cookie set at sign-in.
+// Until hosted sign-up opens (NEXT_PUBLIC_HOSTED=1) a stand-in with sample data answers instead.
 
 export type Row = {
   id: string;
+  status: string;
   market: string;
   side: "buy" | "sell";
   units: number;
@@ -10,74 +11,134 @@ export type Row = {
   notBefore: number;
   notAfter: number;
   mode: "sign" | "presigned" | "tap" | "bonded";
-  status: "pending" | "signed" | "sent" | "filled" | "missed" | "cancelled";
+  /** the order's own page; private to its owner */
+  link: string;
 };
-export type LogLine = { at: number; text: string };
-export type Connection = { id: "sheet" | "calendar" | "notion" | "excel" | "ai"; name: string; connected: boolean; detail: string };
-export type QuickTrade = { id: string; market: string; side: "buy" | "sell"; units: number; limitPrice: number; expires: number; depositSol: number };
+export type Event = { at: number; kind: string; ref: string; text: string };
+export type Kind = "sheet" | "calendar" | "notion";
+export type Connection = { id: string; kind: Kind; ref: string; code: string; status: "pending" | "active" | "error"; note: string; error: string; lastTickAt: number | null };
 export type Limits = { perDayUsd?: number; markets?: Record<string, { perOrderUsd?: number; perDayUsd?: number }> };
 export type Today = { day: string; totalUsd: number; markets: Record<string, number> };
 export type Watch = { id: string; market: string; condition: string; value: number; paused: boolean; lastFired: number | null };
-export type Settings = { positions: "testnet" | "mainnet"; shareModelValues: boolean };
+export type AgentLimits = { maxNotionalUsd?: number; draftsPerDay?: number; markets?: string[] };
+export type Token = { id: string; label: string; created: number };
+export type Private = { url: string; note: string };
+export type Deleted = { removed: number; kept: { id: string; why: string }[] };
 
 export interface CaltabApi {
   /** true while nothing is stored or sent anywhere */
   readonly sample: boolean;
-  /** the text the wallet is asked to sign, made by the service so its nonce is used once */
-  challenge(address: string): Promise<string>;
-  signIn(address: string, message: string, signature: Uint8Array): Promise<void>;
-  orders(): Promise<{ rows: Row[]; log: LogLine[] }>;
+  /** the text the wallet is asked to sign, made by the service so that it works once */
+  challenge(wallet: string): Promise<{ message: string; ticket: string }>;
+  verify(ticket: string, signature: Uint8Array): Promise<void>;
+  logout(everywhere?: boolean): Promise<void>;
+  rows(): Promise<Row[]>;
+  events(): Promise<Event[]>;
   connections(): Promise<Connection[]>;
-  quickTrades(): Promise<QuickTrade[]>;
+  connect(add: { kind: Kind; ref: string; tokenBox?: string }): Promise<void>;
+  disconnect(id: string): Promise<void>;
+  tokens(): Promise<Token[]>;
+  /** the token is returned this once */
+  makeToken(label: string): Promise<{ id: string; token: string }>;
+  removeToken(id: string): Promise<void>;
   limits(): Promise<{ policy: Limits; today: Today }>;
   saveLimits(policy: Limits): Promise<void>;
   watches(): Promise<Watch[]>;
-  settings(): Promise<Settings>;
-  saveSettings(settings: Settings): Promise<void>;
-  /** disconnects everything and removes what the service stores for this wallet */
-  deleteData(): Promise<void>;
+  agent(): Promise<AgentLimits>;
+  saveAgent(agent: AgentLimits): Promise<void>;
+  quickPage(): Promise<Private>;
+  calendarFeed(): Promise<Private>;
+  rotate(which: "ics" | "quick" | "mcp"): Promise<void>;
+  deleteData(): Promise<Deleted>;
 }
+
+/** Called when the service no longer knows this session. */
+export const session = { ended: () => {} };
+
+async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const res = await fetch(`/api${path}`, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
+  const got = await res.json().catch(() => null);
+  if (res.ok && got) return got as T;
+  if (res.status === 401) session.ended();
+  throw new Error(got?.error ?? `the service answered ${res.status}`);
+}
+
+const done = async (path: string, method: string, body?: unknown) => void (await call(path, method, body));
+
+const live: CaltabApi = {
+  sample: false,
+  challenge: (wallet) => call("/auth/challenge", "POST", { wallet }),
+  verify: (ticket, signature) => done("/auth/verify", "POST", { ticket, signature: btoa(String.fromCharCode(...signature)) }),
+  logout: (everywhere = false) => done("/auth/logout", "POST", { everywhere }),
+  rows: async () => (await call<{ rows: Row[] }>("/rows")).rows,
+  events: async () => (await call<{ events: Event[] }>("/events")).events,
+  connections: async () => (await call<{ connections: Connection[] }>("/connections")).connections,
+  connect: (add) => done("/connections", "POST", add),
+  disconnect: (id) => done(`/connections/${id}`, "DELETE"),
+  tokens: async () => (await call<{ tokens: Token[] }>("/tokens")).tokens,
+  makeToken: (label) => call("/tokens", "POST", { label }),
+  removeToken: (id) => done(`/tokens/${id}`, "DELETE"),
+  limits: () => call("/policy"),
+  saveLimits: (policy) => done("/policy", "PUT", policy),
+  watches: async () => (await call<{ watches: Watch[] }>("/watches")).watches,
+  agent: async () => (await call<{ agent: AgentLimits }>("/agent")).agent,
+  saveAgent: (agent) => done("/agent", "PUT", agent),
+  quickPage: () => call("/quick"),
+  calendarFeed: () => call("/ics"),
+  rotate: (which) => done("/links/rotate", "POST", { which }),
+  deleteData: () => call("/me", "DELETE"),
+};
 
 const HOUR = 3_600_000;
 const at = (hours: number) => Date.UTC(2026, 11, 8, 22) + hours * HOUR;
 
-function mock(): CaltabApi {
+function sample(): CaltabApi {
   let policy: Limits = { perDayUsd: 5000, markets: { SOL: { perOrderUsd: 500, perDayUsd: 2000 } } };
-  let settings: Settings = { positions: "testnet", shareModelValues: false };
-  const row = (id: string, side: Row["side"], units: number, limitPrice: number, from: number, status: Row["status"], mode: Row["mode"] = "sign"): Row => ({
-    id, market: "SOL", side, units, limitPrice, notBefore: at(from), notAfter: at(from + 0.5), mode, status,
+  let agent: AgentLimits = { maxNotionalUsd: 200, draftsPerDay: 10, markets: ["SOL"] };
+  const connection = (id: string, kind: Kind, ref: string, status: Connection["status"]): Connection => ({ id, kind, ref, code: "SAMPLE22", status, note: "", error: "", lastTickAt: null });
+  let connections = [connection("000000000007", "sheet", "sample-risk-sheet", "active"), connection("000000000008", "calendar", "sample@calendar", "pending")];
+  let tokens: Token[] = [];
+  const row = (id: string, side: Row["side"], units: number, limitPrice: number, from: number, status: string, mode: Row["mode"] = "sign"): Row => ({
+    id, market: "SOL", side, units, limitPrice, notBefore: at(from), notAfter: at(from + 0.5), mode, status, link: "",
   });
+  const nothing: Private = { url: "", note: "A private address appears here once you sign in to the hosted service." };
   return {
     sample: true,
-    challenge: async (address) =>
-      `${location.host} wants you to sign in with your Solana account:\n${address}\n\nSign in to Caltab. This is not a transaction and costs nothing.\n\nURI: ${location.origin}\nVersion: 1\nChain ID: devnet\nNonce: ${crypto.randomUUID().replaceAll("-", "")}\nIssued At: ${new Date().toISOString()}`,
-    signIn: async () => {},
-    orders: async () => ({
-      rows: [row("000000000001", "sell", 2, 59.5, 1, "pending"), row("000000000002", "buy", 0.1, 60.82, -2, "filled"), row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned")],
-      log: [
-        { at: at(0), text: "Drafted from a Notion line: sell 2 SOL" },
-        { at: at(-1.9), text: "Filled: buy 0.1 SOL" },
-        { at: at(-4.5), text: "Missed: the price stayed past the limit" },
-      ],
+    challenge: async (wallet) => ({
+      ticket: "sample",
+      message: `${location.host} wants you to sign in with your Solana account:\n${wallet}\n\nSign in to Caltab. This signs no transaction and moves no funds.\n\nURI: ${location.origin}\nVersion: 1\nChain ID: devnet\nNonce: ${crypto.randomUUID().replaceAll("-", "")}\nIssued At: ${new Date().toISOString()}`,
     }),
-    connections: async () => [
-      { id: "sheet", name: "Google Sheet", connected: true, detail: "Sample risk sheet" },
-      { id: "calendar", name: "Google Calendar", connected: true, detail: "Sample calendar" },
-      { id: "notion", name: "Notion", connected: false, detail: "Add a line 'Caltab code X' to the page you shared" },
-      { id: "excel", name: "Excel", connected: false, detail: "Sideload the add-in" },
-      { id: "ai", name: "AI (MCP)", connected: false, detail: "Your AI can read, draft and watch. It never signs." },
+    verify: async () => {},
+    logout: async () => {},
+    rows: async () => [row("000000000001", "sell", 2, 59.5, 1, "pending"), row("000000000002", "buy", 0.1, 60.82, -2, "filled"), row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), row("000000000004", "sell", 0.5, 58, 0, "signed", "tap")],
+    events: async () => [
+      { at: at(0), kind: "draft", ref: "000000000001", text: "Drafted from a Notion line: sell 2 SOL" },
+      { at: at(-1.9), kind: "fill", ref: "000000000002", text: "Filled: buy 0.1 SOL" },
+      { at: at(-4.5), kind: "miss", ref: "000000000003", text: "Missed: the price stayed past the limit" },
     ],
-    quickTrades: async () => [{ id: "000000000004", market: "SOL", side: "sell", units: 0.5, limitPrice: 58, expires: at(20), depositSol: 0.001 }],
+    connections: async () => connections,
+    connect: async ({ kind, ref }) => void (connections = [...connections, connection(crypto.randomUUID().slice(-12), kind, ref, "pending")]),
+    disconnect: async (id) => void (connections = connections.filter((c) => c.id !== id)),
+    tokens: async () => tokens,
+    makeToken: async (label) => {
+      const id = crypto.randomUUID().slice(-12);
+      tokens = [...tokens, { id, label, created: Date.now() }];
+      return { id, token: "sample-token-that-opens-nothing" };
+    },
+    removeToken: async (id) => void (tokens = tokens.filter((t) => t.id !== id)),
     limits: async () => ({ policy, today: { day: "2026-12-08", totalUsd: 119, markets: { SOL: 119 } } }),
     saveLimits: async (next) => void (policy = next),
     watches: async () => [
       { id: "000000000005", market: "SOL", condition: "price_below", value: 55, paused: false, lastFired: null },
       { id: "000000000006", market: "BTC", condition: "funding_above", value: 0.01, paused: true, lastFired: at(-30) },
     ],
-    settings: async () => settings,
-    saveSettings: async (next) => void (settings = next),
-    deleteData: async () => {},
+    agent: async () => agent,
+    saveAgent: async (next) => void (agent = next),
+    quickPage: async () => nothing,
+    calendarFeed: async () => nothing,
+    rotate: async () => {},
+    deleteData: async () => ({ removed: 0, kept: [] }),
   };
 }
 
-export const api: CaltabApi = mock();
+export const api: CaltabApi = process.env.NEXT_PUBLIC_HOSTED === "1" ? live : sample();

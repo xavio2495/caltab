@@ -22,7 +22,7 @@ export default function Privacy() {
             </ul>,
           ],
           ["What is accessed", <p key="c">Only what you share with Caltab&apos;s service account or Notion integration.</p>],
-          ["Deleting it", <p key="d">Disconnect and delete your data from the dashboard, under Settings. What is already on the public chain stays there.</p>],
+          ["Deleting it", <p key="d">Disconnect and delete your data from the dashboard, under Settings. Orders that traded, are signed and live, or hold a deposit are kept and listed to you. What is already on the public chain stays there.</p>],
           ["Questions", <p key="e"><a href={`${REPO}/issues`} className={link}>Open an issue on GitHub</a>. {WARNING}</p>],
         ]}
       />

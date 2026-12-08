@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { AppSidebar, SECTIONS, type Section } from "@/components/app-sidebar";
 import { View } from "@/components/dashboard-views";
+import { WalletSignIn } from "@/components/wallet-sign-in";
 import { Legal } from "@/components/site";
 import { Tour } from "@/components/tour";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
@@ -32,7 +33,14 @@ export function Dashboard() {
           </header>
           <div className="flex-1 space-y-6 p-4 pt-0">
             {api.sample && <p role="note" className="rounded-2xl border border-dashed p-3 text-sm">Preview with sample data. Nothing here is connected, sent or saved.</p>}
-            <View key={section} section={section} />
+            {api.sample || address ? (
+              <View key={section} section={section} />
+            ) : (
+              <div className="space-y-3">
+                <p>Sign in with your wallet to see your dashboard.</p>
+                <WalletSignIn />
+              </div>
+            )}
           </div>
           <p className="p-4 text-xs text-muted-foreground">{WARNING} <Legal /></p>
         </SidebarInset>
