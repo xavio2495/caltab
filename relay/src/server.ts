@@ -17,6 +17,7 @@ import { agentMay, checkAgent, drafts, type Agent } from "./agent.ts";
 import { watchStore } from "./watches.ts";
 import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
 import { poolAddress, readPool } from "./duty.ts";
+import { keeperClient } from "./keeper-client.ts";
 import { quickTrade } from "./quick.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { dutyState, findFill, run, type Bonded } from "./watch.ts";
@@ -499,12 +500,8 @@ if (import.meta.main) {
         venue: venue.exchange.programId,
         keeper: KEEPER_ADDRESS,
         payout: process.env.KEEPER_PAYOUT_LAMPORTS || "20000000",
-        ask: async (path, body) => {
-          const res = await fetch(KEEPER_URL.replace(/\/$/, "") + path, { method: "POST", headers: { authorization: `Bearer ${KEEPER_TOKEN}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
-          const data = (await res.json()) as { signature: string; error?: string };
-          if (!res.ok) throw new Error(data.error ?? `keeper ${res.status}`);
-          return data;
-        },
+        // K_SERVICE is set by Cloud Run
+        ask: keeperClient(KEEPER_URL, KEEPER_TOKEN, Boolean(process.env.K_SERVICE)),
       }
     : null;
   const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {
