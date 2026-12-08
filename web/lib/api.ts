@@ -21,6 +21,7 @@ export type Limits = { perDayUsd?: number; markets?: Record<string, { perOrderUs
 export type Today = { day: string; totalUsd: number; markets: Record<string, number> };
 export type Watch = { id: string; market: string; condition: string; value: number; paused: boolean; lastFired: number | null };
 export type AgentLimits = { maxNotionalUsd?: number; draftsPerDay?: number; markets?: string[] };
+export type Settings = { positions: "testnet" | "mainnet"; shareModelValues: boolean };
 export type Token = { id: string; label: string; created: number };
 export type Private = { url: string; note: string };
 export type Deleted = { removed: number; kept: { id: string; why: string }[] };
@@ -44,6 +45,10 @@ export interface CaltabApi {
   limits(): Promise<{ policy: Limits; today: Today }>;
   saveLimits(policy: Limits): Promise<void>;
   watches(): Promise<Watch[]>;
+  settings(): Promise<Settings>;
+  saveSettings(settings: Settings): Promise<void>;
+  /** the AI connector address, where the deployment has one */
+  connector(): Promise<{ url: string | null }>;
   agent(): Promise<AgentLimits>;
   saveAgent(agent: AgentLimits): Promise<void>;
   quickPage(): Promise<Private>;
@@ -81,6 +86,9 @@ const live: CaltabApi = {
   limits: () => call("/policy"),
   saveLimits: (policy) => done("/policy", "PUT", policy),
   watches: async () => (await call<{ watches: Watch[] }>("/watches")).watches,
+  settings: () => call("/settings"),
+  saveSettings: (settings) => done("/settings", "PUT", settings),
+  connector: () => call("/mcp"),
   agent: async () => (await call<{ agent: AgentLimits }>("/agent")).agent,
   saveAgent: (agent) => done("/agent", "PUT", agent),
   quickPage: () => call("/quick"),
@@ -98,6 +106,7 @@ function sample(): CaltabApi {
   const connection = (id: string, kind: Kind, ref: string, status: Connection["status"]): Connection => ({ id, kind, ref, code: "SAMPLE22", status, note: "", error: "", lastTickAt: null });
   let connections = [connection("000000000007", "sheet", "sample-risk-sheet", "active"), connection("000000000008", "calendar", "sample@calendar", "pending")];
   let tokens: Token[] = [];
+  let settings: Settings = { positions: "testnet", shareModelValues: false };
   const row = (id: string, side: Row["side"], units: number, limitPrice: number, from: number, status: string, mode: Row["mode"] = "sign"): Row => ({
     id, market: "SOL", side, units, limitPrice, notBefore: at(from), notAfter: at(from + 0.5), mode, status, link: "",
   });
@@ -132,6 +141,9 @@ function sample(): CaltabApi {
       { id: "000000000005", market: "SOL", condition: "price_below", value: 55, paused: false, lastFired: null },
       { id: "000000000006", market: "BTC", condition: "funding_above", value: 0.01, paused: true, lastFired: at(-30) },
     ],
+    settings: async () => settings,
+    saveSettings: async (next) => void (settings = next),
+    connector: async () => ({ url: null }),
     agent: async () => agent,
     saveAgent: async (next) => void (agent = next),
     quickPage: async () => nothing,

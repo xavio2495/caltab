@@ -117,6 +117,20 @@ function Excel() {
   );
 }
 
+function Connector() {
+  return (
+    <div className={cn(card, "max-w-xl space-y-3 text-sm")}>
+      <h2 className="text-base font-semibold">Your AI</h2>
+      <p className="text-muted-foreground">Add this address as a connector in Claude or another assistant that takes MCP connectors. It reads, drafts and watches; you sign.</p>
+      <Load read={api.connector}>
+        {({ url }) =>
+          url ? <Copy value={url} label="the connector address" /> : <p>{api.sample ? "The address appears here once you sign in to the hosted service." : "Ask the operator for the address, or run Caltab yourself."}</p>
+        }
+      </Load>
+    </div>
+  );
+}
+
 export function Connections() {
   const [problem, setProblem] = useState("");
   return (
@@ -134,6 +148,7 @@ export function Connections() {
         )}
       </Load>
       <Excel />
+      <Connector />
     </div>
   );
 }
