@@ -1,6 +1,7 @@
 // A Notion data source as one more place to write orders. Only the owner's words count: the
 // owner must have created the page and written what is in it. Ticking "Create" drafts a pending
 // Orders row; status and links are written back.
+import { setTimeout as sleep } from "node:timers/promises";
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
 import { parseIntent, resolveIntent, type Order } from "./intent.ts";
@@ -10,20 +11,36 @@ import { testnetPositions } from "./recurring.ts";
 
 export type Notion = ReturnType<typeof notion>;
 
-export function notion(token: string, dataSource: string, owner: string, send: typeof fetch = fetch) {
+export type Call = (method: string, path: string, body?: unknown) => Promise<any>;
+
+/** The API, at most `pace` ms apart (the limit is about 3 a second), waiting as told when it says to. */
+export function client(token: string, send: typeof fetch = fetch, pace = 350, wait: (ms: number) => Promise<unknown> = sleep): Call {
   const secret = token.trim();
   // checked here without quoting it: fetch would put a bad header value into its error
   if (!/^[\x21-\x7e]+$/.test(secret)) throw new Error("NOTION_TOKEN has characters a header cannot carry");
-  const call = async (method: string, path: string, body?: unknown): Promise<any> => {
-    const res = await send(`https://api.notion.com/v1${path}`, {
-      method,
-      headers: { authorization: `Bearer ${secret}`, "notion-version": "2025-09-03", "content-type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) throw new Error(`notion ${res.status}`);
-    return res.json();
+  let next = 0;
+  return async (method, path, body) => {
+    for (let tries = 0; ; tries++) {
+      const now = Date.now();
+      const at = Math.max(next, now);
+      next = at + pace;
+      if (at > now) await wait(at - now);
+      const res = await send(`https://api.notion.com/v1${path}`, {
+        method,
+        headers: { authorization: `Bearer ${secret}`, "notion-version": "2025-09-03", "content-type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (res.ok) return res.json();
+      // refused for pace or load, so nothing was written and it is safe to send again
+      if ((res.status !== 429 && res.status !== 529) || tries >= 3) throw new Error(`notion ${res.status}`);
+      await wait(Math.min(Number(res.headers.get("retry-after")) || 1, 60) * 1000);
+    }
   };
+}
+
+export function notion(token: string, dataSource: string, owner: string, send: typeof fetch = fetch) {
+  const call = client(token, send);
   let bot = "";
   return {
     owner,
