@@ -61,7 +61,11 @@ Office.onReady(async () => {
   // a driver cell left flipped by a closed workbook is put back before anything else
   if (await ready(Excel)) await show(live.recover);
   const loop = async () => {
-    if (store.load().token) await show(refresh);
+    if (store.load().token) {
+      // odds need no tabs, so they are read even before the workbook is set up
+      await live.readMarkets().catch(() => {});
+      await show(refresh);
+    }
     setTimeout(loop, EVERY_MS);
   };
   loop();

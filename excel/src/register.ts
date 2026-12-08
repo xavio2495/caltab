@@ -3,7 +3,7 @@ import { functions, NotAvailable } from "./functions.ts";
 import type { session } from "./session.ts";
 
 export function register(custom: any, live: ReturnType<typeof session>) {
-  for (const [name, fn] of Object.entries(functions(live.get))) {
+  for (const [name, fn] of Object.entries(functions(live.get, Date.now, live.market))) {
     custom.associate(name, (...args: any[]) => {
       const invocation = args.pop();
       const emit = () => {
@@ -14,7 +14,12 @@ export function register(custom: any, live: ReturnType<typeof session>) {
           invocation.setResult(new custom.Error(custom.ErrorCode.notAvailable, (e as Error).message));
         }
       };
-      invocation.onCanceled = live.subscribe(emit);
+      const unsubscribe = live.subscribe(emit);
+      const unwatch = name === "PM" ? live.watch(args[0]) : null;
+      invocation.onCanceled = () => {
+        unsubscribe();
+        unwatch?.();
+      };
       emit();
     });
   }
