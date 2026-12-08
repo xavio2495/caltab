@@ -224,6 +224,7 @@ export function relay(
     try {
       const url = new URL(req.url ?? "/", "http://relay");
       const open = url.pathname.match(/^\/(r|pay|signed|sign)\/([0-9a-f]{12})(\/step)?$/);
+      if (url.pathname === "/health") return send(200, { ok: true, network: "testnet", signing: Boolean(testVenue && rpc) });
       if (url.pathname === "/sign.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL("../public/sign.js", import.meta.url), "utf8"));
       if (url.pathname === "/icon.svg") return reply(200, "image/svg+xml", ICON);
       if (open) {

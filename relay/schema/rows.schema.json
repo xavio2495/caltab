@@ -50,6 +50,7 @@
                 "units": { "type": "number" },
                 "fee": { "type": "number" },
                 "signature": { "type": "string" },
+                "url": { "type": "string", "description": "Block explorer page for the transaction" },
                 "time": { "type": "integer" }
               }
             }

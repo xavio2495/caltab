@@ -43,6 +43,12 @@ test("a liquidation price of -1 is null", () => {
   assert.equal((account(state, f.markets, f.stats).positions[0] as any).liquidationPrice, null);
 });
 
+test("health answers without a token and says nothing about rows", async () => {
+  const { status, body } = await call("/health", "");
+  assert.equal(status, 200);
+  assert.deepEqual(body, { ok: true, network: "testnet", signing: false });
+});
+
 test("market filter, and no account without a wallet", async () => {
   const { body } = await call("/v1/state?markets=GOLD");
   assert.deepEqual(Object.keys(body.markets), ["GOLD"]);

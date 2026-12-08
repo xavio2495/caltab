@@ -44,6 +44,7 @@ export async function readFill(rpc: Rpc<SolanaRpcApi>, signature: Signature, row
     units: Number(hit[1]) / 10 ** m.baseLotsDecimals,
     fee: 0, // the test venue charges none
     signature: signature as string,
+    url: `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
     time: Number(tx.blockTime) * 1000,
   };
 }

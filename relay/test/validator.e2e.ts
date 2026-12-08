@@ -239,6 +239,7 @@ test("the relay stores a signed row, sends it in its window, records the fill, a
   assert.equal((await state("aaaaaaaaaaaa")).status, "signed");
   const filled = await settle("aaaaaaaaaaaa", "filled");
   assert.deepEqual([filled.fill.price, filled.fill.units], [59, 0.5]);
+  assert.equal(filled.fill.url, `https://explorer.solana.com/tx/${filled.fill.signature}?cluster=devnet`);
   assert.equal((await fetch(`${base}/v1/rows/aaaaaaaaaaaa`, { method: "DELETE", headers: auth })).status, 409);
 
   const second = await signedRow("bbbbbbbbbbbb");
