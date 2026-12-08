@@ -1,7 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { Loop, Trail } from "@/components/landing-cards";
-import { Header } from "@/components/site";
+import { Header, Legal } from "@/components/site";
 import { buttonVariants } from "@/components/ui/button";
 import { WARNING } from "@/lib/site";
 import { cn } from "@/lib/utils";
@@ -45,7 +45,7 @@ export default function Home() {
             </li>
           ))}
         </ul>
-        <p className="mt-2 text-xs text-muted-foreground">Runs on Solana devnet. {WARNING}</p>
+        <p className="mt-2 text-xs text-muted-foreground">Runs on Solana devnet. {WARNING} <Legal /></p>
       </footer>
     </div>
   );

@@ -3,9 +3,12 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { link } from "@/components/site";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { startTour } from "@/components/tour";
 import { WalletSignIn } from "@/components/wallet-sign-in";
+import { TEMPLATE_URL } from "@/lib/site";
+import { cn } from "@/lib/utils";
 import { api, type Limits, type Settings } from "@/lib/api";
 import type { Section } from "@/components/app-sidebar";
 
@@ -67,7 +70,7 @@ function Connections() {
   return (
     <Load read={api.connections}>
       {(list) => (
-        <ul className="grid gap-4 md:grid-cols-2">
+        <ul data-tour="connections" className="grid gap-4 md:grid-cols-2">
           {list.map((c) => (
             <li key={c.id} className={card}>
               <div className="flex items-center justify-between gap-3">
@@ -75,6 +78,7 @@ function Connections() {
                 <span className={c.connected ? "text-sm font-medium text-green" : "text-sm text-muted-foreground"}>{c.connected ? "Connected" : "Not connected"}</span>
               </div>
               <p className="mt-1 text-sm text-muted-foreground">{c.detail}</p>
+              {c.id === "sheet" && TEMPLATE_URL && <a href={TEMPLATE_URL} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "mt-3")}>Make a copy of the template</a>}
               <p className="mt-3 text-sm">
                 {c.id === "excel" ? <a href="/excel/manifest.xml" className={link}>Download the add-in manifest</a> : <Link href="/get-started" className={link}>How to connect</Link>}
               </p>
@@ -90,7 +94,7 @@ function Orders() {
   return (
     <Load read={api.orders}>
       {({ rows, log }) => (
-        <div className="space-y-8">
+        <div data-tour="orders" className="space-y-8">
           <Table
             head={["Order", "Window opens", "Signing", "Status"]}
             empty="No orders yet."
@@ -117,7 +121,7 @@ function Quick() {
   return (
     <Load read={api.quickTrades}>
       {(list) => (
-        <div className="space-y-4">
+        <div data-tour="quick" className="space-y-4">
           <p className="text-muted-foreground">Signed once, then one tap runs it. Each holds a small deposit that returns to your wallet.</p>
           <Table
             head={["Button", "Expires", "Deposit"]}
@@ -168,7 +172,7 @@ function LimitsForm({ policy, used }: { policy: Limits; used: Record<string, num
       ))}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={() => setMarkets([...markets, { market: "", order: "", day: "" }])}>Add a market</Button>
-        <Button type="submit">Save limits</Button>
+        <Button type="submit" data-tour="limits">Save limits</Button>
       </div>
       <p role="status" className="text-sm">{said}</p>
     </form>
@@ -190,6 +194,7 @@ function Watches() {
 }
 
 function SettingsForm({ value, reload }: { value: Settings; reload: () => void }) {
+  const [said, setSaid] = useState("");
   const save = (change: Partial<Settings>) => api.saveSettings({ ...value, ...change }).then(reload);
   return (
     <div className="max-w-xl space-y-6">
@@ -206,6 +211,13 @@ function SettingsForm({ value, reload }: { value: Settings; reload: () => void }
         <input type="checkbox" checked={value.shareModelValues} onChange={(e) => save({ shareModelValues: e.target.checked })} className="size-5 accent-blue" />
       </label>
       <p className="text-sm text-muted-foreground">Orders go to devnet only.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={startTour}>Replay the tour</Button>
+        <Button variant="destructive" onClick={() => confirm("Disconnect everything and delete your data?") && api.deleteData().then(() => setSaid(api.sample ? "This is a preview: there is nothing stored to delete." : "Your data is deleted."))}>
+          Disconnect and delete my data
+        </Button>
+      </div>
+      <p role="status" className="text-sm">{said}</p>
     </div>
   );
 }

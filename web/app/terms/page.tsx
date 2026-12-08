@@ -1,0 +1,23 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { Sections } from "@/components/legal";
+import { link, Page } from "@/components/site";
+import { REPO, WARNING } from "@/lib/site";
+
+export const metadata: Metadata = { title: "Caltab terms" };
+
+export default function Terms() {
+  return (
+    <Page title="Terms" line="Caltab's hosted service is a demo on Solana devnet.">
+      <Sections
+        items={[
+          ["A devnet demo", <p key="a">Orders go to Solana devnet only. Sign-up is capped at 200 users. The service is offered as is, and may change or stop.</p>],
+          ["Your keys and your orders", <p key="b">Caltab never holds a private key or seed phrase. Nothing is signed unless your wallet signs it, and you decide what to sign.</p>],
+          ["Risk", <p key="c">{WARNING}</p>],
+          ["Open source", <p key="d">Caltab is licensed under AGPL-3.0. <a href={REPO} className={link}>Read the code or run it yourself</a>.</p>],
+          ["Leaving", <p key="e">You can disconnect and delete your data from the dashboard at any time. See <Link href="/privacy" className={link}>Privacy</Link>.</p>],
+        ]}
+      />
+    </Page>
+  );
+}

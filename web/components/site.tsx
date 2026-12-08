@@ -27,10 +27,18 @@ export function Header() {
   );
 }
 
+export function Legal() {
+  return (
+    <span className="whitespace-nowrap">
+      <Link href="/terms" className={link}>Terms</Link> · <Link href="/privacy" className={link}>Privacy</Link>
+    </span>
+  );
+}
+
 export function Footer() {
   return (
     <footer className="border-t">
-      <p className="mx-auto max-w-6xl px-5 py-6 text-sm text-muted-foreground">{WARNING}</p>
+      <p className="mx-auto max-w-6xl px-5 py-6 text-sm text-muted-foreground">{WARNING} <Legal /></p>
     </footer>
   );
 }

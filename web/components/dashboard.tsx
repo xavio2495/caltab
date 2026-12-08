@@ -3,6 +3,8 @@
 import { useSyncExternalStore } from "react";
 import { AppSidebar, SECTIONS, type Section } from "@/components/app-sidebar";
 import { View } from "@/components/dashboard-views";
+import { Legal } from "@/components/site";
+import { Tour } from "@/components/tour";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
@@ -32,8 +34,9 @@ export function Dashboard() {
             {api.sample && <p role="note" className="rounded-2xl border border-dashed p-3 text-sm">Preview with sample data. Nothing here is connected, sent or saved.</p>}
             <View key={section} section={section} />
           </div>
-          <p className="p-4 text-xs text-muted-foreground">{WARNING}</p>
+          <p className="p-4 text-xs text-muted-foreground">{WARNING} <Legal /></p>
         </SidebarInset>
+        <Tour />
       </SidebarProvider>
     </TooltipProvider>
   );
