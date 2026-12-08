@@ -49,6 +49,16 @@ test("health answers without a token and says nothing about rows", async () => {
   assert.deepEqual(body, { ok: true, network: "testnet", signing: false });
 });
 
+test("every answer carries nosniff and strict transport security", async () => {
+  const server = relay(token, get).listen(0);
+  for (const path of ["/health", "/v1/state", "/nope"]) {
+    const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}${path}`);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff", path);
+    assert.equal(res.headers.get("strict-transport-security"), "max-age=31536000", path);
+  }
+  server.close();
+});
+
 test("market filter, and no account without a wallet", async () => {
   const { body } = await call("/v1/state?markets=GOLD");
   assert.deepEqual(Object.keys(body.markets), ["GOLD"]);

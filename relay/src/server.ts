@@ -279,7 +279,7 @@ export function relay(
 
   const server = createServer(async (req, res) => {
     const reply = (status: number, type: string, body: string) => {
-      res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+      res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "strict-transport-security": "max-age=31536000" });
       res.end(body);
     };
     const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
