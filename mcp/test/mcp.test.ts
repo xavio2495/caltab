@@ -185,3 +185,48 @@ test("raising the token version signs every client out", async () => {
   assert.equal((await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}` }, body: "{}" })).status, 401);
   next.close();
 });
+
+test("hosted: any account's wallet connects its own AI, which the site can revoke", async () => {
+  const site = "https://caltab.example";
+  const service = "s".repeat(32);
+  const hostedRelay = relay("o".repeat(32), phoenix, { site, mcpToken: service, testVenue: venue }).listen(0);
+  const relayUrl = `http://127.0.0.1:${(hostedRelay.address() as { port: number }).port}`;
+  const hostedPort = 18791;
+  const url = `http://localhost:${hostedPort}`;
+  const of = (who: string, version: string) => relayClient(relayUrl, service, { "x-tenant": who, "x-mcp-version": version });
+  const mcp = app({ ...owner, wallets: [], publicUrl: url }, of(mine.address, "0"), of).listen(hostedPort);
+
+  const clientId = ((await (await fetch(`${url}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none" }) })).json()) as any).client_id;
+  const consentAs = async (who: ReturnType<typeof signer>) => {
+    const page = await (await fetch(`${url}/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256", resource: `${url}/mcp` })}`)).text();
+    const message = unescape(/<pre id="message">([^<]*)<\/pre>/.exec(page)![1]);
+    const ticket = /name="ticket" value="([^"]+)"/.exec(page)![1];
+    return fetch(`${url}/consent`, form({ ticket, address: who.address, signature: sign(null, Buffer.from(message.replace("{address}", who.address)), who.key).toString("base64") }));
+  };
+  const ann = signer();
+  assert.equal((await consentAs(ann)).status, 404); // not signed in on the site yet
+
+  // sign in on the site, as the dashboard would
+  const web = (path: string, body: unknown, cookie = "") => fetch(relayUrl + path, { method: "POST", headers: { origin: site, cookie }, body: JSON.stringify(body) });
+  const asked = (await (await web("/v1/auth/challenge", { wallet: ann.address })).json()) as any;
+  const cookie = (await web("/v1/auth/verify", { ticket: asked.ticket, signature: sign(null, Buffer.from(asked.message), ann.key).toString("base64") })).headers.get("set-cookie")!.split(";")[0];
+
+  const code = new URL((await consentAs(ann)).headers.get("location")!).searchParams.get("code")!;
+  const grant = (data: Record<string, string>) => fetch(`${url}/token`, form({ client_id: clientId, ...data }));
+  const tokens = (await (await grant({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: redirect })).json()) as any;
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${tokens.access_token}` } } }));
+  const start = new Date(Date.now()).toISOString();
+  const made: any = await client.callTool({ name: "draft_order", arguments: { market: "SOL", side: "buy", units: 1, limitPrice: 60, notBefore: start, notAfter: new Date(Date.now() + 600_000).toISOString(), reduceOnly: false } });
+  assert.equal(made.isError ?? false, false, made.content[0].text);
+  const [row] = hostedRelay.rows.list() as any[];
+  assert.equal(row.wallet, ann.address);
+
+  await web("/v1/links/rotate", { which: "mcp" }, cookie);
+  const after: any = await client.callTool({ name: "list_rows", arguments: {} });
+  assert.match(after.content[0].text, /revoked/);
+  assert.equal((await grant({ grant_type: "refresh_token", refresh_token: tokens.refresh_token })).status, 400);
+  await client.close();
+  mcp.close();
+  hostedRelay.close();
+});

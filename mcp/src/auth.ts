@@ -6,7 +6,11 @@ import type { OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/
 import { InvalidGrantError, InvalidRequestError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 
-export type Owner = { version?: string; secret: string; wallets: string[]; publicUrl: string; loopback?: boolean };
+export type Owner = {
+  version?: string; secret: string; wallets: string[]; publicUrl: string; loopback?: boolean;
+  // hosted: any wallet may sign in, and the relay says which round of its sign-ins is current
+  current?: (wallet: string) => Promise<string>;
+};
 export type Consent = { message: string; ticket: string; returnsTo: string };
 
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -32,8 +36,8 @@ export const allowedRedirect = (uri: string, loopback = false) => {
 
 export function ownerAuth(o: Owner, show: (res: any, consent: Consent) => void) {
   if (o.secret.length < 32) throw new Error("MCP_SECRET must be at least 32 characters");
-  if (!o.wallets.length) throw new Error("OWNER_WALLET is required");
-  // who may sign in; one wallet today
+  if (!o.wallets.length && !o.current) throw new Error("OWNER_WALLET is required");
+  // who may sign in, unless hosted
   const owners = new Map(o.wallets.map((w) => [w, publicKey(w)]));
   const resource = new URL("/mcp", o.publicUrl).href;
   // raising the version signs every client out (refresh tokens last 30 days)
@@ -64,11 +68,11 @@ Nonce: ${t.nonce}
 Issued At: ${new Date(t.issued * 1000).toISOString()}
 Expiration Time: ${new Date((t.issued + 300) * 1000).toISOString()}`;
 
-  const tokens = (clientId: string) => ({
-    access_token: seal("access", { clientId }, 3600),
+  const tokens = (clientId: string, who: { sub: string; v: string }) => ({
+    access_token: seal("access", { clientId, ...who }, 3600),
     token_type: "bearer",
     expires_in: 3600,
-    refresh_token: seal("refresh", { clientId }, 30 * 86_400),
+    refresh_token: seal("refresh", { clientId, ...who }, 30 * 86_400),
   });
 
   const provider: OAuthServerProvider = {
@@ -105,28 +109,45 @@ Expiration Time: ${new Date((t.issued + 300) * 1000).toISOString()}`;
       const c = unseal("code", code);
       if (c?.clientId !== client.client_id || used.has(c.jti) || (redirectUri !== undefined && redirectUri !== c.redirectUri)) throw new InvalidGrantError("unknown or used code");
       used.add(c.jti);
-      return tokens(client.client_id);
+      return tokens(client.client_id, { sub: c.sub, v: c.v });
     },
     async exchangeRefreshToken(client, token) {
-      if (unseal("refresh", token)?.clientId !== client.client_id) throw new InvalidGrantError("unknown refresh token");
-      return tokens(client.client_id);
+      const r = unseal("refresh", token);
+      if (r?.clientId !== client.client_id) throw new InvalidGrantError("unknown refresh token");
+      if (o.current && (await o.current(r.sub)) !== r.v) throw new InvalidGrantError("this sign-in was revoked");
+      return tokens(client.client_id, { sub: r.sub, v: r.v });
     },
     async verifyAccessToken(token) {
       const a = unseal("access", token);
-      if (!a) throw new InvalidTokenError("invalid or expired token");
-      return { token, clientId: a.clientId, scopes: [], expiresAt: a.exp, resource: new URL(resource) };
+      // one sealed before tokens named a wallet is of no use to a hosted server
+      if (!a || (o.current && !a.sub)) throw new InvalidTokenError("invalid or expired token");
+      return { token, clientId: a.clientId, scopes: [], expiresAt: a.exp, resource: new URL(resource), extra: { sub: a.sub, v: a.v } };
     },
   };
 
   // An owner signed the message: send the client its one-time code.
-  function consent(ticket: string, address: string, signature: string) {
+  async function consent(ticket: string, address: string, signature: string) {
     const t = unseal("ticket", ticket);
     if (!t || used.has(t.nonce)) return { error: 400 as const };
-    const key = owners.get(address);
+    let key = owners.get(address);
+    try {
+      if (o.current) key = publicKey(address);
+    } catch {
+      return { error: 403 as const };
+    }
     if (!key || !verify(null, Buffer.from(message(t, address)), key, Buffer.from(signature, "base64"))) return { error: 403 as const };
+    let v = "0";
+    if (o.current) {
+      try {
+        v = await o.current(address);
+      } catch {
+        return { error: 404 as const };
+      }
+    }
+    if (used.has(t.nonce)) return { error: 400 as const };
     used.add(t.nonce);
     const url = new URL(t.redirectUri);
-    url.searchParams.set("code", seal("code", { clientId: t.clientId, redirectUri: t.redirectUri, challenge: t.challenge, jti: randomBytes(12).toString("hex") }, 60));
+    url.searchParams.set("code", seal("code", { sub: address, v, clientId: t.clientId, redirectUri: t.redirectUri, challenge: t.challenge, jti: randomBytes(12).toString("hex") }, 60));
     if (t.state !== undefined) url.searchParams.set("state", t.state);
     return { url: url.href };
   }
