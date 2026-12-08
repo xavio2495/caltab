@@ -62,15 +62,18 @@ test("a Notion page is proven by the owner's own line, and runs for its writer",
 });
 
 test("a second owner of the same thing is refused by the registry and not served", async () => {
+  const said: string[] = [];
   const w = world([conn("a", "t")], {
     relayFor: () => async (_p, method = "GET", body: any) => {
       if (method === "GET") return { rows: [] };
       if (body.status === "active" && !body.lastTickAt) throw new ApiError(409, "taken");
+      said.push(body.error);
       return {};
     },
   });
   await w.run();
   assert.deepEqual(w.ran, []);
+  assert.match(said[0], /^another account already serves/);
 });
 
 test("one owner's failure or hang does not hold up the others, and a hung one is not started twice", async () => {

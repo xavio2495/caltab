@@ -31,6 +31,7 @@ const LONGEST_WAIT_MS = 30 * 60_000;
 const OPEN = ["pending", "signed", "sent"];
 
 class NotProven extends Error {}
+class Taken extends Error {}
 
 const serving = new AsyncLocalStorage<string>();
 idScope.get = () => serving.getStore() ?? "";
@@ -81,6 +82,7 @@ async function prove(d: Deps, c: Connection): Promise<string> {
 /** What the dashboard may show: never an upstream body, which can quote cells. */
 export function shown(e: any): string {
   if (e instanceof NotProven) return e.message;
+  if (e instanceof Taken) return "another account already serves this document: remove it there first";
   const message = String(e?.message ?? "");
   if (message.startsWith("the sheet already has its own tab")) return message.slice(0, 300);
   if (e?.status === 403 || e?.status === 404 || /^notion 40[134]$/.test(message)) return "cannot open it: check that it is shared with Caltab, with edit rights";
@@ -111,7 +113,7 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
     const claimed: [Connection, string][] = [];
     for (const [c, owner] of proven)
       await attempt(c, async () => {
-        await relay(`/v1/connections/${c.id}`, "PUT", { status: "active", ...(owner && { owner }) });
+        await relay(`/v1/connections/${c.id}`, "PUT", { status: "active", ...(owner && { owner }) }).catch((e) => Promise.reject(e.status === 409 ? new Taken() : e));
         claimed.push([c, owner]);
       });
 
