@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { csv, TEMPLATES } from "../template/gallery.ts";
 import { paste } from "../template/template.ts";
-import { calendarTyped, notionTyped, open, paced, sheetTyped } from "./cadence.ts";
+import { calendarTyped, notionTyped, open, paced, rowsNow, sheetTyped } from "./cadence.ts";
 import { calendar } from "./calendar.ts";
 import { fleet, realDeps } from "./fleet.ts";
 import { oneTick, sheets, reason } from "./google.ts";
@@ -77,9 +77,9 @@ if (hosted) {
   await serve(paced(
     async () => {
       surface ??= notionSurface(call, await setupNotion(call, page, secret), owner, secret);
-      await runSurface(surface, relay, cal, Date.now());
+      return runSurface(surface, relay, cal, Date.now());
     },
-    async () => (await Promise.all([notionTyped(call, owner), calendarId ? calendarTyped(calendarId) : ""])).join("|"),
+    async () => (await Promise.all([notionTyped(call, owner), calendarId ? calendarTyped(calendarId) : "", rowsNow(relay)])).join("|"),
     () => open(relay),
   ));
 } else if (process.argv[2] === "setup") {
@@ -99,11 +99,12 @@ if (hosted) {
       // a sheet just shared, or left by an older worker, is set up first
       const once = oneTick(sheet);
       await ensure(once);
-      await tick(once, relay, cal, hide, sheetUrl, pages);
+      return tick(once, relay, cal, hide, sheetUrl, pages);
     },
     async () =>
       (await Promise.all([
         sheetTyped(sheet),
+        rowsNow(relay),
         calendarId ? calendarTyped(calendarId) : "",
         pages ? pages.pages().then((all) => all.find((p) => p.last_edited_by?.id === pages.owner)?.last_edited_time ?? "") : "",
       ])).join("|"),

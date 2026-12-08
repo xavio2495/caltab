@@ -53,6 +53,13 @@ export function occurrence(day: string, at: number, window: number, now: number)
   }
 }
 
+/** When a line next makes an order: its current period's time, or the one after if that is done. */
+export function nextRun(day: string, at: number, window: number, before: number, handledDay: number, now: number) {
+  let when = occurrence(day, at, window, now);
+  if (handledDay >= Math.floor(when / DAY)) when = occurrence(day, at, window, when + window * MINUTE);
+  return when - before * MINUTE;
+}
+
 export const orderId = (lineId: string, time: number) =>
   createHash("sha256").update(`${lineId}:${new Date(time).toISOString()}`).digest("hex").slice(0, 12);
 
@@ -116,6 +123,7 @@ export async function recurring(s: Sheets, relay: Relay, wallet: string, network
 
   // one write at the end: an order row and its period marker land together, within the write quota
   const writes: Write[] = [];
+  let soonest: number | undefined;
   for (const [i, id] of ids.entries()) {
     const r = lines[i] ?? [];
     const say = (text: string, extra: Write[] = []) => writes.push([`Recurring!O${i + 2}`, [[text]]], ...extra);
@@ -130,6 +138,8 @@ export async function recurring(s: Sheets, relay: Relay, wallet: string, network
         say(l);
         continue;
       }
+      const handled = typeof r[12] === "number" ? Math.floor(r[12]) - 25_569 : 0;
+      soonest = Math.min(soonest ?? Infinity, nextRun(l.day, l.at, l.window, l.before, handled, now));
       const when = occurrence(l.day, l.at, l.window, now);
       const iso = new Date(when).toISOString().slice(0, 16).replace("T", " ");
       // one per period: a handled day stays handled, so a deleted row is not made again
@@ -181,4 +191,5 @@ export async function recurring(s: Sheets, relay: Relay, wallet: string, network
     }
   }
   await s.set(writes);
+  return soonest;
 }
