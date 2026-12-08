@@ -88,5 +88,14 @@ export async function setup(s: Sheets) {
     }
     if (requests.length) await s.update(requests);
   }
+  // dates are written as numbers; this only sets how the "as of" cell shows, so it is safe to repeat
+  const risk = (await s.meta()).sheets.find((x: any) => x.properties.title === "Risk")?.properties.sheetId;
+  await s.update([{
+    repeatCell: {
+      range: { sheetId: risk, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 1, endColumnIndex: 2 },
+      cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME", pattern: "yyyy-mm-dd hh:mm:ss" } } },
+      fields: "userEnteredFormat.numberFormat",
+    },
+  }]);
   console.log(`Named functions (Data > Named functions > Add new function), once per template:\n\n${paste()}`);
 }
