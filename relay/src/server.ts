@@ -23,6 +23,8 @@ export function relay(
   get: (path: string) => Promise<any> = phoenix,
   {
     db = ":memory:",
+    // Row links are keyed apart from the API token, so rotating the token keeps calendar links working.
+    linkSecret = token,
     publicUrl = "http://localhost:8787",
     bandPct = 2,
     // The venue orders are signed for. Without one, rows can be reviewed but not signed.
@@ -36,7 +38,7 @@ export function relay(
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
   const want = sha(`Bearer ${token}`);
   if (builder) address(builder); // refuse to start with a malformed code
-  const rows = rowStore(db, token, publicUrl, bandPct);
+  const rows = rowStore(db, linkSecret, publicUrl, bandPct);
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
   const cached = (path: string, ms: number) => {
@@ -284,7 +286,10 @@ if (import.meta.main) {
   mkdirSync(dir, { recursive: true });
   const rpc = createSolanaRpc(process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com");
   const venue: Venue | null = process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null;
+  const linkSecret = process.env.LINK_SECRET ?? "";
+  if (linkSecret.length < 32 || linkSecret === process.env.RELAY_TOKEN) throw new Error("LINK_SECRET must be at least 32 characters and differ from RELAY_TOKEN");
   const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {
+    linkSecret,
     testVenue: venue,
     builder: process.env.PHOENIX_BUILDER_CODE || "",
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,

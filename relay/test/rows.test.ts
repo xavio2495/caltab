@@ -57,3 +57,16 @@ test("testnet positions net the fills at average entry", () => {
   assert.deepEqual(fill("sell", 2.5, 40), [{ market: "SOL", size: -1, entry: 40 }]);
   assert.deepEqual(fill("buy", 1, 10), []);
 });
+
+test("row links survive a token change and die with the link secret", async () => {
+  const link = async (token: string, linkSecret: string) => {
+    const server = relay(token, get, { linkSecret }).listen(0);
+    const start = Date.now() + 60_000;
+    const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/rows/0123456789ab`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ wallet: "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN", market: "SOL", side: "buy", units: 0.1, limitPrice: 60, notBefore: start, notAfter: start + 600_000, mode: "sign", reduceOnly: false }) });
+    server.close();
+    return ((await res.json()) as { link: string }).link;
+  };
+  const first = await link("a".repeat(32), "s".repeat(32));
+  assert.equal(await link("b".repeat(32), "s".repeat(32)), first);
+  assert.notEqual(await link("a".repeat(32), "z".repeat(32)), first);
+});

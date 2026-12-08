@@ -18,7 +18,7 @@ export class RowError extends Error {
 
 const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", "notAfter", "mode", "reduceOnly", "maxUnits"];
 
-export function rowStore(file: string, token: string, publicUrl: string, bandPct: number) {
+export function rowStore(file: string, linkSecret: string, publicUrl: string, bandPct: number) {
   const db = new DatabaseSync(file);
   db.exec("CREATE TABLE IF NOT EXISTS rows (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
   const load = (id: string): Stored | null => {
@@ -27,7 +27,7 @@ export function rowStore(file: string, token: string, publicUrl: string, bandPct
   };
   // An unsigned row whose window has passed is missed.
   const status = (r: Stored) => (r.status === "pending" && r.notAfter * 1000 <= Date.now() ? "missed" : r.status);
-  const key = (id: string) => createHmac("sha256", token).update(id).digest("base64url");
+  const key = (id: string) => createHmac("sha256", linkSecret).update(id).digest("base64url");
   const view = (r: Stored) => ({
     id: r.id,
     status: status(r),
