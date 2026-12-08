@@ -3,7 +3,8 @@
 import { createHash } from "node:crypto";
 import { RowError } from "./rows.ts";
 
-export type Odds = { source: "predict" | "jupiter"; question: string | null; yes: number | null; no: number | null; time: number; sourceTime: number | null };
+export type Status = "live" | "expired" | "resolved" | "unfunded" | "closed";
+export type Odds = { source: "predict" | "jupiter"; status: Status; question: string | null; yes: number | null; no: number | null; time: number; sourceTime: number | null };
 
 const PROGRAM = "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y";
 const MARKET = createHash("sha256").update("account:Market").digest().subarray(0, 8);
@@ -19,29 +20,29 @@ function cdf(z: number) {
   return 0.5 * (1 + (z < 0 ? -erf : erf));
 }
 
-/** The market account's question and YES price, by the rules of PREDICT's app. */
+/** A live price, or the outcome once resolved. Anything else has no number. */
+const settled = (status: Status, yes: number | null) => ({ status, yes, no: yes === null ? null : 1 - yes });
+
+/** The market account's question, state and YES price, as PREDICT's app computes it. */
 export function predictMarket(data: Buffer, now: number) {
-  if (data.length < 381 || !data.subarray(0, 8).equals(MARKET)) throw new RowError(404, "not a PREDICT market");
+  if (data.length < 379 || !data.subarray(0, 8).equals(MARKET)) throw new RowError(404, "not a PREDICT market");
   // unsigned fixed point with 48 fraction bits
   const fixed = (at: number) => Number(data.readBigUInt64LE(at) + (data.readBigUInt64LE(at + 8) << 64n)) / 2 ** 48;
   const end = Number(data.readBigInt64LE(184));
   const [lZero, x, y] = [fixed(192), fixed(208), fixed(224)];
   const accrued = Number(data.readBigInt64LE(240));
-  const [cumYes, cumNo] = [fixed(248), fixed(264)];
-  const [resolved, winner, initialBps] = [data[312] === 1, data[313], data.readUInt16LE(379)];
-  const expired = now >= end * 1000;
+  const [resolved, winner] = [data[312] === 1, data[313]];
   // reserves are as of the last accrual, so they are paired with the liquidity of that moment
   const liquidity = lZero * Math.sqrt(Math.max(end - accrued, 1));
-  const funded = liquidity > 0 && (x > 0 || y > 0);
 
-  let yes: number | null = null;
-  if (resolved) yes = winner === 1 ? 1 : winner === 2 ? 0 : null;
-  else if (funded) yes = expired ? Math.max(0.001, Math.min(0.999, cdf((y - x) / liquidity))) : cdf((y - x) / liquidity);
-  else if (initialBps > 0 && cumYes + cumNo === 0) yes = initialBps / 10_000;
-  else if (cumYes + cumNo > 0) yes = cumNo / (cumYes + cumNo);
+  const state = resolved
+    ? winner === 1 || winner === 2 ? settled("resolved", winner === 1 ? 1 : 0) : settled("closed", null)
+    : now >= end * 1000 ? settled("expired", null)
+    : liquidity > 0 && (x > 0 || y > 0) ? settled("live", cdf((y - x) / liquidity))
+    : settled("unfunded", null);
 
   const question = data.subarray(315, 379).toString("utf8").replace(/\0+$/, "") || null;
-  return { question, yes, no: yes === null ? null : 1 - yes, sourceTime: accrued > 0 ? accrued * 1000 : null };
+  return { question, ...state, sourceTime: accrued > 0 ? accrued * 1000 : null };
 }
 
 export function pmReader(env: NodeJS.ProcessEnv = process.env, request: typeof fetch = fetch) {
@@ -67,7 +68,8 @@ export function pmReader(env: NodeJS.ProcessEnv = process.env, request: typeof f
   async function predict(id: string): Promise<Odds> {
     const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountInfo", params: [id, { encoding: "base64", commitment: "confirmed" }] });
     const reply = await ask(rpcUrl, { method: "POST", headers: { "content-type": "application/json" }, body }, "predict rpc");
-    if (reply.error) throw new RowError(502, "predict rpc error");
+    // invalid params: shaped like an address but not one
+    if (reply.error) throw new RowError(reply.error.code === -32602 ? 404 : 502, reply.error.code === -32602 ? "not a PREDICT market" : "predict rpc error");
     const account = reply.result.value;
     if (account?.owner !== PROGRAM) throw new RowError(404, "not a PREDICT market");
     const time = Date.now();
@@ -86,11 +88,15 @@ export function pmReader(env: NodeJS.ProcessEnv = process.env, request: typeof f
     const title: string | undefined = event?.metadata?.title;
     // buy prices, as on the venue's buttons, in millionths of a dollar
     const price = (v: unknown) => (typeof v === "number" ? v / 1_000_000 : null);
+    const state =
+      market.result === "yes" || market.result === "no" ? settled("resolved", market.result === "yes" ? 1 : 0)
+      : market.status !== "open" ? settled("closed", null)
+      : typeof market.closeTime === "number" && time >= market.closeTime * 1000 ? settled("expired", null)
+      : { status: "live" as const, yes: price(market.pricing?.buyYesPriceUsd), no: price(market.pricing?.buyNoPriceUsd) };
     return {
       source: "jupiter",
       question: !title ? null : market.title && market.title !== title ? `${title} | ${market.title}` : title,
-      yes: price(market.pricing?.buyYesPriceUsd),
-      no: price(market.pricing?.buyNoPriceUsd),
+      ...state,
       time,
       sourceTime: null,
     };
