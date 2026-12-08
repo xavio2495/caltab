@@ -1,6 +1,9 @@
 // The keeper: a separate small service holding the one key that accepts duties and signs their orders.
 // The relay never sees that key. It asks; the keeper rebuilds the transaction from the order's terms
 // and signs only an exact match, so a wrong relay cannot make it sign anything else.
+//
+// It still relies on the relay to ask it to send. Whoever controls the relay can bond orders of their
+// own wallet, never ask, and collect the payouts, up to what the pool holds. Keep the pool small.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";

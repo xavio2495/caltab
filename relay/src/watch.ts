@@ -22,6 +22,7 @@ import { TAP_SECONDS } from "./quick.ts";
 import { sendIfSimulates } from "./send.ts";
 
 const GRACE = 60; // seconds after the window before a row with nothing on chain is closed
+const LAG = 600; // seconds past a window that the keeper is still asked, in case the chain clock trails
 const SETTLE = 60; // seconds a nonce must look moved, with nothing on chain, before that is a cancel
 const PAGE = 1000;
 const PAGES = 5; // shortcut: 5,000 transactions since the window opened, then the row stays open
@@ -152,54 +153,85 @@ export async function dutyState(rpc: Rpc<SolanaRpcApi>, account: string) {
   return value ? readDuty(getBase64Encoder().encode(value.data[0]) as Uint8Array) : null;
 }
 
+// Calls to the keeper run beside the passes, so a slow one holds up no other row. One per row at a time.
+const asking = new Set<string>();
+function ask(row: Stored, bonded: Bonded, path: "/land" | "/release", body: object, done?: (signature: string) => void) {
+  if (asking.has(row.id)) return;
+  asking.add(row.id);
+  bonded
+    .ask(path, body)
+    .then((answer) => done?.(answer.signature))
+    .catch((e: Error) => console.error(`row ${row.id}: keeper ${path}: ${e.message}`))
+    .finally(() => asking.delete(row.id));
+}
+
+// The transaction that ran a duty, found from the chain, so a lost keeper answer loses nothing.
+async function landing(rpc: Rpc<SolanaRpcApi>, account: string) {
+  const list = await rpc.getSignaturesForAddress(address(account), { limit: 50, commitment: "confirmed" }).send();
+  for (const s of list) {
+    if (s.err) continue;
+    const tx = await rpc.getTransaction(s.signature, { commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 0 }).send();
+    const ticks = tx?.meta?.logMessages?.map((l) => l.match(/^Program log: caltab-fill market=\w+ side=\d lots=\d+ ticks=(\d+)$/)).find(Boolean)?.[1];
+    if (ticks) return { signature: s.signature, ticks: Number(ticks), time: Number(tx!.blockTime) * 1000 };
+  }
+  return null;
+}
+
+// Follows a bonded row until its duty is finished on chain, whatever the row already says: while a duty
+// is open, a nonce taken from the user or spent for nothing has to be released.
 async function settle(row: Stored, rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, bonded: Bonded) {
   const signed = row.signed!;
   const save = (change: Partial<Stored>) => rows.save(row.id, row.status, change, row.v);
-  const duty = await dutyState(rpc, row.duty!.account);
-  if (!duty) return;
-  const seen = (state: string) => ({ duty: { ...row.duty!, state } });
+  const seen = (state: string) => ({ ...row.duty!, state });
+  let duty = await dutyState(rpc, row.duty!.account);
+
+  if (!duty) {
+    // not opened yet, never opening, or finished and already closed
+    const height = await rpc.getBlockHeight({ commitment: "confirmed" }).send();
+    const history = await rpc.getSignaturesForAddress(address(row.duty!.account), { limit: 1, commitment: "confirmed" }).send();
+    if (history.length) return save({ duty: seen("closed"), ...(row.status === "filled" ? {} : { status: "missed" }) });
+    // the opening can no longer land, so no bond exists and the order may be signed again
+    if (height > BigInt(row.duty!.openUntil ?? 0) && !(duty = await dutyState(rpc, row.duty!.account)))
+      return save({ status: "pending", duty: undefined, signed: undefined });
+    return;
+  }
   const deadline = Number(duty.instant + duty.sla);
 
   if (duty.state === "landed") {
     const m = venue.markets.find((x) => x.symbol === row.market)!;
-    if (duty.baseLots === 0n) return save({ ...seen("landed"), status: "missed" }); // tried in time; the price was past the limit
-    // the transaction's log has the price; the duty has the size
-    const tx = signed.signature ? await rpc.getTransaction(signed.signature, { commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 0 }).send() : null;
-    const ticks = tx?.meta?.logMessages?.map((l) => l.match(/^Program log: caltab-fill market=\w+ side=\d lots=\d+ ticks=(\d+)$/)).find(Boolean)?.[1];
-    if (!ticks) return; // not served yet
+    if (duty.baseLots === 0n) return save({ duty: seen("landed"), status: "missed" }); // tried in time; the price was past the limit
+    const ran = await landing(rpc, row.duty!.account);
+    if (!ran) return; // not served yet
     return save({
-      ...seen("landed"),
+      duty: seen("landed"),
       status: "filled",
+      signed: { ...signed, signature: ran.signature },
       fill: {
-        price: (Number(ticks) * m.tickSize * 10 ** m.baseLotsDecimals) / 1e6,
+        price: (ran.ticks * m.tickSize * 10 ** m.baseLotsDecimals) / 1e6,
         units: Number(duty.baseLots) / 10 ** m.baseLotsDecimals,
         fee: 0,
-        signature: signed.signature,
-        url: `https://explorer.solana.com/tx/${signed.signature}?cluster=devnet`,
-        time: Number(tx!.blockTime) * 1000,
+        signature: ran.signature,
+        url: `https://explorer.solana.com/tx/${ran.signature}?cluster=devnet`,
+        time: ran.time,
       },
     });
   }
-  if (duty.state === "cancelled") return save({ ...seen("cancelled"), status: "cancelled" });
-  if (duty.state !== "open") return save({ ...seen(duty.state), status: "missed" });
+  if (duty.state === "cancelled") return save({ duty: seen("cancelled"), status: "cancelled" });
+  if (duty.state !== "open") return save({ duty: seen(duty.state), status: "missed" });
 
   const nonce = (await fetchAllMaybeNonce(rpc, [address(signed.nonceAccount)], { commitment: "confirmed" }))[0];
-  // Watched from signing to the window's end: a nonce taken from the user means the order cannot run,
-  // and the bond must be released before it can be handed back and claimed against.
   const theirs = nonce.exists && nonce.data.authority === row.wallet;
-  if (!theirs && now <= deadline) {
-    await bonded.ask("/release", { row, nonceAccount: signed.nonceAccount, nonce: signed.nonce }).catch((e: Error) => console.error(`row ${row.id}: release: ${e.message}`));
-    return;
-  }
   const held = theirs && nonce.data.blockhash === signed.nonce;
-  // never sent, or the venue refused it: closed once the window and a grace are over
-  if (now > deadline + GRACE) return save({ ...seen(held ? "open" : "spent"), status: "missed" });
-  if (!held || now < row.notBefore || now > deadline) return;
-  const answer = await bonded.ask("/land", { row, nonceAccount: signed.nonceAccount, landing: signed.wire }).catch((e: Error) => {
-    console.error(`row ${row.id}: keeper: ${e.message}`);
-    return null;
-  });
-  if (answer) save({ status: "sent", signed: { ...signed, signature: answer.signature as Signature } });
+  const release = { row, nonceAccount: signed.nonceAccount, nonce: signed.nonce };
+  // Taken from the user: release at any time, before it can be handed back and claimed against.
+  // Spent for nothing (the venue refused): release once the window is over; the program checks the clock.
+  if (!theirs || (!held && now > deadline)) ask(row, bonded, "/release", release);
+  // Asked well past the deadline, because the keeper goes by the chain's clock, which trails.
+  else if (held && now >= row.notBefore && now <= deadline + LAG)
+    ask(row, bonded, "/land", { row, nonceAccount: signed.nonceAccount, landing: signed.wire }, (signature) => {
+      rows.save(row.id, row.status, { status: "sent", signed: { ...signed, signature: signature as Signature } }, row.v);
+    });
+  if (now > deadline + GRACE && row.status !== "missed") save({ duty: seen(held ? "open" : "spent"), status: "missed" });
 }
 
 // One pass. `scanWallets` also looks through wallet histories, which costs a request per waiting row.

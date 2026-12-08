@@ -23,6 +23,7 @@ import {
   type Blockhash,
 } from "@solana/kit";
 import { describe, differences, orderView } from "./decode.ts";
+import { closeDuty } from "./duty.ts";
 import { cancelTransaction, claimTransaction, landTransaction, openTransaction, sla, type Bond } from "./bonded.ts";
 import { onceAddress, refundInstruction } from "./once.ts";
 import { buildTransaction, type Row, type Venue } from "./order.ts";
@@ -33,6 +34,8 @@ export type Step = {
   step: "setup" | "order" | "bond" | "cancel" | "claim" | "reclaim" | "refund" | "done";
   bond?: Bond;
   feeLamports?: string;
+  dutyRentLamports?: string;
+  closes?: Address; // a finished duty account closed with the reclaim
   row: Row;
   venue: Venue;
   nonceAccount: Address;
@@ -76,7 +79,10 @@ export async function stepTransaction(s: Step) {
       : s.step === "cancel"
         ? [getAdvanceNonceAccountInstruction({ nonceAccount: s.nonceAccount, nonceAuthority: owner })]
         : // the whole balance, back to the wallet that paid it; this closes the account
-          [getWithdrawNonceAccountInstruction({ nonceAccount: s.nonceAccount, recipientAccount: owner.address, nonceAuthority: owner, withdrawAmount: BigInt(s.lamports!) })];
+          [
+            getWithdrawNonceAccountInstruction({ nonceAccount: s.nonceAccount, recipientAccount: owner.address, nonceAuthority: owner, withdrawAmount: BigInt(s.lamports!) }),
+            ...(s.closes ? [closeDuty(address(s.bond!.program), s.closes, owner.address)] : []),
+          ];
   const message = setTransactionMessageLifetimeUsingBlockhash(
     { blockhash: s.blockhash as Blockhash, lastValidBlockHeight: BigInt(s.lastValidBlockHeight!) },
     setTransactionMessageFeePayerSigner(owner, createTransactionMessage({ version: 0 })),
@@ -118,6 +124,7 @@ export async function plan(s: Step, offered: Uint8Array | null = null) {
     } else if (s.step === "cancel") lines.push(["Effect", "cancel", "the signed order can never be sent"]);
     else if (s.step === "claim") lines.push(["Paid to you (SOL)", "the keeper's bond for a missed order", String(Number(s.bond!.payout) / 1e9)]);
     else lines.push(["Returned to you (SOL)", "the account's whole balance", String(Number(s.lamports) / 1e9)]);
+    if (s.closes) lines.push(["Also closes", "the finished bond's account", s.closes]);
   }
   return { title, lines, problems, bytes: problems.length ? null : new Uint8Array(expected.messageBytes) };
 }
@@ -154,6 +161,7 @@ async function bondPlan(s: Step, title: string, offered: Uint8Array | null) {
     ["Keeper must try between", utc(s.row.notBefore), utc(s.row.notBefore + sla(s.row))],
     ["Paid to you if it does not (SOL)", "keeper's bond", String(Number(s.bond!.payout) / 1e9)],
     ["Fee to the keeper (SOL)", "paid when the bond opens", String(Number(s.feeLamports ?? 0) / 1e9)],
+    ["Bond account deposit (SOL)", "returned when it closes", String(Number(s.dutyRentLamports ?? 0) / 1e9)],
   );
   const ok = !problems.length;
   return { title, lines, problems, bytes: ok ? new Uint8Array(landing.messageBytes) : null, open: ok ? new Uint8Array(open.messageBytes) : null };

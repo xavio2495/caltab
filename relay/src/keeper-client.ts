@@ -26,7 +26,8 @@ export function keeperClient(url: string, token: string, onCloudRun: boolean, re
       signal: AbortSignal.timeout(20_000),
     });
     const data = (await res.json().catch(() => ({}))) as { signature: string; error?: string };
-    if (!res.ok) throw new Error(data.error ?? `keeper ${res.status}`);
+    // the status tells the keeper's own refusal (4xx) from an answer we cannot trust
+    if (!res.ok) throw Object.assign(new Error(data.error ?? `keeper ${res.status}`), { status: res.status });
     return data;
   };
 }

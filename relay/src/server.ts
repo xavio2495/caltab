@@ -16,7 +16,7 @@ import { pmReader } from "./pm.ts";
 import { agentMay, checkAgent, drafts, type Agent } from "./agent.ts";
 import { watchStore } from "./watches.ts";
 import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
-import { poolAddress, readPool } from "./duty.ts";
+import { DUTY_SIZE, poolAddress, readPool } from "./duty.ts";
 import { keeperClient } from "./keeper-client.ts";
 import { quickTrade } from "./quick.ts";
 import { RowError, rowStore } from "./rows.ts";
@@ -164,11 +164,15 @@ export function relay(
     if (!(await good().catch(() => false))) throw new RowError(400, "not this row's bonded order signed by its wallet");
     const { duty } = await accounts(row, bonded, nonceAccount, nonce);
     // stored first: if the keeper's answer is lost, the duty on chain is still followed
-    const stored = { status: "signed", duty: { account: duty as string, payout: bonded.payout }, signed: { wire: landing, nonceAccount, nonce, signature: "" as Signature } };
+    const stored = { status: "signed", duty: { account: duty as string, payout: bonded.payout, state: "open", openUntil: String(lastValidBlockHeight) }, signed: { wire: landing, nonceAccount, nonce, signature: "" as Signature } };
     if (!rows.save(row.id, "pending", stored, row.v)) throw new RowError(409, "row changed");
     try {
       await bonded.ask("/accept", { row, nonceAccount, open: opening, landing, blockhash: hash, lastValidBlockHeight });
     } catch (e) {
+      // Only the keeper's own refusal means nothing was sent. After a timeout or a lost answer the duty
+      // may be opening, and dropping the order then would let it be claimed as never sent.
+      const status = (e as { status?: number }).status;
+      if (!status || status < 400 || status >= 500) return { status: "signed", note: "waiting to see the bond on chain" };
       rows.save(row.id, "signed", { status: "pending", duty: undefined, signed: undefined }, row.v);
       throw new RowError(409, `the keeper did not accept: ${(e as Error).message}`);
     }
@@ -195,13 +199,17 @@ export function relay(
       const pool = await rpc.getAccountInfo(await poolAddress(bond.program as Address, bond.keeper as Address, bond.venue as Address), { encoding: "base64", commitment: "confirmed" }).send();
       if (!pool.value) throw new RowError(409, "the keeper has no bond pool");
       const fee = readPool(getBase64Encoder().encode(pool.value.data[0]) as Uint8Array).fee;
-      return { ...base, ...latest, step: "bond" as const, nonce: account.data.blockhash as string, feeLamports: String(fee) };
+      const rent = await rpc.getMinimumBalanceForRentExemption(DUTY_SIZE).send();
+      return { ...base, ...latest, step: "bond" as const, nonce: account.data.blockhash as string, feeLamports: String(fee), dutyRentLamports: String(rent) };
     }
     if (live) return { ...base, ...latest, step: "cancel" as const };
     // the row is over: its nonce account still holds the user's deposit
     if (!open) {
       const { value: lamports } = await rpc.getBalance(nonceAccount, { commitment: "confirmed" }).send();
-      return { ...base, ...latest, step: "reclaim" as const, lamports: String(lamports) };
+      // a finished bond's account is closed in the same step, returning its deposit too
+      const state = bond && row.duty ? (await dutyState(rpc, row.duty.account))?.state : undefined;
+      const closes = state && ["landed", "claimed", "cancelled", "released"].includes(state) ? row.duty!.account : undefined;
+      return { ...base, ...latest, step: "reclaim" as const, lamports: String(lamports), ...(closes && { closes }) };
     }
     if (account.exists) return { ...base, step: "order" as const, nonce: account.data.blockhash as string };
     const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(getNonceSize())).send();

@@ -2,6 +2,7 @@
 import { AccountRole, getAddressDecoder, getAddressEncoder, getProgramDerivedAddress, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 
+export const DUTY_SIZE = 209n;
 export const STATES = ["", "open", "landed", "late", "early", "cancelled", "claimed", "released"] as const;
 
 const concat = (...parts: ArrayLike<number>[]) => new Uint8Array(parts.flatMap((p) => Array.from(p)));

@@ -5,7 +5,7 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 import { MAX_TAP_SECONDS } from "./quick.ts";
 
-export type Duty = { account: string; payout: string; state?: string };
+export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
 export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean };
 
@@ -174,7 +174,8 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     active: () =>
       (db.prepare("SELECT body FROM rows").all() as { body: string }[])
         .map((x) => JSON.parse(x.body) as Stored)
-        .filter((r) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && r.mode === "sign")),
+        // a bonded row is followed until its duty is finished on chain, even after it reads missed
+        .filter((r) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && r.mode === "sign") || (r.status === "missed" && (r.duty?.state === "open" || r.duty?.state === "spent"))),
 
     // Applies a change only if the row has not moved on, or been rewritten, since it was read.
     save(id: string, from: string, change: Partial<Stored>, version?: number) {
