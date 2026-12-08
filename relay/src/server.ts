@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { address, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
+import { fetchSysvarClock } from "@solana/sysvars";
 import { fetchMaybeNonce, getNonceSize } from "@solana-program/system";
 import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./order.ts";
 import { describe, differences, page, STYLE } from "./review.ts";
@@ -37,6 +38,8 @@ export function relay(
     addinOrigin = "",
     blockhash = null as null | (() => Promise<{ blockhash: string; lastValidBlockHeight: bigint }>),
     rpc = null as null | Rpc<SolanaRpcApi>,
+    // Seconds on the clock the order's time check reads. It trails wall time by a second or more.
+    chainTime = null as null | (() => Promise<number>),
     odds = pmReader(),
   } = {},
 ) {
@@ -72,11 +75,14 @@ export function relay(
     const market = v.markets.find((m) => m.symbol === row.market)!;
     const problems = differences(view, row, (market.tickSize * 10 ** market.baseLotsDecimals) / 1e6);
     const now = Date.now() / 1000;
+    const clock = chainTime ?? (rpc && (async () => Number((await fetchSysvarClock(rpc, { commitment: "confirmed" })).unixTimestamp)));
+    // only needed near the start: offered early, the wallet's simulation would fail
+    const early = now < row.notBefore || (clock !== null && now < row.notBefore + 60 && (await clock()) < row.notBefore);
     const closed =
       !testVenue || !blockhash ? "Signing opens when the relay has its testnet venue."
       : row.mode !== "sign" ? "This row is signed ahead of time."
       : row.status !== "pending" ? `This row is ${row.status}.`
-      : now < row.notBefore ? "The window has not opened yet. Come back at the time above."
+      : early ? "The window has not opened yet. Try again in a few seconds, or at the time above."
       : now > row.notAfter ? "The window is over."
       : "";
     return { row, tx, view, problems, closed };
