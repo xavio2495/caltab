@@ -1,7 +1,6 @@
 // A Notion data source as one more place to write orders. Only the owner's words count: the
 // owner must have created the page and written what is in it. Ticking "Create" drafts a pending
 // Orders row; status and links are written back.
-import { setTimeout as sleep } from "node:timers/promises";
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
 import { parseIntent, understand, type Order } from "./intent.ts";
@@ -12,6 +11,9 @@ import { testnetPositions } from "./recurring.ts";
 export type Notion = ReturnType<typeof notion>;
 
 export type Call = (method: string, path: string, body?: unknown) => Promise<any>;
+
+// not node:timers: this file is also bundled for the Excel add-in
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** The API, at most `pace` ms apart (the limit is about 3 a second), waiting as told when it says to. */
 export function client(token: string, send: typeof fetch = fetch, pace = 350, wait: (ms: number) => Promise<unknown> = sleep): Call {

@@ -95,8 +95,14 @@ export type AuditLine = { id: string; verdict: string; tx: string; memo: string 
 /** What was understood from one intent, and the order made from it. */
 export type Answer = { readback: string; status: string; rowId?: string; link?: string; tx?: string };
 
+/** A model cell as computed: value null with the reason when it cannot be. */
+export type ModelValue = { name: string; value: number | null; error?: string };
+
 export type Published = {
   asOf: number;
+  /** empty when all is well; otherwise why this tick drafted nothing or computed no hedge */
+  status: string;
+  model: ModelValue[];
   markets: MarketView[];
   positions: PositionView[];
   hedges: HedgeResult[];
@@ -123,4 +129,9 @@ export interface Surface {
   clearPlacement(driver: string, note: string, rowId?: string): Promise<void>;
   /** shows the results, writing only what changed */
   publish(state: Published): Promise<void>;
+  /** ids of the orders that have an item here now, whoever made the item */
+  orderPages(): Promise<string[]>;
+  /** a short text the core keeps between ticks, so it can tell that something was removed */
+  memory(): Promise<string>;
+  remember(value: string): Promise<void>;
 }

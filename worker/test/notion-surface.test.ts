@@ -60,7 +60,7 @@ function workspace() {
 
 const words = (s: string) => ({ title: [{ plain_text: s }] });
 const textOf = (p: any) => (p?.title ?? p?.rich_text ?? []).map((t: any) => t.plain_text ?? t.text.content).join("");
-const empty: Published = { asOf: 0, markets: [], positions: [], hedges: [], orders: [], audit: [] };
+const empty: Published = { asOf: 0, status: "", model: [], markets: [], positions: [], hedges: [], orders: [], audit: [] };
 
 async function start() {
   const w = workspace();

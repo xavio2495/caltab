@@ -1,9 +1,12 @@
 // `functions` prints the Named functions, `setup` prepares a shared sheet, `once` runs one tick, no argument serves POST /tick.
+import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { paste } from "../template/template.ts";
 import { calendar } from "./calendar.ts";
 import { sheets } from "./google.ts";
-import { notion } from "./notion.ts";
+import { client, notion } from "./notion.ts";
+import { notionSurface, setupNotion } from "./notion-surface.ts";
+import { runSurface } from "./runner.ts";
 import { ensure, setup } from "./setup.ts";
 import { relayClient } from "./relay.ts";
 import { tick } from "./sync.ts";
@@ -19,9 +22,45 @@ if (process.argv[2] === "functions") {
   process.exit(0);
 }
 
-const sheet = sheets(need("CALTAB_SHEET_ID"));
+/** Serves POST /tick, one at a time, or runs `once`. Run with one instance only. */
+async function serve(run: () => Promise<void>) {
+  if (process.argv[2] === "once") return run();
+  // Ticks must not overlap: two at once would flip the same driver cell.
+  let running = false;
+  createServer(async (req, res) => {
+    if (req.method !== "POST" || req.url !== "/tick") return res.writeHead(404).end();
+    if (running) return res.writeHead(409).end();
+    running = true;
+    try {
+      await run();
+      res.writeHead(204).end();
+    } catch (e) {
+      console.error((e as Error).message);
+      res.writeHead(502).end();
+    } finally {
+      running = false;
+    }
+  }).listen(Number(process.env.PORT || 8080));
+}
 
-if (process.argv[2] === "setup") {
+// without a sheet, a Notion page is the whole workspace
+const sheetless = !process.env.CALTAB_SHEET_ID && process.env.NOTION_PAGE_ID;
+const sheet = sheetless ? null! : sheets(need("CALTAB_SHEET_ID"));
+
+if (sheetless) {
+  const token = need("RELAY_TOKEN");
+  const relay = relayClient(need("RELAY_URL"), token);
+  const call = client(need("NOTION_TOKEN"));
+  const secret = createHmac("sha256", token.trim()).update("caltab-notion-mark").digest("base64url");
+  const owner = need("NOTION_OWNER_ID");
+  const page = need("NOTION_PAGE_ID");
+  const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, page, undefined, process.env.CALTAB_OWNER_EMAIL) : null;
+  let surface: ReturnType<typeof notionSurface> | null = null;
+  await serve(async () => {
+    surface ??= notionSurface(call, await setupNotion(call, page, secret), owner, secret);
+    await runSurface(surface, relay, cal, Date.now());
+  });
+} else if (process.argv[2] === "setup") {
   await setup(sheet);
   console.log(`Named functions (Data > Named functions > Add new function), once per template:\n\n${paste()}`);
 } else {
@@ -32,26 +71,9 @@ if (process.argv[2] === "setup") {
   // set HIDE_ROW_LINKS=1 for a sheet that others can view
   const hide = process.env.HIDE_ROW_LINKS === "1";
   const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, need("CALTAB_SHEET_ID"), undefined, process.env.CALTAB_OWNER_EMAIL) : null;
-  if (process.argv[2] === "once") await ensure(sheet), await tick(sheet, relay, cal, hide, sheetUrl, pages);
-  else {
-    // Ticks must not overlap: two at once would flip the same driver cell.
-    // Run with one instance only.
-    let running = false;
-    createServer(async (req, res) => {
-      if (req.method !== "POST" || req.url !== "/tick") return res.writeHead(404).end();
-      if (running) return res.writeHead(409).end();
-      running = true;
-      try {
-        // a sheet just shared, or left by an older worker, is set up first
-        await ensure(sheet);
-        await tick(sheet, relay, cal, hide, sheetUrl, pages);
-        res.writeHead(204).end();
-      } catch (e) {
-        console.error((e as Error).message);
-        res.writeHead(502).end();
-      } finally {
-        running = false;
-      }
-    }).listen(Number(process.env.PORT || 8080));
-  }
+  await serve(async () => {
+    // a sheet just shared, or left by an older worker, is set up first
+    await ensure(sheet);
+    await tick(sheet, relay, cal, hide, sheetUrl, pages);
+  });
 }
