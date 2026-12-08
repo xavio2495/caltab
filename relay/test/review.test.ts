@@ -183,7 +183,12 @@ test("a deposit is offered back only after the row is closed to re-arming", asyn
   const put = (change = {}) => fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: auth, body: JSON.stringify({ ...body, ...change }) });
   const k = new URL(((await (await put()).json()) as { link: string }).link).searchParams.get("k");
   server.rows.save(row.id, "pending", { notBefore: now - 1000, notAfter: now - 120 }); // its window has passed
-  const step = (await (await fetch(`${base}/sign/${row.id}/step?k=${k}`)).json()) as { step: string };
+  const ask = async () => (await (await fetch(`${base}/sign/${row.id}/step?k=${k}`)).json()) as { step: string };
+  // a transaction handed to a wallet moments ago may still land
+  server.rows.offered(row.id, server.rows.get(row.id)!.v);
+  assert.equal((await ask()).step, "done");
+  server.rows.save(row.id, "pending", { offeredUntil: Date.now() - 1 });
+  const step = await ask();
   assert.equal(step.step, "refund");
   assert.equal(server.rows.get(row.id)!.ran, true);
   const [listed] = server.rows.list() as any[];

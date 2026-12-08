@@ -294,7 +294,8 @@ export function relay(
     const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue!, nonceAccount };
     const { value: lamports } = await rpc!.getBalance(nonceAccount, { commitment: "confirmed" }).send();
     // the time check refuses every offered transaction after the window; the chain clock trails
-    if (!lamports || Date.now() / 1000 < row.notAfter + 60) return { ...base, step: "done" as const };
+    // nor while one just offered may still land: with the deposit back it could run a second time
+    if (!lamports || Date.now() / 1000 < row.notAfter + 60 || Date.now() < (row.offeredUntil ?? 0)) return { ...base, step: "done" as const };
     // The account is there because a transaction for this row ran. Once the deposit is back nothing on
     // chain would stop a second one, so the row is closed to re-arming first.
     if (row.status !== "filled") rows.ran(row.id, (await findFill(row, rpc!, testVenue!)).fill, nonceAccount, row.tenant);
