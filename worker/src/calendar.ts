@@ -10,20 +10,22 @@ const PREFIX: Record<string, string> = { filled: "[FILLED] ", missed: "[MISSED] 
 
 export type Calendar = ReturnType<typeof calendar>;
 
-export function calendar(calendarId: string, call = api) {
+/** `owner` marks this sheet's events, so two sheets on one calendar leave each other's alone. */
+export function calendar(calendarId: string, owner: string, call = api) {
   const events = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
   return {
     async list() {
       const out: any[] = [];
       let page = "";
       do {
-        const res = await call("GET", `${events}?privateExtendedProperty=caltab%3D1&maxResults=2500${page && `&pageToken=${page}`}`);
+        const res = await call("GET", `${events}?privateExtendedProperty=caltab%3D${encodeURIComponent(owner)}&maxResults=2500${page && `&pageToken=${page}`}`);
         out.push(...res.items);
         page = res.nextPageToken ?? "";
       } while (page);
       return out;
     },
-    async put(event: { id: string }) {
+    async put(draft: { id: string }) {
+      const event = { ...draft, extendedProperties: { private: { caltab: owner } } };
       try {
         await call("POST", events, event);
       } catch (e) {
@@ -49,7 +51,6 @@ const eventFor = (a: Action) => ({
   // reminders are per person, so the user's own calendar defaults apply
   reminders: { useDefault: true },
   transparency: "transparent",
-  extendedProperties: { private: { caltab: "1" } },
 });
 
 const same = (a: ReturnType<typeof eventFor>, b: any) =>
