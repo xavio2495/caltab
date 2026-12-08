@@ -1,0 +1,126 @@
+// What a place the user works in (Notion, a spreadsheet) gives the core and gets back.
+// The core computes everything; a surface only reads the owner's input and shows results.
+// Plain data only: no ranges, no spreadsheet types. Times are Unix milliseconds; null means
+// "no value", never zero. Every item has a stable id so a surface can update it in place:
+// market symbol; wallet + subaccount + market; model cell name; driver name; order id.
+//
+// State between ticks lives with the item it describes, not in the worker. For the owner check a
+// surface stores `ownerMark(...)` on the item: only the worker can make it, so nobody else who can
+// edit the item can pass their words off as the owner's.
+import { createHmac } from "node:crypto";
+
+/** Proof that these words were the owner's when the worker last saw them. */
+export const ownerMark = (secret: string, itemId: string, words: string, window?: { from: number; to: number }) =>
+  createHmac("sha256", secret).update(JSON.stringify(["caltab-owner", itemId, words, window?.from ?? null, window?.to ?? null])).digest("base64url");
+
+/** One named cell of the user's model. */
+export type ModelCell = {
+  /** letters, digits, _ and spaces; unique, compared without case */
+  name: string;
+  /** driver: bumped or flipped. line: computed. target: what the hedge protects. hedge: the hedge's own line. */
+  role: "driver" | "line" | "target" | "hedge";
+  /** a typed number; a cell has either this or a formula */
+  value?: number;
+  /** e.g. "revenue - 5000 * [SOL price]"; names with spaces go in [brackets] */
+  formula?: string;
+  /** drivers only: the Phoenix market to hedge with, or for a binary driver the YES price as text */
+  market?: string;
+  kind?: "binary" | "continuous";
+  /** continuous drivers: how far to move it each way */
+  bump?: number;
+};
+
+export type Settings = {
+  /** public addresses; orders are for the first */
+  wallets: string[];
+  /** which network positions are shown from; orders are always testnet */
+  positions: "testnet" | "mainnet";
+};
+
+/** Words the owner wrote. A surface returns only the owner's own, never anyone else's. */
+export type Intent = {
+  /** stable id of the object that holds the words (a page id) */
+  id: string;
+  words: string;
+  /** when the surface itself says when */
+  window?: { from: number; to: number };
+  /** the owner asked for it to become an order */
+  create: boolean;
+  /** the order already made from it */
+  rowId?: string;
+};
+
+export type MarketView = { symbol: string; mark: number | null; index: number | null; fundingRatePct: number | null; nextFundingTime: number | null };
+
+export type PositionView = {
+  wallet: string;
+  subaccount: number;
+  market: string;
+  size: number | null;
+  entry: number | null;
+  mark: number | null;
+  unrealizedPnl: number | null;
+  liquidationPrice: number | null;
+};
+
+/** One driver's hedge. Numbers are null unless status is "ok". units: + buy, - sell. */
+export type HedgeResult = {
+  driver: string;
+  market: string;
+  swing: number | null;
+  units: number | null;
+  notional: number | null;
+  avgFill: number | null;
+  residual: number | null;
+  status: string;
+};
+
+export type OrderView = {
+  id: string;
+  market: string;
+  side: "buy" | "sell";
+  units: number;
+  limit: number;
+  from: number;
+  to: number;
+  status: string;
+  /** review-and-sign page */
+  link: string;
+  /** explorer page of the run, once there is one */
+  tx: string;
+};
+
+export type AuditLine = { id: string; verdict: string; tx: string; memo: string };
+
+/** What was understood from one intent, and the order made from it. */
+export type Answer = { readback: string; status: string; rowId?: string; link?: string; tx?: string };
+
+export type Published = {
+  asOf: number;
+  markets: MarketView[];
+  positions: PositionView[];
+  hedges: HedgeResult[];
+  orders: OrderView[];
+  audit: AuditLine[];
+};
+
+export interface Surface {
+  /** shown in order rows as where they came from */
+  name: string;
+  settings(): Promise<Settings>;
+  model(): Promise<ModelCell[]>;
+  /** Only the owner's words: the item was made by the owner, and written by the owner or unchanged since its mark. */
+  intents(): Promise<Intent[]>;
+  /**
+   * Writes one intent's readback, called after any order it made exists on the relay. With a rowId
+   * the "create" tick is cleared in the same write. Order ids are derived from the intent, so a
+   * repeat after a failure orders nothing twice. Never write to an item that failed the owner check.
+   */
+  answer(id: string, answer: Answer): Promise<void>;
+  /** drivers whose "place the hedge" the owner ticked */
+  placements(): Promise<string[]>;
+  /** clears that tick, saying what came of it; called after the order exists */
+  clearPlacement(driver: string, note: string, rowId?: string): Promise<void>;
+  /** shows the results, writing only what changed */
+  publish(state: Published): Promise<void>;
+}

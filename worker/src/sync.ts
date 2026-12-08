@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { HISTORY_MARKETS, HISTORY_ROWS } from "../template/style.ts";
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
-import { fill, size, type Level } from "./hedge.ts";
+import { sizeHedge } from "./engine.ts";
 import { audit } from "./audit.ts";
 import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
@@ -77,20 +77,8 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
   if (typeof swing !== "number" || typeof move !== "number") return fail("run sensitivities first");
   if (hash !== rowHash(model, r)) return fail("stale: model changed, run sensitivities");
   try {
-    if (d.kind === "binary") {
-      // For a binary driver the market column holds the YES price.
-      const p = Number(d.market);
-      if (!(p > 0 && p < 1)) return fail("market must be the YES price, between 0 and 1");
-      const { units, residual } = size(swing, move, 1);
-      return [units, Math.abs(units) * (units > 0 ? p : 1 - p), units > 0 ? p : 1 - p, residual, "ok"];
-    }
-    const m = markets[d.market];
-    if (!m) return fail(`unknown market ${d.market}`);
-    const { units, residual } = size(swing, move, m.lotSize);
-    if (!units) return [0, 0, "", residual, "ok"];
-    const book = (await relay(`/v1/book/${d.market}`)) as { bids: Level[]; asks: Level[] };
-    const { notional, avgFill } = fill(units, book);
-    return [units, notional, avgFill, residual, "ok"];
+    const got = await sizeHedge(d.kind, d.market, swing, move, markets, (m) => relay(`/v1/book/${m}`));
+    return [got.units, got.notional, got.avgFill ?? "", got.residual, "ok"];
   } catch (e) {
     return fail((e as Error).message);
   }
