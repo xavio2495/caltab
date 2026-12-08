@@ -17,7 +17,7 @@ RUN npm ci --omit=dev
 COPY src ./src
 COPY --from=build /app/public ./public
 COPY venue ./venue
-# the price job runs this from the same image, with the venue key mounted for it alone
+# the pricer (a job, or a service with PRICER_SERVE=1) runs this from the same image, with the venue key mounted for it alone
 COPY scripts/devnet-venue.ts ./scripts/
 RUN mkdir data && chown node data
 USER node
