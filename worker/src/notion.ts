@@ -29,7 +29,7 @@ export function client(token: string, send: typeof fetch = fetch, pace = 350, wa
       if (at > now) await wait(at - now);
       const res = await send(`https://api.notion.com/v1${path}`, {
         method,
-        headers: { authorization: `Bearer ${secret}`, "notion-version": "2025-09-03", "content-type": "application/json" },
+        headers: { authorization: `Bearer ${secret}`, "notion-version": "2026-12-01", "content-type": "application/json" },
         body: body ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(20_000),
       });
@@ -41,15 +41,40 @@ export function client(token: string, send: typeof fetch = fetch, pace = 350, wa
   };
 }
 
+/**
+ * Queries a data source asking for every column it has: unnamed ones do not come back. The names are
+ * read from its schema, again after a few minutes, or at once when a renamed one is refused.
+ */
+export function querier(call: Call, keep = 5 * 60_000) {
+  const read = new Map<string, { names: string; at: number }>();
+  return async (source: string, body: object) => {
+    for (let again = false; ; again = true) {
+      let known = read.get(source);
+      if (!known || Date.now() - known.at >= keep) {
+        const { properties } = await call("GET", `/data_sources/${source}`);
+        known = { names: Object.keys(properties).map((name) => `filter_properties=${encodeURIComponent(name)}`).join("&"), at: Date.now() };
+        read.set(source, known);
+      }
+      try {
+        return await call("POST", `/data_sources/${source}/query?${known.names}`, body);
+      } catch (e) {
+        if (again || (e as Error).message !== "notion 400") throw e;
+        read.delete(source);
+      }
+    }
+  };
+}
+
 export function notion(token: string, dataSource: string, owner: string, send: typeof fetch = fetch) {
   const call = client(token, send);
+  const query = querier(call);
   let bot = "";
   return {
     owner,
     me: async () => (bot ||= (await call("GET", "/users/me")).id),
     // shortcut: the 100 most recently edited pages, page through when someone keeps more open
     pages: async (): Promise<any[]> =>
-      (await call("POST", `/data_sources/${encodeURIComponent(dataSource)}/query`, { page_size: 100, sorts: [{ timestamp: "last_edited_time", direction: "descending" }] })).results,
+      (await query(encodeURIComponent(dataSource), { page_size: 100, sorts: [{ timestamp: "last_edited_time", direction: "descending" }] })).results,
     update: (page: string, properties: object) => call("PATCH", `/pages/${page}`, { properties }),
   };
 }

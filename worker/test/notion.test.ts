@@ -13,7 +13,8 @@ function api(...pages: any[]) {
   const send = (async (url: string, init: any) => {
     asked.push(`${init.method} ${url.split("/v1")[1]} ${init.headers["notion-version"]}`);
     if (url.endsWith("/users/me")) return Response.json({ id: "bot" });
-    if (url.endsWith("/query")) return Response.json({ results: pages });
+    if (url.includes("/query?")) return Response.json({ results: pages });
+    if (url.endsWith("/data_sources/ds1")) return Response.json({ properties: { Intent: {}, "Row id": {} } });
     const page = pages.find((p) => url.endsWith(p.id));
     for (const [name, v] of Object.entries<any>(JSON.parse(init.body).properties)) {
       page.properties[name] = v.rich_text ? { rich_text: v.rich_text.map((t: any) => ({ plain_text: t.text.content })) } : v;
@@ -44,7 +45,7 @@ test("the owner's ticked page makes one pending row; others' words make none", a
   assert.match(mine.properties.Readback.rich_text[0].plain_text, /^Buy 0\.5 SOL/);
   assert.equal(mine.properties.Create.checkbox, false);
   assert.deepEqual([theirs.properties.Readback, touched.properties.Readback], [undefined, undefined]);
-  assert.equal(asked.find((a) => a.includes("query")), "POST /data_sources/ds1/query 2025-09-03");
+  assert.equal(asked.find((a) => a.includes("query")), "POST /data_sources/ds1/query?filter_properties=Intent&filter_properties=Row%20id 2026-12-01");
 
   // after our write-back, a changed sentence needs the owner again
   mine.properties.Intent = words("buy 9 SOL at 59");

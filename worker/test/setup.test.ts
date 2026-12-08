@@ -107,7 +107,7 @@ test("the mark charts plot the change, against times shown as HH:mm", async () =
   const lines = requests.flatMap((r) => (r.addChart?.chart.spec.basicChart.chartType === "LINE" ? [r.addChart.chart.spec] : []));
   assert.deepEqual(lines.map((s) => s.basicChart.series[0].series.sourceRange.sources[0].startColumnIndex), [8, 9, 10, 11, 12, 13]);
   assert.match(lines[0].title, /% change .*UTC/);
-  assert.match(String(w.m.cells.get("_caltab!I400")), /B400:G519\/B400:G400-1/);
+  assert.match(String(w.m.cells.get("_caltab!I400")), /B400:B519\/XLOOKUP\(TRUE, B400:B519<>"", B400:B519\)-1/);
 });
 
 test("each group of tabs has its colour, states are coloured, and only Caltab's tabs are touched", async () => {

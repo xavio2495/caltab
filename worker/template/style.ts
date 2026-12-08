@@ -45,7 +45,11 @@ export const DASHBOARD: [string, (string | number)[][]][] = [
   ["_caltab!A399:G399", [["time", ...HISTORY_MARKETS]]],
   // what the charts plot: Sheets starts a value axis at zero, which flattens a price; its change does not
   ["_caltab!I399:N399", [[...HISTORY_MARKETS]]],
-  ["_caltab!I400", [['=ARRAYFORMULA(IF(B400:G519="", "", (B400:G519/B400:G400-1)*100))']]],
+  // each from its first recorded mark: a market may have none in the oldest sample
+  ["_caltab!I400:N400", [HISTORY_MARKETS.map((_, i) => {
+    const marks = `${String.fromCharCode(66 + i)}400:${String.fromCharCode(66 + i)}519`;
+    return `=ARRAYFORMULA(IF(${marks}="", "", (${marks}/XLOOKUP(TRUE, ${marks}<>"", ${marks})-1)*100))`;
+  })]],
   ["Dashboard!A1:D1", [["market", "mark", "funding %", "last two hours"]]],
   [
     "Dashboard!A2:D7",
