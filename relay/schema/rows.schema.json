@@ -27,7 +27,7 @@
         "limitPrice": { "type": "number", "exclusiveMinimum": 0, "description": "USD, near the mark when the row is put" },
         "notBefore": { "type": "integer", "description": "Unix ms" },
         "notAfter": { "type": "integer", "description": "Unix ms, at least 300 s after notBefore" },
-        "mode": { "enum": ["sign", "presigned"] },
+        "mode": { "enum": ["sign", "presigned", "tap"] },
         "reduceOnly": { "type": "boolean" },
         "maxUnits": { "type": "number", "exclusiveMinimum": 0, "description": "Per-row cap" }
       }

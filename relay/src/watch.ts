@@ -16,6 +16,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { orderInstruction, type Venue } from "./order.ts";
 import type { rowStore, Stored } from "./rows.ts";
+import { TAP_SECONDS } from "./quick.ts";
 import { sendIfSimulates } from "./send.ts";
 
 const GRACE = 60; // seconds after the window before a row with nothing on chain is closed
@@ -132,6 +133,11 @@ async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: n
   }
   if (row.movedAt !== undefined) return { movedAt: undefined };
   if (now > row.notAfter) return over ? { status: "missed" } : null;
+  // a quick-trade order goes out only on a tap, and stops being resent soon after it
+  if (row.mode === "tap") {
+    if (row.status !== "sent") return null;
+    if (now - row.tappedAt! >= TAP_SECONDS) return { status: "signed", tappedAt: undefined };
+  }
   const result = await sendIfSimulates(rpc, signed.wire);
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;
 }
