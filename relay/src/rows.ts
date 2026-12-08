@@ -1,7 +1,7 @@
 // Row store. A row link carries its own key, so a phone can open it without the relay token.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { openDb } from "./db.ts";
+import { logEvent, openDb } from "./db.ts";
 import { address, type Base64EncodedWireTransaction, type Signature } from "@solana/kit";
 import { invalid, type Row, type Venue } from "./order.ts";
 import { MAX_TAP_SECONDS } from "./quick.ts";
@@ -30,7 +30,7 @@ const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", 
 
 // Bound to one tenant, a store can neither read nor change another's rows. `tenant` null reaches all of
 // them: for the watcher and for pages opened by a row's own link.
-export function rowStore(file: string | DatabaseSync, linkSecret: string, publicUrl: string, bandPct: number, bonded = false, tenant: string | null = null, home = "") {
+export function rowStore(file: string | DatabaseSync, linkSecret: string, publicUrl: string, bandPct: number, bonded = false, tenant: string | null = null, home = "", quota = false) {
   const db = typeof file === "string" ? openDb(file) : file;
   const mine = tenant ?? "";
   // each row as read carries the tenant it is kept under, which is never written into it
@@ -42,6 +42,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
   };
   const bodies = () => db.prepare(`${READ} ORDER BY id`).all(tenant) as { body: string }[];
   const write = (row: Stored) => db.prepare("UPDATE rows SET body = ? WHERE id = ? AND tenant = ?").run(JSON.stringify({ ...row, tenant: undefined }), row.id, row.tenant!);
+  const log = (row: Stored, kind: string, text = "") => logEvent(db, row.tenant!, kind, row.id, text);
   // An unsigned row whose window has passed is missed.
   const status = (r: Stored) => (r.status === "pending" && r.notAfter * 1000 <= Date.now() ? "missed" : r.status);
   const policy = (): Policy => {
@@ -157,6 +158,11 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         ?? (mode === "bonded" && row.notBefore * 1000 <= Date.now() ? "a bonded order's window must still be ahead" : null)
         ?? (mode === "tap" && row.notAfter - row.notBefore > MAX_TAP_SECONDS ? "a quick-trade order lasts at most 24 hours" : null);
       if (why) throw new RowError(400, why);
+      if (quota && !old) {
+        const lately = (db.prepare("SELECT count(*) AS n FROM made WHERE tenant = ? AND at > ?").get(mine, Date.now() - 86_400_000) as { n: number }).n;
+        if (lately >= 100) throw new RowError(429, "100 new orders in a day is the limit");
+        if (bodies().filter((x) => ["pending", "signed", "sent"].includes(status(JSON.parse(x.body)))).length >= 50) throw new RowError(429, "50 open orders is the limit; remove one first");
+      }
       // saving a row again unchanged must not fail because the policy was lowered since
       const unchanged = old?.status === "pending" && TERMS.every((k) => old[k] === row[k]);
       row.savedAt = unchanged ? old.savedAt : Date.now();
@@ -166,6 +172,8 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       }
       row.tenant = old?.tenant ?? mine;
       db.prepare("INSERT OR REPLACE INTO rows (id, body, tenant) VALUES (?, ?, ?)").run(id, JSON.stringify({ ...row, tenant: undefined }), row.tenant);
+      if (quota && !old) db.prepare("INSERT INTO made (tenant, at) VALUES (?, ?)").run(mine, Date.now());
+      if (!old || !TERMS.every((k) => old[k] === row[k])) log(row, "saved", `${row.side} ${row.units} ${row.market} at ${row.limit}`);
       return view(row);
     },
 
@@ -178,6 +186,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       const why = badPolicy(body);
       if (why) throw new RowError(400, why);
       db.prepare("INSERT OR REPLACE INTO policy (tenant, body) VALUES (?, ?)").run(mine, JSON.stringify(body));
+      logEvent(db, mine, "policy", "policy", JSON.stringify(body));
       return { policy: body };
     },
 
@@ -206,6 +215,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       if (!row) return;
       const change = fill && ["pending", "missed"].includes(row.status) ? { status: "filled", fill } : {};
       write({ ...row, ...change, ran: true, account });
+      if (!row.ran) log(row, fill ? "filled" : "ran");
     },
 
     // Testnet positions: the net of a wallet's fills, at average entry.
@@ -247,6 +257,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       const row = load(id, of);
       if (!row || row.status !== from || (version !== undefined && row.v !== version)) return false;
       write({ ...row, ...change });
+      if (change.status && change.status !== row.status) log(row, change.status);
       return true;
     },
 
@@ -258,6 +269,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       if (row.ran && row.hedge) throw new RowError(409, "this hedge order ran on chain and stays on record");
       if ((row.offeredUntil ?? 0) > Date.now()) throw new RowError(409, "this order was just offered to a wallet; remove it in a few minutes");
       db.prepare("DELETE FROM rows WHERE id = ? AND tenant = ?").run(id, row.tenant!);
+      log(row, "removed");
       return { deleted: true };
     },
   };

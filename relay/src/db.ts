@@ -12,6 +12,10 @@ const TABLES: Record<string, string> = {
   drafts: "at INTEGER NOT NULL, tenant TEXT NOT NULL DEFAULT ''",
   hedges: "tenant TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (tenant, surface)",
   policy: "tenant TEXT PRIMARY KEY, body TEXT NOT NULL",
+  tenants: "tenant TEXT PRIMARY KEY, body TEXT NOT NULL",
+  connections: "id TEXT PRIMARY KEY, tenant TEXT NOT NULL, body TEXT NOT NULL",
+  events: "tenant TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, text TEXT NOT NULL",
+  made: "tenant TEXT NOT NULL, at INTEGER NOT NULL",
   sessions: "hash TEXT PRIMARY KEY, tenant TEXT NOT NULL, expires INTEGER NOT NULL",
   tokens: "id TEXT PRIMARY KEY, tenant TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, created INTEGER NOT NULL",
 };
@@ -43,3 +47,15 @@ export function openDb(file: string, home = "") {
   db.exec("COMMIT");
   return db;
 }
+
+const KEPT_EVENTS = 500;
+
+/** The tenant's log. A repeat of the last thing said about `ref` is not written again: surfaces retry. */
+export function logEvent(db: DatabaseSync, tenant: string, kind: string, ref: string, text = "") {
+  const last = db.prepare("SELECT kind, text FROM events WHERE tenant = ? AND ref = ? ORDER BY rowid DESC LIMIT 1").get(tenant, ref) as { kind: string; text: string } | undefined;
+  if (last?.kind === kind && last.text === text) return;
+  db.prepare("INSERT INTO events (tenant, at, kind, ref, text) VALUES (?, ?, ?, ?, ?)").run(tenant, Date.now(), kind, ref, text.slice(0, 300));
+  db.prepare("DELETE FROM events WHERE tenant = ?1 AND rowid <= (SELECT rowid FROM events WHERE tenant = ?1 ORDER BY rowid DESC LIMIT 1 OFFSET ?2)").run(tenant, KEPT_EVENTS);
+}
+
+export const events = (db: DatabaseSync, tenant: string) => db.prepare("SELECT at, kind, ref, text FROM events WHERE tenant = ? ORDER BY rowid DESC LIMIT 200").all(tenant);

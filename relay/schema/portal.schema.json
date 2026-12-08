@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hosted relay: sign-in, the site's API, and what the hosted worker and MCP server call",
+  "description": "The site calls these same-origin (its proxy maps /api/x to /v1/x and adds x-caltab-proxy and x-client-ip). Writes need Origin = SITE_ORIGIN. Sign-in: POST /v1/auth/challenge {wallet} -> {message, ticket}; POST /v1/auth/verify {ticket, signature (base64 of the signed message)} -> {wallet} and the session cookie; POST /v1/auth/logout {everywhere?}. Session: GET /v1/me -> {wallet}; DELETE /v1/me -> {removed, kept: [{id, why}]} (kept: orders that traded, are signed and live, or hold a deposit); GET /v1/events -> {events: [{at, kind, ref, text}]} newest first; GET, PUT /v1/agent {maxNotionalUsd?, draftsPerDay?, markets?} -> {agent}; POST /v1/links/rotate {which: ics|quick|mcp}; GET /v1/tokens -> {tokens: [{id, label, created}]}, POST /v1/tokens {label} -> {id, token} (shown once), DELETE /v1/tokens/<id>; GET /v1/connections -> {connections}, POST /v1/connections {kind, ref, note?, tokenBox?} -> $defs/connection, DELETE /v1/connections/<id>. Also rows, watches, policy (PUT too), hedges, state, quick and ics, as for the owner's token. A user token (Authorization: Bearer ct_...) is for the Excel add-in or the user's scripts: orders, watches and reads; not limits, links or tokens. Excel pastes the relay's URL and that token. Worker: GET /v1/connections with its token and no x-tenant -> every connection with tokenBox; PUT /v1/connections/<id> with x-tenant {status?, owner?, lastTickAt?, nextAt?, error?}. MCP: GET /v1/mcp-version with x-tenant -> {version}, then x-mcp-version on every call.",
+  "$defs": {
+    "connection": {
+      "type": "object",
+      "required": ["id", "tenant", "kind", "ref", "code", "status", "note", "owner", "lastTickAt", "nextAt", "error", "checkedAt"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[0-9a-f]{12}$" },
+        "tenant": { "type": "string" },
+        "kind": { "enum": ["sheet", "calendar", "notion"] },
+        "ref": { "type": "string", "description": "canonical: spreadsheet id, lower-case calendar id, or 32 hex Notion page id" },
+        "code": { "type": "string", "pattern": "^[A-Z2-7]{8}$" },
+        "status": { "enum": ["pending", "active", "error"] },
+        "note": { "type": "string" },
+        "owner": { "type": ["string", "null"] },
+        "lastTickAt": { "type": ["integer", "null"] },
+        "nextAt": { "type": ["integer", "null"] },
+        "error": { "type": "string", "maxLength": 300 },
+        "checkedAt": { "type": ["integer", "null"] },
+        "tokenBox": { "type": "string", "description": "only in the worker's list" }
+      }
+    }
+  }
+}

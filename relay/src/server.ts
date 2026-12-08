@@ -15,7 +15,8 @@ import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
 import { agentMay, workerMay, checkAgent, drafts, type Agent } from "./agent.ts";
 import { watchStore } from "./watches.ts";
-import { openDb } from "./db.ts";
+import { events, logEvent, openDb } from "./db.ts";
+import { connections, tenants } from "./portal.ts";
 import { accounts as userAccounts } from "./auth.ts";
 import { hedgeStore } from "./hedges.ts";
 import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
@@ -73,6 +74,10 @@ export function relay(
     bondedTenants = [] as string[],
     // where people sign in with their wallet; without it there are no sessions or user tokens
     site = "",
+    // accounts a hosted relay takes
+    tenantCap = 200,
+    // the site's own proxy proves itself with this, and then its word on the caller's address counts
+    proxySecret = "",
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
@@ -89,21 +94,27 @@ export function relay(
   const wantMcp = mcpToken ? sha(`Bearer ${mcpToken}`) : null;
   const store = openDb(db, home);
   const users = site ? userAccounts(store, linkSecret, site) : null;
+  if (proxySecret && proxySecret.length < 32) throw new Error("PROXY_SECRET must be at least 32 characters");
+  const settings = tenants(store, tenantCap);
+  const docs = connections(store);
+  const version = (base: string, raised?: number) => (raised ? `${base}.${raised}` : base);
   // every tenant's rows, for the watcher and for pages that carry a row's own key
   const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null, null, home);
   // Made for each request and not kept: a URL can name any tenant.
   function of(tenant: string) {
     const own = tenant === home ? "" : tenant;
-    const mine = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null && (!own || bondedTenants.includes(own)), tenant, home);
+    const mine = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null && (!own || bondedTenants.includes(own)), tenant, home, own !== "" && site !== "");
     // a tenant's AI has the same limits as the owner's, and drafts only for the tenant's own wallet
-    const agentDrafts = drafts(mine, tenant === home ? agent : { token: "", maxNotionalUsd: agent?.maxNotionalUsd, draftsPerDay: agent?.draftsPerDay, markets: agent?.markets, wallet: tenant });
+    const kept = settings.read(tenant);
+    const theirs = tenant === home ? agent : { token: "", maxNotionalUsd: agent?.maxNotionalUsd, draftsPerDay: agent?.draftsPerDay, markets: agent?.markets, wallet: tenant };
+    const agentDrafts = drafts(mine, theirs && { ...theirs, ...Object.fromEntries(Object.entries(kept?.agent ?? {}).filter(([, v]) => v !== undefined)) });
     return {
       rows: mine,
       agentDrafts,
-      watches: watchStore(mine, agentDrafts),
+      watches: watchStore(mine, agentDrafts, own && site ? 20 : Infinity),
       hedges: hedgeStore(mine, agentDrafts),
-      ics: icsFeed(linkSecret, publicUrl, mine.schedule, icsFeedVersion, own),
-      quick: quickTrade(linkSecret, publicUrl, mine, quickKeyVersion, own),
+      ics: icsFeed(linkSecret, publicUrl, mine.schedule, version(icsFeedVersion, kept?.ics), own),
+      quick: quickTrade(linkSecret, publicUrl, mine, version(quickKeyVersion, kept?.quick), own),
     };
   }
   // a tenant named in a URL, or the home tenant when none is
@@ -342,14 +353,46 @@ export function relay(
 
   // Counted only for requests that carry the row's key, so nobody else can use up a row's allowance.
   const used = new Map<string, { minute: number; count: number }>();
+  let counting = 0;
   function limit(id: string, k: string) {
     count(`${rows.open(id, k).tenant}:${id}`);
   }
-  function count(id: string) {
+  function count(id: string, max = rowLimit) {
     const minute = Math.floor(Date.now() / 60_000);
+    // keyed by addresses and wallets too, so it is emptied rather than left to grow
+    if (minute !== counting) used.clear();
+    counting = minute;
     const seen = used.get(id);
     if (!seen || seen.minute !== minute) used.set(id, { minute, count: 1 });
-    else if (++seen.count > rowLimit) throw new RowError(429, "too many requests for this order; try again in a minute");
+    else if (++seen.count > max) throw new RowError(429, "too many requests; try again in a minute");
+  }
+
+  // Orders the chain still knows about stay: signed ones, ones holding a deposit, and what has traded.
+  async function deleteData(tenant: string) {
+    const { rows: mine } = of(tenant);
+    const kept: { id: string; why: string }[] = [];
+    let removed = 0;
+    for (const { id, status, ran } of mine.list() as { id: string; status: string; ran?: boolean }[]) {
+      if (status === "filled" || ran) kept.push({ id, why: "it traded: a public record on chain" });
+      else if (status === "signed" || status === "sent") kept.push({ id, why: "signed and live: cancel it from its page first" });
+      else {
+        try {
+          await holdsDeposit(mine, id);
+          mine.delete(id);
+          removed++;
+        } catch (e) {
+          if ((e as RowError).status !== 409) throw e;
+          kept.push({ id, why: (e as Error).message });
+        }
+      }
+    }
+    for (const table of ["watches", "fired", "drafts", "hedges", "policy", "connections", "events", "tokens", "sessions"])
+      store.prepare(`DELETE FROM ${table} WHERE tenant = ?`).run(tenant);
+    // its AI sign-ins must not come back to life with a fresh account
+    const mcp = (settings.read(tenant)?.mcp ?? 0) + 1;
+    settings.forget(tenant);
+    settings.update(tenant, { mcp });
+    return { removed, kept };
   }
 
   const terms = async () => {
@@ -376,18 +419,27 @@ export function relay(
       if (!fired && method === "PUT") return watches.put(id, await json(req), byAgent ? "mcp" : "sheet");
       if (!fired && method === "DELETE") return watches.delete(id, byAgent ? "mcp" : "sheet");
     }
+    async function putRow(id: string) {
+      const body = await json(req);
+      if (byAgent) return body?.hedge === undefined ? agentDrafts.put(id, body, ...(await terms())) : hedges.draft(id, body, ...(await terms()));
+      const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
+      await holdsDeposit(rows, id, body ?? {});
+      return rows.put(id, body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
+    }
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
+    if (row && method === "PUT") {
+      try {
+        return await putRow(row[1]);
+      } catch (e) {
+        const { status, message } = e as RowError;
+        if (status && status < 500) logEvent(store, tenant, "refused", row[1], message);
+        throw e;
+      }
+    }
     if (row && method === "DELETE") {
       if (byAgent && !rows.get(row[1])?.own) throw new RowError(403, "an agent can only remove its own drafts");
       await holdsDeposit(rows, row[1]);
       return rows.delete(row[1]);
-    }
-    if (row && method === "PUT") {
-      const body = await json(req);
-      if (byAgent) return body?.hedge === undefined ? agentDrafts.put(row[1], body, ...(await terms())) : hedges.draft(row[1], body, ...(await terms()));
-      const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
-      await holdsDeposit(rows, row[1], body ?? {});
-      return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
     if (url.pathname === "/v1/ics") return { url: ics.url, note: ics.note };
@@ -506,17 +558,29 @@ export function relay(
       const given = sha(req.headers.authorization ?? "");
       const is = (want: Buffer | null) => want !== null && timingSafeEqual(given, want);
       const method = req.method ?? "GET";
+      // the proxy's word on the address counts only with its secret; otherwise Cloud Run's own entry
+      const caller = () => {
+        const given = String(req.headers["x-caltab-proxy"] ?? "");
+        if (proxySecret && timingSafeEqual(sha(given), sha(proxySecret))) return String(req.headers["x-client-ip"] ?? "");
+        return String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() || (req.socket.remoteAddress ?? "");
+      };
+      // a hosted tenant's own allowance; the home tenant is the operator's
+      const busy = (who: string) => {
+        if (who !== home) count(`tenant:${who}`, 300);
+      };
       // a browser sends the cookie by itself, so a change must also come from the site's own pages
       const fromSite = () => {
         if (method !== "GET" && req.headers.origin !== users!.site) throw new RowError(403, "not from the site");
       };
       if (users && url.pathname.startsWith("/v1/auth/")) {
         fromSite();
+        count(`ip:${caller()}`, 20);
         if (method !== "POST") throw new RowError(405, "method not allowed");
         const body = await json(req);
         if (url.pathname === "/v1/auth/challenge") return send(200, users.challenge(body?.wallet));
         if (url.pathname === "/v1/auth/verify") {
           const { wallet, cookie } = users.signIn(body?.ticket, body?.signature);
+          settings.join(wallet);
           res.setHeader("set-cookie", cookie);
           return send(200, { wallet });
         }
@@ -530,7 +594,21 @@ export function relay(
       if (signedIn) {
         fromSite();
         // what only a person at the site may do: who they are, and the tokens that act for them
+        busy(signedIn);
         if (url.pathname === "/v1/me" && method === "GET") return send(200, { wallet: signedIn });
+        if (url.pathname === "/v1/me" && method === "DELETE") {
+          const done = await deleteData(signedIn);
+          res.setHeader("set-cookie", users!.signOut(req.headers.cookie, true).cookie);
+          return send(200, done);
+        }
+        if (url.pathname === "/v1/events" && method === "GET") return send(200, { events: events(store, signedIn) });
+        if (url.pathname === "/v1/agent" && method === "GET") return send(200, { agent: settings.read(signedIn)?.agent ?? {} });
+        if (url.pathname === "/v1/agent" && method === "PUT") return send(200, settings.setAgent(signedIn, await json(req)));
+        if (url.pathname === "/v1/links/rotate" && method === "POST") return send(200, settings.rotate(signedIn, (await json(req))?.which));
+        if (url.pathname === "/v1/connections" && method === "GET") return send(200, { connections: docs.list(signedIn) });
+        if (url.pathname === "/v1/connections" && method === "POST") return send(200, docs.add(signedIn, await json(req)));
+        const doc = url.pathname.match(/^\/v1\/connections\/([0-9a-f]{12})$/);
+        if (doc && method === "DELETE") return send(200, docs.remove(signedIn, doc[1]));
         if (url.pathname === "/v1/tokens" && method === "GET") return send(200, { tokens: users!.tokens(signedIn) });
         if (url.pathname === "/v1/tokens" && method === "POST") return send(200, users!.makeToken(signedIn, (await json(req))?.label));
         const token = url.pathname.match(/^\/v1\/tokens\/([0-9a-f]{12})$/);
@@ -539,13 +617,28 @@ export function relay(
       }
       const theirs = users?.tokenTenant(req.headers.authorization);
       // a user's own client has the worker's reach: orders and watches, never the limits
-      if (theirs) return send(200, await route(method, url, req, theirs, "worker"));
+      if (theirs) {
+        busy(theirs);
+        return send(200, await route(method, url, req, theirs, "worker"));
+      }
       const role: Role | null = is(want) ? "owner" : is(wantAgent) || is(wantMcp) ? "agent" : is(wantWorker) ? "worker" : null;
       if (!role) throw new RowError(401, "unauthorized");
+      // the one call made for no tenant in particular: what there is to serve
+      if (is(wantWorker) && !req.headers["x-tenant"] && url.pathname === "/v1/connections" && method === "GET") return send(200, { connections: docs.forWorker() });
       let tenant = home;
       if (is(wantWorker) || is(wantMcp)) {
         tenant = String(req.headers["x-tenant"] ?? "");
         if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tenant)) throw new RowError(400, "x-tenant names the wallet to act for");
+        // on a hosted relay only wallets that have signed in exist
+        if (users && tenant !== home && !settings.read(tenant)) throw new RowError(403, "this wallet has not signed in on the site");
+        busy(tenant);
+        if (is(wantMcp)) {
+          const current = String(settings.read(tenant)?.mcp ?? 0);
+          if (url.pathname === "/v1/mcp-version" && method === "GET") return send(200, { version: current });
+          if (String(req.headers["x-mcp-version"] ?? "0") !== current) throw new RowError(401, "this AI sign-in was revoked");
+        }
+        const doc = is(wantWorker) && url.pathname.match(/^\/v1\/connections\/([0-9a-f]{12})$/);
+        if (doc && method === "PUT") return send(200, docs.report(tenant, doc[1], await json(req)));
       }
       send(200, await route(method, url, req, tenant, role));
     } catch (e) {
@@ -621,6 +714,8 @@ if (import.meta.main) {
     db: `${dir}/rows.db`,
     home: process.env.HOME_TENANT || "",
     site: process.env.SITE_ORIGIN || "",
+    tenantCap: Number(process.env.TENANT_CAP || 200),
+    proxySecret: process.env.PROXY_SECRET || "",
     workerToken: process.env.WORKER_SERVICE_TOKEN || "",
     mcpToken: process.env.MCP_SERVICE_TOKEN || "",
     bondedTenants: process.env.BONDED_TENANTS?.split(",").filter(Boolean) ?? [],

@@ -14,7 +14,7 @@ type Watch = {
   paused: boolean; note?: string; action: { kind: "notify" } | { kind: "draft"; order: any }; lastFired: number | null; lastValue: number | null;
 };
 
-export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: ReturnType<typeof drafts>) {
+export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: ReturnType<typeof drafts>, max = Infinity) {
   const { db, tenant } = rows;
   const load = (id: string): Watch | null => {
     const hit = db.prepare("SELECT body FROM watches WHERE id = ? AND tenant = ?").get(id, tenant) as { body: string } | undefined;
@@ -64,6 +64,7 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
         const mine = (db.prepare("SELECT body FROM watches WHERE tenant = ?").all(tenant) as { body: string }[]).filter((x) => JSON.parse(x.body).source === "mcp").length;
         if (!old && mine >= 20) throw new RowError(429, "the agent already has 20 watches; delete one first");
       }
+      if (!old && (db.prepare("SELECT count(*) AS n FROM watches WHERE tenant = ?").get(tenant) as { n: number }).n >= max) throw new RowError(429, `${max} watches is the limit; delete one first`);
       const watch: Watch = { id, source: old?.source ?? source, market, condition, value, wallet, cooldownMinutes, paused, note, action, lastFired: old?.lastFired ?? null, lastValue: old?.lastValue ?? null };
       store(watch);
       return watch;

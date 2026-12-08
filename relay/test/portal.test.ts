@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { getAddressDecoder } from "@solana/kit";
+import { canonical } from "../src/portal.ts";
+import { relay } from "../src/server.ts";
+
+const venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta.url), "utf8"));
+const site = "https://caltab.example";
+const worker = "w".repeat(32);
+const mcp = "m".repeat(32);
+const proxy = "p".repeat(32);
+
+function person() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const wallet = getAddressDecoder().decode(Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url"));
+  return { wallet, sign: (text: string) => sign(null, Buffer.from(text), privateKey).toString("base64") };
+}
+
+function serve(options: object = {}) {
+  const server = relay("o".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 60 }] }), { testVenue: venue, site, workerToken: worker, mcpToken: mcp, proxySecret: proxy, ...options }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(base + path, { method, headers: { origin: site, ...headers }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, body: (await res.json()) as any, set: res.headers.get("set-cookie") ?? "" };
+  };
+  // a signed-in person at the site, each from their own address
+  let ip = 0;
+  const join = async () => {
+    const who = person();
+    const from = { "x-caltab-proxy": proxy, "x-client-ip": `10.0.0.${++ip}` };
+    const { body } = await call("POST", "/v1/auth/challenge", { wallet: who.wallet }, from);
+    const done = await call("POST", "/v1/auth/verify", { ticket: body.ticket, signature: who.sign(body.message) }, from);
+    const cookie = done.set.split(";")[0];
+    const as = (method: string, path: string, body?: unknown) => call(method, path, body, { cookie });
+    return { ...who, as, status: done.status, hosted: (method: string, path: string, body?: unknown, more = {}) => call(method, path, body, { authorization: `Bearer ${worker}`, "x-tenant": who.wallet, ...more }) };
+  };
+  return { server, call, join };
+}
+
+const order = (wallet: string, change: object = {}) => ({ wallet, mode: "sign", market: "SOL", side: "buy", units: 1, limitPrice: 60, notBefore: Date.now(), notAfter: Date.now() + 600_000, reduceOnly: false, ...change });
+const SHEET = "1AbC".repeat(11);
+
+test("a document has one spelling however it is pasted", () => {
+  assert.equal(canonical("sheet", `https://docs.google.com/spreadsheets/d/${SHEET}/edit#gid=0`), SHEET);
+  assert.equal(canonical("calendar", " ABC@group.calendar.google.com "), "abc@group.calendar.google.com");
+  const id = "0123456789abcdef0123456789abcdef";
+  for (const ref of [id, id.toUpperCase(), "01234567-89ab-cdef-0123-456789abcdef", `https://www.notion.so/My-Page-${id}?v=1`]) assert.equal(canonical("notion", ref), id, ref);
+  for (const [kind, ref] of [["sheet", "short"], ["calendar", "no-at-sign"], ["notion", "xyz"], ["sheet", 5]] as const) assert.throws(() => canonical(kind, ref));
+});
+
+test("a connection is served only once proven, and only one account's claim on a document can be", async () => {
+  const { server, call, join } = serve();
+  const ann = await join();
+  const eve = await join();
+  const made = (await ann.as("POST", "/v1/connections", { kind: "sheet", ref: SHEET })).body;
+  assert.match(made.code, /^[A-Z2-7]{8}$/);
+  assert.equal(made.status, "pending");
+  assert.equal((await ann.as("POST", "/v1/connections", { kind: "sheet", ref: SHEET })).status, 409);
+  // an unproven claim by somebody else does not stop the real owner
+  const squat = (await eve.as("POST", "/v1/connections", { kind: "sheet", ref: SHEET })).body;
+  assert.equal((await ann.hosted("PUT", `/v1/connections/${made.id}`, { status: "active", owner: "a@x", lastTickAt: 1 })).body.status, "active");
+  assert.equal((await eve.hosted("PUT", `/v1/connections/${squat.id}`, { status: "active" })).status, 409);
+  assert.equal((await eve.hosted("PUT", `/v1/connections/${made.id}`, { status: "error" })).status, 404);
+  assert.equal((await eve.as("DELETE", `/v1/connections/${made.id}`)).status, 404);
+
+  const page = (await ann.as("POST", "/v1/connections", { kind: "notion", ref: "0".repeat(32), tokenBox: "c2VhbGVk" })).body;
+  assert.equal("tokenBox" in page, false);
+  assert.equal("tokenBox" in (await ann.as("GET", "/v1/connections")).body.connections[1], false);
+  const fleet = await call("GET", "/v1/connections", undefined, { authorization: `Bearer ${worker}` });
+  assert.deepEqual([fleet.body.connections.length, fleet.body.connections.find((c: any) => c.id === page.id).tokenBox], [3, "c2VhbGVk"]);
+  assert.equal((await call("GET", "/v1/connections", undefined, { authorization: `Bearer ${mcp}` })).status, 400);
+  for (let i = 0; i < 3; i++) await ann.as("POST", "/v1/connections", { kind: "calendar", ref: `c${i}@x.example` });
+  assert.equal((await ann.as("POST", "/v1/connections", { kind: "calendar", ref: "c9@x.example" })).status, 429);
+  server.close();
+});
+
+test("the log, the AI's limits, link rotation and AI sign-in revocation are each tenant's own", async () => {
+  const { server, call, join } = serve();
+  const ann = await join();
+  const bob = await join();
+  await ann.as("PUT", "/v1/rows/aaaaaaaaaaaa", order(ann.wallet));
+  await ann.hosted("PUT", "/v1/rows/bbbbbbbbbbbb", order(ann.wallet, { limitPrice: 99 }));
+  await ann.hosted("PUT", "/v1/rows/bbbbbbbbbbbb", order(ann.wallet, { limitPrice: 99 }));
+  await ann.as("PUT", "/v1/policy", { perDayUsd: 1000 });
+  const log = (await ann.as("GET", "/v1/events")).body.events;
+  assert.deepEqual(log.map((e: any) => e.kind), ["policy", "refused", "saved"]);
+  assert.deepEqual((await bob.as("GET", "/v1/events")).body.events, []);
+
+  const bot = (version = "0") => call("PUT", `/v1/rows/${version.padStart(12, "c")}`, { market: "SOL", side: "buy", units: 1, limitPrice: 60, notBefore: Date.now(), notAfter: Date.now() + 600_000, reduceOnly: false }, { authorization: `Bearer ${mcp}`, "x-tenant": ann.wallet, "x-mcp-version": version });
+  assert.equal((await ann.as("PUT", "/v1/agent", { maxNotionalUsd: 10 })).status, 200);
+  assert.match((await bot()).body.error, /limit of 10 USD/);
+  assert.equal((await ann.as("PUT", "/v1/agent", { draftsPerDay: 1000 })).status, 400);
+  await ann.as("PUT", "/v1/agent", { maxNotionalUsd: 100 });
+  assert.equal((await bot()).status, 200);
+  await ann.as("POST", "/v1/links/rotate", { which: "mcp" });
+  assert.equal((await bot()).status, 401);
+  assert.equal((await call("GET", "/v1/mcp-version", undefined, { authorization: `Bearer ${mcp}`, "x-tenant": ann.wallet })).body.version, "1");
+
+  const url = async () => (await ann.as("GET", "/v1/quick")).body.url;
+  const before = await url();
+  await ann.as("POST", "/v1/links/rotate", { which: "quick" });
+  assert.notEqual(await url(), before);
+  server.close();
+});
+
+test("deleting an account removes everything but what the chain still knows about", async () => {
+  const { server, join } = serve();
+  const ann = await join();
+  const bob = await join();
+  for (const [who, id] of [[ann, "aaaaaaaaaaaa"], [ann, "bbbbbbbbbbbb"], [bob, "aaaaaaaaaaaa"]] as const) await who.as("PUT", `/v1/rows/${id}`, order(who.wallet));
+  await ann.as("PUT", "/v1/watches/aaaaaaaaaaaa", { market: "SOL", condition: "price_above", value: 1, cooldownMinutes: 15, paused: false });
+  await ann.as("PUT", "/v1/policy", { perDayUsd: 1000 });
+  await ann.as("POST", "/v1/connections", { kind: "sheet", ref: SHEET });
+  await ann.as("POST", "/v1/tokens", { label: "Excel" });
+  server.rows.save("bbbbbbbbbbbb", "pending", { status: "filled" }, undefined, ann.wallet);
+
+  const done = await ann.as("DELETE", "/v1/me");
+  assert.deepEqual([done.body.removed, done.body.kept.map((k: any) => k.id)], [1, ["bbbbbbbbbbbb"]]);
+  assert.match(done.set, /Max-Age=0$/);
+  assert.equal((await ann.as("GET", "/v1/me")).status, 401);
+  const left = (await ann.hosted("GET", "/v1/watches")).body.watches.length + (await ann.hosted("GET", "/v1/rows")).body.rows.length;
+  assert.equal(left, 1);
+  assert.deepEqual((await ann.hosted("GET", "/v1/policy")).body.policy, {});
+  assert.equal((await bob.as("GET", "/v1/rows")).body.rows.length, 1);
+  server.close();
+});
+
+test("sign-in is limited by address, accounts by number, and a tenant by orders and watches", async () => {
+  const { server, call, join } = serve({ tenantCap: 2 });
+  const from = (ip: string, secret = proxy) => call("POST", "/v1/auth/challenge", { wallet: person().wallet }, { "x-caltab-proxy": secret, "x-client-ip": ip });
+  for (let i = 0; i < 20; i++) assert.equal((await from("1.1.1.1")).status, 200);
+  assert.equal((await from("1.1.1.1")).status, 429);
+  assert.equal((await from("2.2.2.2")).status, 200);
+  // without the proxy's secret the claimed address is ignored
+  for (let i = 0; i < 20; i++) await from(`9.9.9.${i}`, "wrong");
+  assert.equal((await from("3.3.3.3", "wrong")).status, 429);
+
+  const ann = await join();
+  const bob = await join();
+  assert.equal((await join()).status, 503);
+  assert.equal((await call("GET", "/v1/rows", undefined, { authorization: `Bearer ${worker}`, "x-tenant": person().wallet })).status, 403);
+  let last = 200;
+  for (let i = 0; i < 51; i++) last = (await ann.as("PUT", `/v1/rows/${String(i).padStart(12, "0")}`, order(ann.wallet))).status;
+  assert.equal(last, 429);
+  for (let i = 0; i < 21; i++) last = (await bob.as("PUT", `/v1/watches/${String(i).padStart(12, "0")}`, { market: "SOL", condition: "price_above", value: 1, cooldownMinutes: 15, paused: false })).status;
+  assert.equal(last, 429);
+  server.close();
+});
