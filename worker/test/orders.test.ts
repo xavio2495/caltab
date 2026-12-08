@@ -141,7 +141,7 @@ test("editing a signed row keeps its status, so no other relay takes it as new",
   await m.sheets.set([["Orders!D2", [[3]]]]);
   await syncOrders(m.sheets, first.relay, null, wallet);
   assert.equal(m.cells.get("Orders!K2"), "signed");
-  assert.match(String(m.cells.get("Orders!L2")), /already signed/);
+  assert.match(String(m.cells.get("Orders!L2")), /^signed/);
 
   const other = relayFake();
   await syncOrders(m.sheets, other.relay, null, wallet);
@@ -200,4 +200,37 @@ test("a bad token or a plain-http relay is refused without quoting either", () =
   assert.throws(() => relayClient("https://r.example", "abc\ndef"), (e: Error) => !e.message.includes("abc"));
   assert.throws(() => relayClient("http://r.example", "t".repeat(32)), /https/);
   relayClient("http://localhost:8787", " " + "t".repeat(32) + "\n");
+});
+
+test("a 409 keeps the row and its event, says why, and is asked again", async () => {
+  for (const reason of ["just offered for signing, try again shortly", "get this row's deposit back first"]) {
+    const m = sheetWith(order);
+    const { relay, rows } = relayFake();
+    const { cal, events } = calFake();
+    let busy = false;
+    const gate: Relay = async (path, method, body) => {
+      if (busy && method) if (method !== "GET") throw new ApiError(409, reason);
+      return relay(path, method, body);
+    };
+    await syncOrders(m.sheets, gate, cal, wallet);
+    const id = String(m.cells.get("Orders!A2"));
+
+    busy = true;
+    await m.sheets.set([["Orders!D2", [[3]]]]);
+    await syncOrders(m.sheets, gate, cal, wallet);
+    assert.equal(m.cells.get("Orders!K2"), "pending");
+    assert.match(String(m.cells.get("Orders!L2")), new RegExp(`^${reason}.*previous version`));
+
+    await m.sheets.set([["Orders!B2", [[""]]]]);
+    await syncOrders(m.sheets, gate, cal, wallet);
+    assert.equal(rows.size, 1);
+    assert.equal(events.size, 1);
+    assert.ok(String(m.cells.get("Settings!C2")).includes(`${id} was removed here but the relay still holds it: ${reason}`));
+
+    busy = false;
+    await syncOrders(m.sheets, gate, cal, wallet);
+    assert.equal(rows.size, 0);
+    assert.equal(events.size, 0);
+    assert.equal(m.cells.get("Settings!C2"), "");
+  }
 });

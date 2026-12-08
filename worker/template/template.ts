@@ -17,6 +17,7 @@ export const LAYOUT = {
   orderStates: "Orders!K2:R101",
   estimates: "Orders!S2:S101",
   known: "_caltab!AH1",
+  held: "Settings!C2",
   oddsIds: "Odds!A2:A51",
   odds: "Odds!B2:F51",
   reverify: "Audit!B1",

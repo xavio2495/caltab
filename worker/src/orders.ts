@@ -89,6 +89,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   const out: Cell[][] = [];
   for (const [i, id] of ids.entries()) {
     let problem = "";
+    let held = false;
     if (id && lost(i)) {
       const kept = Array.from({ length: 8 }, (_, j) => rows[i][10 + j] ?? "");
       kept[1] = "unknown to this relay";
@@ -106,7 +107,9 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
         } catch (e) {
           const { status, message } = e as ApiError;
           if (status !== 400 && status !== 409) throw e;
-          problem = status === 409 ? "already signed: undo the edit, or cancel through the link" : message;
+          // the relay's own words: signed already, just offered for signing, or holding a deposit
+          problem = message;
+          held = status === 409;
         }
       }
       // the relay may still hold an earlier version, which stays signable
@@ -115,12 +118,13 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const state = states.get(id);
     const f = state?.fill;
     out.push([
-      // a signed or finished row keeps its status: "refused" would let another relay take it again
-      problem && (!state || state.status === "pending") ? "refused" : (state?.status ?? ""), problem, shown(i, state?.link ?? ""),
+      // a row the relay holds on to keeps its status; "refused" would let another relay take it as new
+      problem && !(held && state) && (!state || state.status === "pending") ? "refused" : (state?.status ?? ""), problem, shown(i, state?.link ?? ""),
       f?.price ?? "", f?.units ?? "", f?.fee ?? "", f?.url ?? "", f ? serial(f.time) : "",
     ]);
   }
 
+  const kept: string[] = [];
   for (const id of Object.keys(known)) {
     if (seen.has(id)) continue;
     try {
@@ -128,8 +132,9 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
       states.delete(id);
       delete known[id];
     } catch (e) {
-      // signed bytes exist: keep the row and its event until it is cancelled on chain
+      // the relay keeps it (signed, just offered, or holding a deposit): keep its event and ask again next tick
       if ((e as ApiError).status !== 409) throw e;
+      kept.push(`order ${id} was removed here but the relay still holds it: ${(e as ApiError).message} (${states.get(id)?.link ?? "no link"})`);
     }
   }
   const estimates = ids.map((id, i) => {
@@ -137,7 +142,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     return [open ? fillEstimate(rows[i], markets[String(rows[i][1])]?.mark, Date.now()) : ""];
   });
   // what the relay accepted is remembered even if the rows have moved meanwhile
-  await s.set([[L.known, [[JSON.stringify(known)]]]]);
+  await s.set([[L.known, [[JSON.stringify(known)]]], [L.held, [[hideLinks ? kept.join("; ").replace(/ \([^()]*\)(?=;|$)/g, "") : kept.join("; ")]]]]);
   if (await moved(Array.from({ length: rows.length }, (_, i) => ids[i] ?? ""))) return;
   await s.set([[L.orderStates, out], [L.estimates, estimates],
     // a slot with no order forgets which recurring line filled it
