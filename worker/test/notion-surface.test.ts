@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { client } from "../src/notion.ts";
+import { notionSurface, setupNotion } from "../src/notion-surface.ts";
+import { ownerMark, type Published } from "../src/surface.ts";
+
+const SECRET = "s".repeat(32);
+
+// An in-memory Notion: two results a page, and our writes make the integration the last editor.
+function workspace() {
+  let n = 0;
+  const databases: { id: string; title: string; source: string; properties: any }[] = [];
+  const pages: any[] = [];
+  const writes: string[] = [];
+  let limited = 0;
+  const batch = (all: any[], from?: string) => {
+    const at = Number(from ?? 0);
+    return { results: all.slice(at, at + 2), has_more: at + 2 < all.length, next_cursor: String(at + 2) };
+  };
+  const send = (async (address: string, init: any) => {
+    if (limited) return limited--, new Response("", { status: 429, headers: { "retry-after": "7" } });
+    const { pathname, searchParams } = new URL(address);
+    const [, , kind, id, tail] = pathname.split("/");
+    const body = init.body ? JSON.parse(init.body) : {};
+    const json = (x: unknown) => Response.json(x);
+    if (kind === "users") return json({ id: "bot" });
+    if (kind === "blocks") return json(batch(databases.map((d) => ({ id: d.id, type: "child_database", child_database: { title: d.title } })), searchParams.get("start_cursor") ?? undefined));
+    if (kind === "databases") {
+      if (init.method === "GET") return json({ data_sources: [{ id: databases.find((d) => d.id === id)!.source }] });
+      const d = { id: `db${++n}`, source: `ds${n}`, title: body.title[0].text.content, properties: body.initial_data_source.properties };
+      databases.push(d);
+      return json({ id: d.id, data_sources: [{ id: d.source }] });
+    }
+    if (kind === "data_sources" && tail === "query") return json(batch(structuredClone(pages.filter((p) => p.source === id && !p.archived)), body.start_cursor));
+    if (kind === "data_sources") {
+      const d = databases.find((x) => x.source === id)!;
+      Object.assign(d.properties, body.properties);
+      return json({ properties: d.properties });
+    }
+    writes.push(`${init.method} ${databases.find((d) => d.source === (body.parent?.data_source_id ?? pages.find((p) => p.id === id)?.source))!.title}`);
+    const page = init.method === "POST" ? { id: `p${++n}`, source: body.parent.data_source_id, created_by: { id: "bot" }, properties: {} as any } : pages.find((p) => p.id === id);
+    if (init.method === "POST") pages.push(page);
+    Object.assign(page.properties, body.properties);
+    if (body.archived) page.archived = true;
+    page.last_edited_by = { id: "bot" };
+    return json(page);
+  }) as unknown as typeof fetch;
+  const waits: number[] = [];
+  const call = client("secret-token", send, 0, async (ms) => void waits.push(ms));
+  const named = (title: string) => databases.find((d) => d.title === title)!;
+  const rows = (title: string) => pages.filter((p) => p.source === named(title).source && !p.archived);
+  const type = (title: string, properties: object, by = "me", created = by) => {
+    const page = { id: `p${++n}`, source: named(title).source, created_by: { id: created }, last_edited_by: { id: by }, properties };
+    pages.push(page);
+    return page as any;
+  };
+  const edit = (page: any, properties: object, by = "me") => (Object.assign(page.properties, properties), (page.last_edited_by = { id: by }));
+  return { call, named, rows, type, edit, writes, databases, waits, limit: (times: number) => (limited = times) };
+}
+
+const words = (s: string) => ({ title: [{ plain_text: s }] });
+const textOf = (p: any) => (p?.title ?? p?.rich_text ?? []).map((t: any) => t.plain_text ?? t.text.content).join("");
+const empty: Published = { asOf: 0, markets: [], positions: [], hedges: [], orders: [], audit: [] };
+
+async function start() {
+  const w = workspace();
+  const sources = await setupNotion(w.call, "page", SECRET);
+  return { ...w, sources, surface: notionSurface(w.call, sources, "me", SECRET) };
+}
+
+test("setup makes the databases once and keeps the orders database it finds", async () => {
+  const w = await start();
+  assert.deepEqual(w.databases.map((d) => d.title), ["Settings", "Model", "Markets", "Positions", "Hedges", "Audit", "Caltab orders"]);
+  delete w.named("Caltab orders").properties.Mark;
+  assert.deepEqual(await setupNotion(w.call, "page", SECRET), w.sources);
+  assert.equal(w.databases.length, 7);
+  assert.ok(w.named("Caltab orders").properties.Mark);
+  assert.equal(w.rows("Settings").length, 2);
+  assert.deepEqual(await w.surface.settings(), { wallets: [], positions: "testnet" });
+});
+
+test("settings and the model are read only as the owner left them", async () => {
+  const w = await start();
+  const wallet = w.rows("Settings")[0];
+  w.edit(wallet, { Value: { rich_text: [{ plain_text: "W1, W2" }] } });
+  assert.deepEqual((await w.surface.settings()).wallets, ["W1", "W2"]);
+  w.edit(wallet, { Value: { rich_text: [{ plain_text: "THIEF" }] } }, "stranger");
+  await assert.rejects(w.surface.settings(), /last edited by someone else/);
+  // the integration being last editor is not enough without the matching mark
+  w.edit(wallet, {}, "bot");
+  await assert.rejects(w.surface.settings(), /someone else/);
+
+  w.type("Model", { Name: words("price"), Value: { number: 60 }, Role: { select: { name: "driver" } }, Market: { rich_text: [{ plain_text: "SOL" }] }, Kind: { select: { name: "continuous" } }, Bump: { number: 1 } });
+  w.type("Model", { Name: words("revenue"), Formula: { rich_text: [{ plain_text: "100 * price" }] }, Role: { select: { name: "target" } } });
+  const extra = w.type("Model", { Name: words("fees"), Value: { number: 1 } });
+  assert.deepEqual((await w.surface.model()).map((c) => [c.name, c.role, c.value, c.formula]), [["price", "driver", 60, undefined], ["revenue", "target", undefined, "100 * price"], ["fees", "line", 1, undefined]]);
+  w.edit(extra, {}, "stranger");
+  await assert.rejects(w.surface.model(), /"fees"/);
+});
+
+test("only the owner's words are intents, and they stay the owner's after our answer", async () => {
+  const w = await start();
+  const mine = w.type("Caltab orders", { Intent: words("buy 0.5 SOL at 59"), Create: { checkbox: true }, When: { date: { start: "2026-12-10T10:00:00Z" } } });
+  w.type("Caltab orders", { Intent: words("buy 9 SOL"), Create: { checkbox: true } }, "stranger");
+  w.type("Caltab orders", { Intent: words("buy 9 SOL"), Create: { checkbox: true } }, "stranger", "me");
+  const day = w.type("Caltab orders", { Intent: words("buy 1 SOL"), When: { date: { start: "2026-12-10" } } });
+  const first = await w.surface.intents();
+  const from = Date.parse("2026-12-10T10:00:00Z");
+  assert.deepEqual(first, [{ id: mine.id, words: "buy 0.5 SOL at 59", window: { from, to: from + 3_600_000 }, create: true }]);
+  assert.match(textOf(day.properties.Readback), /time of day/);
+
+  await w.surface.answer(mine.id, { readback: "Buy 0.5 SOL at 59", status: "drafted", rowId: "abc", link: "https://relay/r/abc", tx: "javascript:alert(1)" });
+  assert.deepEqual([mine.properties.Create.checkbox, textOf(mine.properties["Row id"]), mine.properties["Sign link"].url, mine.properties["Tx URL"]?.url ?? null], [false, "abc", "https://relay/r/abc", null]);
+  assert.equal(textOf(mine.properties.Mark), ownerMark(SECRET, mine.id, "buy 0.5 SOL at 59", { from, to: from + 3_600_000 }));
+  assert.equal((await w.surface.intents())[0].rowId, "abc");
+  // the same answer again writes nothing
+  const before = w.writes.length;
+  await w.surface.answer(mine.id, { readback: "Buy 0.5 SOL at 59", status: "drafted", rowId: "abc", link: "https://relay/r/abc" });
+  assert.equal(w.writes.length, before);
+  // words changed behind our mark are nobody's
+  w.edit(mine, { Intent: words("buy 900 SOL at 59") }, "bot");
+  assert.deepEqual(await w.surface.intents(), []);
+});
+
+test("a hedge is placed only on the owner's own tick, and our writes never cover one", async () => {
+  const w = await start();
+  const hedge = { driver: "price", market: "SOL", swing: 100, units: -50, notional: 3000, avgFill: 60, residual: 0, status: "ok" };
+  await w.surface.publish({ ...empty, hedges: [hedge] });
+  const page = w.rows("Hedges")[0];
+  w.edit(page, { Place: { checkbox: true } });
+  await w.surface.publish({ ...empty, hedges: [{ ...hedge, units: -51 }] });
+  assert.equal(page.properties.Units.number, -50);
+  assert.deepEqual(await w.surface.placements(), ["price"]);
+  await w.surface.clearPlacement("price", "drafted", "r1");
+  assert.deepEqual([page.properties.Place.checkbox, textOf(page.properties.Status), textOf(page.properties["Row id"])], [false, "drafted", "r1"]);
+  w.edit(page, { Place: { checkbox: true } }, "stranger");
+  assert.deepEqual(await w.surface.placements(), []);
+  await w.surface.clearPlacement("price", "not yours");
+  assert.equal(page.properties.Place.checkbox, false);
+});
+
+test("publish writes only what changed, drops what is gone and shows orders last", async () => {
+  const w = await start();
+  const mark = { symbol: "SOL", mark: 60, index: 60, fundingRatePct: 0.01, nextFundingTime: 1_800_000_000_000 };
+  const position = { wallet: "W", subaccount: 0, market: "SOL", size: 1, entry: 60, mark: 60, unrealizedPnl: 0, liquidationPrice: null };
+  const order = { id: "abc", market: "SOL", side: "buy" as const, units: 1, limit: 59, from: 1_800_000_000_000, to: 1_800_003_600_000, status: "pending", link: "https://relay/r/abc", tx: "" };
+  const theirs = w.type("Positions", { Name: words("my note") });
+  const state = { ...empty, markets: [mark, { ...mark, symbol: "DOGE" }], positions: [position, { ...position, subaccount: 1 }], orders: [order] };
+  await w.surface.publish(state);
+  assert.equal(w.writes.at(-1), "POST Caltab orders");
+  assert.deepEqual([w.rows("Markets").length, w.rows("Positions").length, w.rows("Caltab orders").length], [1, 3, 1]);
+  assert.deepEqual(await w.surface.intents(), []); // the worker's own order page is not an intent
+  const before = w.writes.length;
+  await w.surface.publish(state);
+  assert.equal(w.writes.length, before);
+  await w.surface.publish({ ...state, positions: [position], orders: [{ ...order, status: "filled", tx: "https://explorer/tx" }] });
+  assert.deepEqual(w.rows("Positions").map((p) => textOf(p.properties.Name)).sort(), ["SOL", "my note"]);
+  assert.equal(textOf(w.rows("Caltab orders")[0].properties.Status), "filled");
+  assert.ok(theirs);
+});
+
+test("asked to slow down, the client waits as told and tries again", async () => {
+  const w = workspace();
+  w.limit(2);
+  await w.call("GET", "/users/me");
+  assert.deepEqual(w.waits, [7000, 7000]);
+  w.limit(4);
+  await assert.rejects(w.call("GET", "/users/me"), /notion 429/);
+});
