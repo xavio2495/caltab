@@ -1,6 +1,6 @@
-// Creates the testnet venue's markets, or reposts their prices, from Phoenix's public marks.
-// Run by hand with the devnet venue key; the relay never sees that key.
-//   node scripts/devnet-venue.ts <program id> <venue file> [SOL,GOLD,...]
+// Posts Phoenix's public marks to the testnet venue once and exits; creates any market asked for that
+// does not exist yet. Runs apart from the relay, which never sees the venue key.
+//   VENUE_KEY_FILE=<key file> node scripts/devnet-venue.ts <venue file> [markets to add] [program id]
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import {
@@ -20,12 +20,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { patientRpc } from "../src/rpc.ts";
 import { createMarketInstructions, MARKET_SIZE, setPriceInstruction, testVenue } from "../src/testvenue.ts";
 
-const [programArg, file, list = "SOL,BTC,ETH,GOLD,SPY,EURUSD"] = process.argv.slice(2);
-if (!programArg || !file) throw new Error("usage: devnet-venue.ts <program id> <venue file> [markets]");
+const [file, list, programArg] = process.argv.slice(2);
+if (!file) throw new Error("usage: devnet-venue.ts <venue file> [markets to add] [program id]");
 const rpc = patientRpc("https://api.devnet.solana.com"); // fixed: this script only ever writes to devnet
-const keyFile = `${homedir()}/.cache/caltab-keys/deployer.json`;
+const keyFile = process.env.VENUE_KEY_FILE || `${homedir()}/.cache/caltab-keys/deployer.json`;
 const authority = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(keyFile, "utf8"))));
-const programId = address(programArg);
+const venue = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+const programId = address(programArg ?? venue?.exchange.programId);
 
 async function send(instructions: Instruction[]) {
   const { value } = await rpc.getLatestBlockhash().send();
@@ -45,23 +46,27 @@ async function send(instructions: Instruction[]) {
 
 const phoenix = async (path: string) => (await fetch(`https://perp-api.phoenix.trade${path}`)).json() as Promise<any>;
 const [snapshot, stats] = await Promise.all([phoenix("/v1/exchange/snapshot"), phoenix("/v1/markets/stats/latest")]);
-const known: any[] = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")).markets : [];
-const markets = [];
+const known: any[] = venue?.markets ?? [];
+const symbols = [...new Set([...known.map((m) => m.symbol), ...(list?.split(",") ?? [])])];
 
-for (const symbol of list.split(",")) {
+const reprice: Instruction[] = [];
+const created = [];
+for (const symbol of symbols) {
   const m: any = Object.values(snapshot.markets).find((x: any) => x.symbol === symbol);
   const mark = stats.markets.find((s: any) => s.symbol === symbol)?.mark_price;
   if (!m || !(mark > 0)) throw new Error(`no market or mark for ${symbol}`);
   const ticks = BigInt(Math.round((mark * 1e6) / (m.tickSize * 10 ** m.baseLotsDecimals)));
-  let marketPubkey = known.find((x) => x.symbol === symbol)?.marketPubkey;
-  if (marketPubkey) await send([setPriceInstruction(programId, authority, address(marketPubkey), ticks)]);
+  const existing = known.find((x) => x.symbol === symbol)?.marketPubkey;
+  if (existing) reprice.push(setPriceInstruction(programId, authority, address(existing), ticks));
   else {
     const market = await generateKeyPairSigner();
     const rent = await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send();
     await send(createMarketInstructions(programId, authority, market, rent, ticks));
-    marketPubkey = market.address;
+    created.push({ symbol, marketPubkey: market.address, tickSize: m.tickSize, baseLotsDecimals: m.baseLotsDecimals });
+    // written after each one, so a failed run does not forget a paid-for market
+    writeFileSync(file, JSON.stringify(await testVenue(programId, [...known, ...created]), null, 1) + "\n");
   }
-  markets.push({ symbol, marketPubkey, tickSize: m.tickSize, baseLotsDecimals: m.baseLotsDecimals });
   console.log(symbol, mark);
-  writeFileSync(file, JSON.stringify(await testVenue(programId, [...markets, ...known.filter((x) => !markets.some((y) => y.symbol === x.symbol))]), null, 1) + "\n");
 }
+// all existing markets in one transaction: one signature fee per run
+if (reprice.length) console.log("repriced", await send(reprice));
