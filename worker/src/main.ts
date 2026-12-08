@@ -23,8 +23,10 @@ const sheet = sheets(need("CALTAB_SHEET_ID"));
 if (process.argv[2] === "setup") await setup(sheet);
 else {
   const relay = relayClient(need("RELAY_URL"), need("RELAY_TOKEN"));
+  // set HIDE_ROW_LINKS=1 for a sheet that others can view
+  const hide = process.env.HIDE_ROW_LINKS === "1";
   const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID) : null;
-  if (process.argv[2] === "once") await tick(sheet, relay, cal);
+  if (process.argv[2] === "once") await tick(sheet, relay, cal, hide);
   else {
     // Ticks must not overlap: two at once would flip the same driver cell.
     // Run with one instance only.
@@ -34,7 +36,7 @@ else {
       if (running) return res.writeHead(409).end();
       running = true;
       try {
-        await tick(sheet, relay, cal);
+        await tick(sheet, relay, cal, hide);
         res.writeHead(204).end();
       } catch (e) {
         console.error((e as Error).message);

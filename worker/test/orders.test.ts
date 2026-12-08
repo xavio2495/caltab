@@ -153,3 +153,22 @@ test("Place hedge in a just-cleared slot starts a new order", async () => {
   await placeHedges(m.sheets, { SOL: { tickSizeUsd: 0.01 } }, 0);
   assert.deepEqual(["A2", "B2", "K2", "M2", "T2"].map((c) => m.cells.get(`Orders!${c}`)), ["", "SOL", "", "", ""]);
 });
+
+test("hidden links: the sheet says where to open, the event still carries the link", async () => {
+  const m = sheetWith(order, ["", "SOL", "buy", 1, 58, 47_000, 47_000.005, "sign"]);
+  const first = relayFake();
+  const { cal, events } = calFake();
+  const run = (relay: Relay) => syncOrders(m.sheets, relay, cal, wallet, {}, true);
+  await run(first.relay);
+  const id = String(m.cells.get("Orders!A2"));
+  assert.equal(m.cells.get("Orders!M2"), "open from your calendar");
+  assert.match(String(m.cells.get("Orders!M3")), /^hidden/);
+  assert.equal([...events.values()][0].description, `https://relay.example/r/${id}`);
+  assert.ok(![...m.cells.values()].some((v) => String(v).includes("relay.example/r/")));
+
+  first.rows.get(id).status = "filled";
+  await run(first.relay);
+  await run(relayFake().relay);
+  assert.equal(events.size, 1);
+  assert.equal([...events.values()][0].description, `https://relay.example/r/${id}`);
+});

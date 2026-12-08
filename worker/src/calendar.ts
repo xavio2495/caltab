@@ -36,8 +36,10 @@ export function calendar(calendarId: string, call = api) {
   };
 }
 
+const eventId = (id: string) => `ca1${id}`;
+
 const eventFor = (a: Action) => ({
-  id: `ca1${a.id}`,
+  id: eventId(a.id),
   status: "confirmed",
   summary: `${PREFIX[a.status] ?? ""}Caltab action ${a.id.slice(0, 4)} due`,
   // links only: the explorer page of a fill is added once there is one
@@ -56,9 +58,10 @@ const same = (a: ReturnType<typeof eventFor>, b: any) =>
   Date.parse(a.start.dateTime) === Date.parse(b.start?.dateTime) &&
   Date.parse(a.end.dateTime) === Date.parse(b.end?.dateTime);
 
-/** `actions` must be the complete set: events without one are deleted. */
-export async function mirror(cal: Calendar, actions: Action[]) {
+/** `actions` and `keep` (ids whose events are left as they are) must be complete: other events are deleted. */
+export async function mirror(cal: Calendar, actions: Action[], keep: string[] = []) {
   const existing = new Map((await cal.list()).map((e) => [e.id, e]));
+  for (const id of keep) existing.delete(eventId(id));
   for (const a of actions) {
     if (a.notAfter - a.notBefore < MIN_WINDOW_MS) continue;
     const event = eventFor(a);
