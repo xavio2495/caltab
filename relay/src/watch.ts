@@ -117,6 +117,20 @@ async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boo
   return value >= ONCE_LAMPORTS ? { status: "missed", ran: true, account } : { status: "missed" };
 }
 
+// Each try is a simulation. At the start of its window a pre-signed order is tried every pass; one that
+// has not gone by then is waiting for its price, and is tried every fifth second.
+const EAGER = 10;
+const SPACING = 5;
+const tried = new Map<string, number>();
+function worthTrying(row: Stored, now: number) {
+  if (row.mode !== "presigned" || now <= row.notBefore + EAGER) return true;
+  const one = `${row.tenant}:${row.id}:${row.v}`;
+  if (now - (tried.get(one) ?? 0) < SPACING) return false;
+  if (tried.size > 10_000) tried.clear();
+  tried.set(one, now);
+  return true;
+}
+
 async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, seen: any, nonce: string | null) {
   const signed = row.signed!;
   const over = now > row.notAfter + GRACE;
@@ -141,6 +155,7 @@ async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: n
     if (row.status !== "sent") return null;
     if (now - row.tappedAt! >= TAP_SECONDS) return { status: "signed", tappedAt: undefined };
   }
+  if (!worthTrying(row, now)) return null;
   const result = await sendIfSimulates(rpc, signed.wire);
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;
 }

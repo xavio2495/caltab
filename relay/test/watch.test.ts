@@ -1,3 +1,4 @@
+import { getNonceEncoder, NonceState, NonceVersion } from "@solana-program/system";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -91,4 +92,22 @@ test("a provider that lists no memo: window transactions are opened once each", 
   await tick(rows, rpc, venue);
   await tick(rows, rpc, venue);
   assert.deepEqual(opened, ["inWindow"]);
+});
+
+test("a waiting pre-signed order is tried every pass at first, then every fifth second", async () => {
+  let tries = 0;
+  const NONCE = "4NCYB3kRT8sCNodPNuCZo8VUh4xqpBQxsxed2wd9xaD4";
+  const account = { data: [Buffer.from(getNonceEncoder().encode({ version: NonceVersion.Current, state: NonceState.Initialized, authority: wallet as never, blockhash: NONCE as never, lamportsPerSignature: 5000n })).toString("base64"), "base64"], executable: false, lamports: 1n, owner: "11111111111111111111111111111111", space: 80n, rentEpoch: 0n };
+  const rpc: any = {
+    getSignatureStatuses: () => ({ send: async () => ({ value: [null] }) }),
+    getMultipleAccounts: () => ({ send: async () => ({ context: { slot: 1n }, value: [account] }) }),
+    simulateTransaction: () => ({ send: async () => (tries++, { value: { err: "past the limit" } }) }),
+  };
+  const rows = rowStore(":memory:", "s".repeat(32), "", 5);
+  const start = Math.floor(Date.now() / 1000);
+  rows.put("abababababab", { wallet, market: "SOL", side: "buy", units: 0.5, limitPrice: 60, notBefore: start * 1000, notAfter: (start + 3600) * 1000, mode: "presigned", reduceOnly: false }, venue, () => 60);
+  rows.save("abababababab", "pending", { status: "signed", signed: { wire: "AA==" as never, nonceAccount: wallet, nonce: NONCE, signature: "s" as never } });
+  for (let s = 0; s <= 40; s++) await tick(rows, rpc, venue, start + s);
+  // eleven in the first ten seconds, then one at 11, 16, 21, 26, 31 and 36
+  assert.equal(tries, 17);
 });
