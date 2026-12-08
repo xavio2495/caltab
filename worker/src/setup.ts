@@ -39,6 +39,14 @@ export async function setup(s: Sheets) {
       requests.push({ setDataValidation: { range: range("Settings", 2, 1, 1), rule: { condition: oneOf, strict: true, showCustomUi: true } } });
     }
     if (missing.includes("Drivers")) requests.push({ setDataValidation: { range: range("Drivers", 1, 50, 15), rule: checkbox } });
+    if (missing.includes("Intents")) requests.push({ setDataValidation: { range: range("Intents", 1, 50, 3), rule: checkbox } });
+    if (missing.includes("Watches")) {
+      requests.push({ setDataValidation: { range: range("Watches", 1, 50, 6), rule: checkbox } });
+      requests.push({ repeatCell: { range: range("Watches", 1, 50, 10), cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME", pattern: "yyyy-mm-dd hh:mm" } } }, fields: "userEnteredFormat.numberFormat" } });
+    }
+    if (missing.includes("Alerts")) {
+      requests.push({ repeatCell: { range: range("Alerts", 1, 200, 0), cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME", pattern: "yyyy-mm-dd hh:mm" } } }, fields: "userEnteredFormat.numberFormat" } });
+    }
     if (missing.includes("Recurring")) {
       const format = (col: number, type: string, pattern: string) => ({
         repeatCell: { range: range("Recurring", 1, 50, col), cell: { userEnteredFormat: { numberFormat: { type, pattern } } }, fields: "userEnteredFormat.numberFormat" },

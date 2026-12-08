@@ -255,3 +255,24 @@ test("a row that ran without a read fill says so, links its account and is never
   assert.equal(other.rows.size, 0);
   assert.equal(events.size, 1);
 });
+
+test("an order drafted by the owner's AI is written in once, labelled, and not put again", async () => {
+  const m = sheetWith(order);
+  const { relay, rows, calls } = relayFake();
+  const { cal, events } = calFake();
+  const draft = { id: "a1a1a1a1a1a1", status: "pending", link: "https://relay.example/r/a1", fill: null, source: "agent", wallet, market: "BTC", side: "sell", units: 0.01, limitPrice: 90_000, notBefore: 1_800_000_000_000, notAfter: 1_800_003_600_000, reduceOnly: false };
+  rows.set(draft.id, draft);
+  rows.set("b2b2b2b2b2b2", { ...draft, id: "b2b2b2b2b2b2", wallet: "11111111111111111111111111111111" });
+  await syncOrders(m.sheets, relay, cal, wallet);
+  await syncOrders(m.sheets, relay, cal, wallet);
+  assert.deepEqual(["A3", "B3", "C3", "H3", "K3", "T3"].map((c) => m.cells.get(`Orders!${c}`)), [draft.id, "BTC", "sell", "sign", "pending", "drafted by your AI"]);
+  assert.equal(m.cells.get("Orders!A4"), "");
+  assert.equal(calls.filter((c) => c === "PUT").length, 1, "only the typed row");
+  assert.equal(events.size, 2);
+
+  await m.sheets.set([["Orders!B3", [[""]]]]);
+  await syncOrders(m.sheets, relay, cal, wallet);
+  await syncOrders(m.sheets, relay, cal, wallet);
+  assert.equal(rows.has(draft.id), false);
+  assert.equal(m.cells.get("Orders!B3"), "");
+});
