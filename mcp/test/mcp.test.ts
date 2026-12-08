@@ -142,7 +142,7 @@ test("a signed-in client gets exactly these tools, and drafts a pending row", as
     assert.equal((await call("draft_order", { ...order, ...change })).error, true, JSON.stringify(change));
   assert.equal(backend.rows.list().length, 1);
 
-  await fetch(`${backendUrl}/v1/hedges/sheet`, { method: "PUT", headers: { authorization: `Bearer ${"o".repeat(32)}` }, body: JSON.stringify({ asOf: Date.now(), shareValues: false, drivers: [{ driver: "Treasury", market: "SOL", kind: "continuous", units: 1, avgFill: 60.1, status: "ok", value: 5 }] }) });
+  await fetch(`${backendUrl}/v1/hedges/sheet`, { method: "PUT", headers: { authorization: `Bearer ${"o".repeat(32)}` }, body: JSON.stringify({ asOf: Date.now(), shareValues: false, drivers: [{ driver: "Treasury", market: "SOL", kind: "continuous", swing: 60, units: 1, avgFill: 60.1, status: "ok", value: 5 }] }) });
   assert.equal("value" in (await call("get_hedges", {})).data.hedges[0].drivers[0], false);
   const hedged = (await call("draft_hedge", { surface: "sheet", driver: "treasury" })).data;
   assert.match(hedged.readback, /^Buy 1 SOL-PERP at up to 60\.71 USD/);

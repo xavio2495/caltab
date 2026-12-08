@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Hedge results: PUT /v1/hedges/<sheet|excel|notion>, GET /v1/hedges, and drafting from one",
-  "description": "PUT (RELAY_TOKEN only) takes $defs/set, replaces that surface's results and answers {stored}. value and target are kept only when shareValues is true. GET (both tokens) answers {hedges: [{surface, asOf, shareValues, drivers}]}. The agent token drafts from one with PUT /v1/rows/<new id> {hedge: {surface, driver}, windowMinutes?: 5..1440 (60), slippagePct?: 0..2 (1)}: refused unless status is \"ok\", asOf is under 10 minutes old, units are not zero, the market is a listed perp (not a binary driver) and no order from that surface and driver is still waiting. Driver names match without regard to case or repeated spaces.",
+  "description": "PUT (RELAY_TOKEN only) takes $defs/set, replaces that surface's results and answers {stored}. value and target are kept only when shareValues is true. GET (both tokens) answers {hedges: [{surface, asOf, shareValues, drivers}]}. The agent token drafts from one with PUT /v1/rows/<new id> {hedge: {surface, driver}, windowMinutes?: 5..1440 (60), slippagePct?: 0..2 (1)}: refused unless status is \"ok\", asOf is under 10 minutes old, units are not zero, the market is a listed perp (not a binary driver) no order for that market and driver (from any surface) is still waiting, and none that filled was drafted at a swing within 1% of this one. Driver names match without regard to case or repeated spaces.",
   "$defs": {
     "set": {
       "type": "object",

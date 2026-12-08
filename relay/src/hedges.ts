@@ -63,9 +63,15 @@ export function hedgeStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
       const market = venue.markets.find((m) => m.symbol === d.market);
       if (!market) throw new RowError(409, `${d.market} is not a listed market`);
       if (!d.units || !(d.avgFill > 0)) throw new RowError(409, "the hedge has nothing to trade");
-      const key = `${set.surface}:${norm(d.driver)}`;
+      if (!Number.isFinite(d.swing)) throw new RowError(409, "the hedge has no swing");
+      // The same model can run on several surfaces, so the exposure is the market and the driver.
+      const key = `${d.market}:${norm(d.driver)}`;
+      const taken = rows.hedged(key);
       // otherwise asking twice would hedge twice
-      if (rows.openDraftFor(key)) throw new RowError(409, "an order for this hedge is already waiting");
+      if (taken.some((r) => r.open)) throw new RowError(409, "an order for this hedge is already waiting");
+      // results do not net what is already held; within 1% it is the same exposure, drift aside
+      if (taken.some((r) => r.done && Math.abs(r.swing - d.swing) <= 0.01 * Math.abs(r.swing)))
+        throw new RowError(409, "already hedged at this swing; place it yourself if you want more");
 
       const buy = d.units > 0;
       const lot = 10 ** -market.baseLotsDecimals;
@@ -75,7 +81,7 @@ export function hedgeStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
       const now = Date.now();
       // a couple of seconds over, because the window is cut to whole seconds
       const made = agentDrafts.put(id, { market: d.market, side: buy ? "buy" : "sell", units, limitPrice: limit, notBefore: now, notAfter: now + windowMinutes * 60_000 + 2000, reduceOnly: false }, venue, mark);
-      rows.tag(id, key);
+      rows.tag(id, { key, swing: d.swing });
       return made;
     },
   };

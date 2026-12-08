@@ -7,7 +7,7 @@ import { MAX_TAP_SECONDS } from "./quick.ts";
 
 export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; hedge?: string };
+export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; hedge?: { key: string; swing: number } };
 
 // own: the agent made this row and it still has the agent's terms
 const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const;
@@ -131,13 +131,16 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
 
     get: (id: string) => load(id),
 
-    // which hedge a drafted row came from, and whether one is still waiting or on its way
-    tag(id: string, hedge: string) {
+    // which hedge a drafted row came from, and the rows that came from the same one
+    tag(id: string, hedge: { key: string; swing: number }) {
       const row = load(id);
       if (row) db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, hedge }), id);
     },
-    openDraftFor: (hedge: string) =>
-      (db.prepare("SELECT body FROM rows").all() as { body: string }[]).map((x) => JSON.parse(x.body) as Stored).some((r) => r.hedge === hedge && ["pending", "signed", "sent"].includes(status(r))),
+    hedged: (key: string) =>
+      (db.prepare("SELECT body FROM rows").all() as { body: string }[])
+        .map((x) => JSON.parse(x.body) as Stored)
+        .filter((r) => r.hedge?.key === key)
+        .map((r) => ({ swing: r.hedge!.swing, open: ["pending", "signed", "sent"].includes(status(r)), done: r.status === "filled" || r.ran === true })),
 
     // False if the row changed, or stopped waiting, while its transaction was being built.
     offered(id: string, version: number | undefined) {
@@ -201,6 +204,8 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       const row = load(id);
       if (!row) throw new RowError(404, "no such row");
       if (!["pending", "missed", "cancelled"].includes(row.status)) throw new RowError(409, `row is ${row.status}`);
+      // the record that this hedge was already taken
+      if (row.ran && row.hedge) throw new RowError(409, "this hedge order ran on chain and stays on record");
       if ((row.offeredUntil ?? 0) > Date.now()) throw new RowError(409, "this order was just offered to a wallet; remove it in a few minutes");
       db.prepare("DELETE FROM rows WHERE id = ?").run(id);
       return { deleted: true };

@@ -203,3 +203,33 @@ test("a hedge is drafted only when it is current, tradable and not already waiti
     assert.equal((await draft("SOL treasury", change)).status, 400, JSON.stringify(change));
   server.close();
 });
+
+test("one exposure is hedged once, whichever surface reports it, until its swing really changes", async () => {
+  const { server, agent, user } = serve({ draftsPerDay: 20 });
+  let n = 0;
+  const draft = (surface: string) => agent("PUT", `/v1/rows/${String(++n).padStart(12, "0")}`, { hedge: { surface, driver: "SOL treasury" } });
+  const publish = (surface: string, swing: number) => user("PUT", `/v1/hedges/${surface}`, upload([result({ swing })]));
+  await publish("sheet", -100);
+  await publish("notion", -100);
+  const first = await draft("sheet");
+  assert.equal(first.status, 200, first.body.error);
+  assert.match((await draft("notion")).body.error, /already waiting/);
+
+  const fill = { price: 59, units: 2, fee: 0, signature: "s", time: Date.now() };
+  server.rows.save(first.body.id, "pending", { status: "filled", fill });
+  for (const [surface, swing] of [["sheet", -100], ["notion", -100], ["sheet", -100.9], ["sheet", -99.1]] as const) {
+    await publish(surface, swing);
+    assert.match((await draft(surface)).body.error, /already hedged at this swing/, `${surface} ${swing}`);
+  }
+  await publish("sheet", -102);
+  const next = await draft("sheet");
+  assert.equal(next.status, 200, next.body.error);
+
+  // one that ran on chain counts as well, and cannot be removed
+  server.rows.ran(next.body.id, null, wallet);
+  server.rows.save(next.body.id, "pending", { status: "missed" });
+  assert.match((await draft("sheet")).body.error, /already hedged/);
+  assert.equal((await user("DELETE", `/v1/rows/${next.body.id}`)).status, 409);
+  assert.equal((await user("DELETE", `/v1/rows/${first.body.id}`)).status, 409);
+  server.close();
+});
