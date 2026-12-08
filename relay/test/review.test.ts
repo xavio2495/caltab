@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { getTransferSolInstruction } from "@solana-program/system";
+import { address, appendTransactionMessageInstruction, compileTransaction, createNoopSigner, decompileTransactionMessage, getCompiledTransactionMessageDecoder } from "@solana/kit";
+import { buildTransaction, matchesRow, wire, type Row, type Venue } from "../src/order.ts";
+import { describe, differences, page } from "../src/review.ts";
+import { relay } from "../src/server.ts";
+
+const venue: Venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta.url), "utf8"));
+const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
+const now = Math.floor(Date.now() / 1000);
+const row: Row = { id: "0123456789ab", wallet, market: "SOL", side: "sell", units: "2.5", limit: "58.755", notBefore: now - 60, notAfter: now + 600, reduceOnly: true };
+const life = { blockhash: "4NCYB3kRT8sCNodPNuCZo8VUh4xqpBQxsxed2wd9xaD4", lastValidBlockHeight: 1n };
+const tick = 0.01;
+
+test("the decoder reads back every row, on every market", async () => {
+  for (const m of venue.markets) {
+    const r = { ...row, market: m.symbol, units: String(100 / 10 ** m.baseLotsDecimals) };
+    for (const lifetime of [life, { nonceAccount: address("SysvarC1ock11111111111111111111111111111111"), nonce: life.blockhash }])
+      assert.deepEqual(differences(await describe(await buildTransaction(r, venue, lifetime), venue), r, (m.tickSize * 10 ** m.baseLotsDecimals) / 1e6), [], m.symbol);
+  }
+});
+
+test("a different order is named, and gets no wallet link", async () => {
+  const view = await describe(await buildTransaction({ ...row, units: "25", side: "buy" }, venue, life), venue);
+  const problems = differences(view, row, tick);
+  assert.deepEqual(problems, ["side", "units", "limit"]);
+  const html = await page(row, view, problems, "solana:x", "");
+  assert.match(html, /Do not sign/);
+  assert.doesNotMatch(html, /Open in wallet|<svg/);
+});
+
+test("an added transfer is not read as an order", async () => {
+  const compiled = getCompiledTransactionMessageDecoder().decode((await buildTransaction(row, venue, life)).messageBytes);
+  const drain = appendTransactionMessageInstruction(
+    getTransferSolInstruction({ source: createNoopSigner(address(wallet)), destination: address(venue.exchange.perpAssetMap), amount: 1n }),
+    decompileTransactionMessage(compiled, { lastValidBlockHeight: 1n }),
+  );
+  await assert.rejects(describe(compileTransaction(drain), venue), /unexpected instructions/);
+});
+
+test("link, page and Solana Pay request", async () => {
+  const server = relay("t".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, blockhash: async () => life, publicUrl: "https://relay.example" }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const put = await fetch(`${base}/v1/rows/${row.id}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${"t".repeat(32)}` },
+    body: JSON.stringify({ wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.755, notBefore: row.notBefore * 1000, notAfter: row.notAfter * 1000, mode: "sign", reduceOnly: true }),
+  });
+  const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
+
+  const html = await (await fetch(`${base}/r/${row.id}?k=${k}`)).text();
+  assert.match(html, /Open in wallet/);
+  assert.match(html, /<svg/);
+  assert.equal((await fetch(`${base}/r/${row.id}?k=${"A".repeat(43)}`)).status, 404);
+
+  const pay = `${base}/pay/${row.id}?k=${k}`;
+  assert.deepEqual(await (await fetch(pay)).json(), { label: "Caltab testnet", icon: "https://relay.example/icon.svg" });
+  const post = async (account: string) => {
+    const res = await fetch(pay, { method: "POST", body: JSON.stringify({ account }) });
+    return { status: res.status, cors: res.headers.get("access-control-allow-origin"), body: (await res.json()) as any };
+  };
+  const good = await post(wallet);
+  assert.equal(good.cors, "*");
+  assert.ok(await matchesRow(good.body.transaction, row, venue, life));
+  assert.equal((await post(venue.exchange.perpAssetMap)).status, 400);
+  server.close();
+});

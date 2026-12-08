@@ -1,17 +1,28 @@
 // Relay API. It holds no key and calls only Phoenix.
 import { createHash, timingSafeEqual } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
+import { createSolanaRpc } from "@solana/kit";
+import { buildTransaction, wire, type Venue } from "./order.ts";
+import { describe, differences, page } from "./review.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { account, markets } from "./state.ts";
 
 const PHOENIX = process.env.PHOENIX_API_URL || "https://perp-api.phoenix.trade";
+const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#0a0a0a"/><path d="M42 22a14 14 0 1 0 0 20" fill="none" stroke="#fff" stroke-width="7"/></svg>';
 const sha = (s: string) => createHash("sha256").update(s).digest();
 
 export function relay(
   token: string,
   get: (path: string) => Promise<any> = phoenix,
-  { db = ":memory:", publicUrl = "http://localhost:8787", bandPct = 2 } = {},
+  {
+    db = ":memory:",
+    publicUrl = "http://localhost:8787",
+    bandPct = 2,
+    // The venue orders are signed for. Without one, rows can be reviewed but not signed.
+    testVenue = null as Venue | null,
+    blockhash = null as null | (() => Promise<{ blockhash: string; lastValidBlockHeight: bigint }>),
+  } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
   const want = sha(`Bearer ${token}`);
@@ -28,14 +39,54 @@ export function relay(
     return value;
   };
 
+  const venue = async (): Promise<Venue> => {
+    if (testVenue) return testVenue;
+    const snapshot = await cached("/v1/exchange/snapshot", 60_000);
+    return { exchange: snapshot.exchange, markets: Object.values(snapshot.markets) as Venue["markets"] };
+  };
+
+  // Builds the row's transaction and reads it back.
+  async function prepare(id: string, k: string) {
+    const row = rows.open(id, k);
+    const v = await venue();
+    const lifetime = blockhash ? await blockhash() : { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n };
+    const tx = await buildTransaction(row, v, lifetime);
+    const view = await describe(tx, v);
+    const market = v.markets.find((m) => m.symbol === row.market)!;
+    const problems = differences(view, row, (market.tickSize * 10 ** market.baseLotsDecimals) / 1e6);
+    const now = Date.now() / 1000;
+    const closed =
+      !testVenue || !blockhash ? "Signing opens when the relay has its testnet venue."
+      : row.mode !== "sign" ? "Pre-signed rows cannot be signed here yet."
+      : row.status !== "pending" ? `This row is ${row.status}.`
+      : now < row.notBefore ? "The window has not opened yet. Come back at the time above."
+      : now > row.notAfter ? "The window is over."
+      : "";
+    return { row, tx, view, problems, closed };
+  }
+
+  // Solana Pay transaction request: GET names the app, POST returns the unsigned transaction.
+  async function pay(id: string, k: string, method: string, req: IncomingMessage) {
+    if (method === "GET") {
+      rows.open(id, k);
+      return { label: "Caltab testnet", icon: `${publicUrl}/icon.svg` };
+    }
+    if (method !== "POST") throw new RowError(405, "method not allowed");
+    const { account } = (await json(req)) ?? {};
+    const { row, tx, problems, closed } = await prepare(id, k);
+    if (account !== row.wallet) throw new RowError(400, "this order is for another wallet");
+    if (problems.length) throw new RowError(409, "transaction does not match the row");
+    if (closed) throw new RowError(409, closed);
+    return { transaction: wire(tx), message: `Caltab ${row.side} ${row.units} ${row.market}` };
+  }
+
   async function route(method: string, url: URL, req: IncomingMessage) {
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
     if (row && method === "DELETE") return rows.delete(row[1]);
     if (row && method === "PUT") {
       const body = await json(req);
-      const [snapshot, stats] = await Promise.all([cached("/v1/exchange/snapshot", 60_000), cached("/v1/markets/stats/latest", 2_000)]);
-      const venue = { exchange: snapshot.exchange, markets: Object.values(snapshot.markets) as any[] };
-      return rows.put(row[1], body, venue, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
+      const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
+      return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
     if (url.pathname === "/v1/rows") return { rows: rows.list() };
@@ -63,17 +114,38 @@ export function relay(
   }
 
   return createServer(async (req, res) => {
-    const send = (status: number, body: unknown) => {
-      res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-      res.end(JSON.stringify(body));
+    const reply = (status: number, type: string, body: string) => {
+      res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+      res.end(body);
     };
+    const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
     try {
+      const url = new URL(req.url ?? "/", "http://relay");
+      const open = url.pathname.match(/^\/(r|pay)\/([0-9a-f]{12})$/);
+      if (url.pathname === "/icon.svg") return reply(200, "image/svg+xml", ICON);
+      if (open) {
+        const [, kind, id] = open;
+        const k = url.searchParams.get("k") ?? "";
+        if (kind === "pay") {
+          // wallets call this from their own origin
+          res.setHeader("access-control-allow-origin", "*");
+          res.setHeader("access-control-allow-headers", "content-type, accept-encoding");
+          res.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+          if (req.method === "OPTIONS") return reply(204, "text/plain", "");
+          return send(200, await pay(id, k, req.method ?? "GET", req));
+        }
+        const { row, view, problems, closed } = await prepare(id, k);
+        const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
+        return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed));
+      }
       if (!timingSafeEqual(sha(req.headers.authorization ?? ""), want)) throw new RowError(401, "unauthorized");
-      send(200, await route(req.method ?? "GET", new URL(req.url ?? "/", "http://relay"), req));
+      send(200, await route(req.method ?? "GET", url, req));
     } catch (e) {
       const err = e as RowError;
       if (!err.status) console.error(err.message);
-      send(err.status ?? 502, { error: err.status ? err.message : "upstream error" });
+      const text = err.status ? err.message : "upstream error";
+      // Solana Pay wallets show "message"
+      send(err.status ?? 502, { error: text, message: text });
     }
   });
 }
@@ -101,7 +173,10 @@ if (import.meta.main) {
   const port = Number(process.env.PORT || 8787);
   const dir = process.env.DATA_DIR || "data";
   mkdirSync(dir, { recursive: true });
+  const rpc = createSolanaRpc(process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com");
   relay(process.env.RELAY_TOKEN ?? "", phoenix, {
+    testVenue: process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null,
+    blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
     db: `${dir}/rows.db`,
     publicUrl: process.env.PUBLIC_URL || `http://localhost:${port}`,
     bandPct: Number(process.env.ROW_BAND_PCT || 2),
