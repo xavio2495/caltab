@@ -120,6 +120,17 @@ function read(e: Written, now: number, markets: string[]) {
   return parsed;
 }
 
+/** Whether a time zone's offset differs between January and July. */
+function shifts(zone: string) {
+  try {
+    const offset = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" });
+    const at = (month: number) => offset.formatToParts(Date.UTC(2027, month, 15)).find((p) => p.type === "timeZoneName")!.value;
+    return at(0) !== at(6);
+  } catch {
+    return false; // a zone this runtime does not know
+  }
+}
+
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 /** A daily or weekly event as the columns B to L of a recurring line. */
@@ -137,6 +148,8 @@ export function repeating(e: Written, now: number, markets: string[]): null | { 
   if (!(minutes >= 5 && minutes <= 1440)) return { fix: "a repeating event needs a start and an end, 5 minutes to a day apart" };
   if (!("within" in price)) return { fix: 'a repeat has no fixed price: say "at market" or "within 1%"' };
   if (!(price.within <= 2)) return { fix: '"within" can be at most 2%' };
+  const zone = e.start?.timeZone;
+  if (zone && shifts(zone)) return { fix: `${zone} moves its clocks, and a repeat is kept in UTC: make the event in a time zone without summer time, such as UTC` };
   const every = rule[1] === "DAILY" ? "daily" : WEEKDAYS[new Date(from).getUTCDay()];
   const time = new Date(from).toISOString().slice(11, 16);
   const action = side === "close" ? "reduce" : side;

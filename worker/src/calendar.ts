@@ -132,7 +132,7 @@ export type Written = {
   summary?: string;
   location?: string;
   description?: string;
-  start?: { dateTime?: string; date?: string };
+  start?: { dateTime?: string; date?: string; timeZone?: string };
   end?: { dateTime?: string; date?: string };
   recurrence?: string[];
   extendedProperties?: { private?: Record<string, string> };
