@@ -271,7 +271,8 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         const condition = String(get("Condition") ?? "");
         const [wallet, note] = [String(get("Wallet") ?? "").trim(), String(get("Note") ?? "")];
         return {
-          id, market: String(get("Market") ?? "").trim(), condition, value: condition === "time" ? Number(String(get("At") ?? "").split("/")[0]) : (get("Value") as number),
+          id, market: String(get("Market") ?? "").trim(), condition, // no date is no time at all, not the start of 1970, which has always come
+          value: condition === "time" ? (get("At") ? Number(String(get("At")).split("/")[0]) : NaN) : (get("Value") as number),
           cooldownMinutes: get("Cooldown minutes") as number, paused: get("Paused") === true, ...(wallet && { wallet }), ...(note && { note }),
         };
       });
@@ -322,7 +323,8 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         Readback: rich(a.readback),
         ...(a.link !== undefined && { "Sign link": url(a.link) }),
         ...(a.tx !== undefined && { "Tx URL": url(a.tx) }),
-        ...(a.rowId && { "Row id": rich(a.rowId), Create: checkbox(false) }),
+        // an empty id: the attempt was refused, so the page names no order and stays unticked
+        ...(a.rowId !== undefined && { "Row id": rich(a.rowId), Create: checkbox(false) }),
         Status: rich(a.status),
       });
     },
