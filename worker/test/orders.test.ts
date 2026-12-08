@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Calendar } from "../src/calendar.ts";
 import { ApiError, type Cell } from "../src/google.ts";
-import { placeHedges, syncOrders, type Relay } from "../src/orders.ts";
+import { fillEstimate, placeHedges, syncOrders, type Relay } from "../src/orders.ts";
 import { fake } from "./fake.ts";
 
 const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
@@ -99,4 +99,15 @@ test("Place hedge adds one sign-at-time row and unticks itself", async () => {
   await placeHedges(m.sheets, { SOL: { tickSizeUsd: 0.01 } }, 0);
   assert.deepEqual(["B3", "C3", "D3", "E3", "H3", "J3"].map((c) => m.cells.get(`Orders!${c}`)), ["SOL", "sell", 12.5, 58.21, "sign", 12.5]);
   assert.equal(m.cells.get("Orders!B4"), undefined);
+});
+
+test("the fill estimate rounds against the row, never for it", () => {
+  const day = (t: number) => t / 86_400_000 + 25_569;
+  const row = (side: string, limit: number, hours: number): Cell[] => ["", "SOL", side, 1, limit, day(hours * 3_600_000)];
+  const at = (side: string, limit: number, hours: number) => fillEstimate(row(side, limit, hours), 100, 0);
+  assert.equal(at("buy", 102, 24), at("sell", 98, 20));
+  assert.ok(Number(at("buy", 102, 24)) < Number(at("buy", 102, 1)));
+  assert.equal(at("buy", 101.5, 24), at("buy", 101, 24));
+  assert.equal(at("buy", 99, 24), "");
+  assert.equal(at("buy", 102, 100), "");
 });

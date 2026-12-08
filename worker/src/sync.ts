@@ -120,5 +120,5 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null)
   await s.set(writes);
 
   await placeHedges(s, state.markets, Date.now());
-  await syncOrders(s, relay, cal, wallet);
+  await syncOrders(s, relay, cal, wallet, state.markets);
 }

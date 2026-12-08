@@ -1,5 +1,6 @@
 // Orders tab <-> relay rows <-> calendar events. The relay validates; this keeps them in step.
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { LAYOUT as L } from "../template/template.ts";
 import { mirror, type Action, type Calendar } from "./calendar.ts";
 import { ApiError, type Cell, type Sheets } from "./google.ts";
@@ -8,6 +9,21 @@ export type Relay = (path: string, method?: string, body?: unknown) => Promise<a
 
 const ms = (serial: number) => Math.round((serial - 25_569) * 86_400) * 1000;
 const serial = (t: number) => t / 86_400_000 + 25_569;
+
+const REPLAY: { bands: number[]; markets: Record<string, [number, number[]][]> } = JSON.parse(
+  readFileSync(new URL("../template/fill-rates.json", import.meta.url), "utf8"),
+);
+
+/** Replayed share of past times a limit this far from the mark still filled this far ahead. */
+export function fillEstimate(r: Cell[], mark: number | null | undefined, now: number): Cell {
+  const [, market, side, , limit, from] = r;
+  if (!mark || typeof limit !== "number" || typeof from !== "number" || (side !== "buy" && side !== "sell")) return "";
+  // rounded down to a replayed band and up to a replayed lead, so it never flatters
+  const room = (side === "buy" ? limit / mark - 1 : 1 - limit / mark) * 100 + 0.02;
+  const band = REPLAY.bands.findLastIndex((b) => b <= room);
+  const rates = REPLAY.markets[String(market)]?.find(([lead]) => lead >= ms(from) - now);
+  return band < 0 || !rates ? "" : rates[1][band];
+}
 
 /** The relay row for one sheet row, or the reason it cannot be one. */
 export function parse(r: Cell[], wallet: string) {
@@ -26,7 +42,7 @@ export function parse(r: Cell[], wallet: string) {
   };
 }
 
-export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, wallet: string) {
+export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, wallet: string, markets: any = {}) {
   const [rows, stored] = await s.get([L.orders, L.known]);
   // what the relay last accepted from this sheet, by row id; only these are ever deleted
   const known: Record<string, any> = JSON.parse(String(stored[0]?.[0] || "{}"));
@@ -83,7 +99,11 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
       if ((e as ApiError).status !== 409) throw e;
     }
   }
-  await s.set([[L.known, [[JSON.stringify(known)]]], [L.orderStates, out]]);
+  const estimates = ids.map((id, i) => {
+    const open = id && !["sent", "filled", "missed", "cancelled"].includes(states.get(id)?.status);
+    return [open ? fillEstimate(rows[i], markets[String(rows[i][1])]?.mark, Date.now()) : ""];
+  });
+  await s.set([[L.known, [[JSON.stringify(known)]]], [L.orderStates, out], [L.estimates, estimates]]);
 
   if (!cal) return;
   const actions: Action[] = Object.entries(known).flatMap(([id, body]) => {

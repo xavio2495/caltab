@@ -1,6 +1,8 @@
 // How often would a limit set `band` away from the mark still fill `lead` later, and what
 // does walking today's book cost? Reads Phoenix public data only.
 // usage: node scripts/replay.ts [end time, Unix ms]
+// Prints the tables and bakes the fill rates into template/fill-rates.json.
+import { writeFileSync } from "node:fs";
 import { fill, type Level } from "../src/hedge.ts";
 
 const API = "https://perp-api.phoenix.trade";
@@ -47,6 +49,8 @@ async function candles(market: string, timeframe: string, end: number, pages: nu
 }
 
 async function main(end: number) {
+  // per market: [lead ms, rate at each band]
+  const baked: Record<string, [number, number[]][]> = {};
   const day = (t: number) => new Date(t).toISOString().slice(0, 10);
   const table = async (title: string, timeframe: string, pages: number, leads: [string, number][]) => {
     console.log(`\n${title}\n| market | lead | samples | ${BANDS.map((b) => `${b}%`).join(" | ")} |`);
@@ -57,6 +61,7 @@ async function main(end: number) {
       for (const [i, [label, lead]] of leads.entries()) {
         const rates = BANDS.map((b) => fillRate(data, lead, b));
         if (!rates[0]) continue;
+        (baked[market] ??= []).push([lead, rates.map((r) => Math.round(r!.rate * 10) / 10)]);
         rates.forEach((r, j) => (worst[i][j] = Math.min(worst[i][j], r!.rate)));
         console.log(`| ${market} | ${label} | ${rates[0].samples} | ${rates.map((r) => r!.rate.toFixed(1)).join(" | ")} |`);
       }
@@ -68,6 +73,8 @@ async function main(end: number) {
   console.log(`Fill rate (%) by limit band, data up to ${new Date(end).toISOString()}`);
   await table("Scheduled ahead (hourly marks)", "1h", 1, [["1h", 3_600_000], ["8h", 8 * 3_600_000], ["24h", 24 * 3_600_000], ["72h", 72 * 3_600_000]]);
   await table("Signing delay (minute marks)", "1m", 4, [["1m", 60_000], ["5m", 300_000], ["15m", 900_000]]);
+  for (const leads of Object.values(baked)) leads.sort((a, b) => a[0] - b[0]);
+  writeFileSync(new URL("../template/fill-rates.json", import.meta.url), JSON.stringify({ end, bands: BANDS, markets: baked }) + "\n");
 
   console.log("\nCost of walking the current book, bps from mid (one snapshot)\n| market | $10k | $100k | $1M |");
   for (const market of MARKETS) {
