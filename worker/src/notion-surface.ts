@@ -7,6 +7,8 @@ import { ownerMark, type Answer, type Intent, type ModelCell, type Published, ty
 const text = (content: string) => (content ? [{ text: { content: content.slice(0, 2000) } }] : []);
 const title = (v: string) => ({ title: text(v) });
 const rich = (v: string) => ({ rich_text: text(v) });
+// as many 2000-character parts as it takes; reading joins them again
+const long = (v: string) => ({ rich_text: (v.match(/[\s\S]{1,2000}/g) ?? []).flatMap(text) });
 const number = (v: number | null | undefined) => ({ number: v ?? null });
 const checkbox = (v: boolean) => ({ checkbox: v });
 const url = (v: string) => ({ url: /^https:\/\/|^http:\/\/localhost[:/]/.test(v) ? v : null });
@@ -89,13 +91,21 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     return all;
   }
   const make = (name: string, properties: object) => call("POST", "/pages", { parent: { type: "data_source_id", data_source_id: sources[name] }, properties });
-  /** Writes only the properties that differ. */
-  async function change(page: any, properties: Record<string, object>) {
+  /**
+   * Writes only the properties that differ. With `theirs`, the page is read again first and left alone
+   * if it was edited meanwhile: our write would cover who did it.
+   */
+  async function change(page: any, properties: Record<string, object>, theirs?: string[]) {
     const differ = Object.entries(properties).filter(([key, v]) => plain(page.properties[key]) !== plain(v));
     if (!differ.length) return;
+    if (theirs) {
+      const now = await call("GET", `/pages/${page.id}`);
+      if (now.last_edited_by?.id !== page.last_edited_by?.id || theirs.some((key) => plain(now.properties[key]) !== plain(page.properties[key]))) return;
+    }
     const written = Object.fromEntries(differ);
     await call("PATCH", `/pages/${page.id}`, { properties: written });
     Object.assign(page.properties, written);
+    page.last_edited_by = { id: await bot() };
   }
   const owners = async (page: any, mark: string) => page.last_edited_by?.id === owner || (page.last_edited_by?.id === (await bot()) && str(page.properties.Mark) === mark);
 
@@ -122,7 +132,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     const p = page.properties;
     if ("Tx URL" in set && !p["Tx URL"] && p.Tx) (set.Tx = set["Tx URL"]), delete set["Tx URL"];
     if (Object.entries(set).every(([key, v]) => plain(p[key]) === plain(v))) return;
-    await change(page, { ...set, ...(page.created_by?.id === owner && { Mark: rich(said(page).mark) }) });
+    await change(page, { ...set, ...(page.created_by?.id === owner && { Mark: rich(said(page).mark) }) }, ["Intent", "When", "Create", "Row id"]);
   };
 
   const read = new Map<string, any>(); // intent pages returned by the last intents()
@@ -131,14 +141,14 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
   async function note(name: string, value?: string) {
     const page = (await pages("Settings")).find((p) => str(p.properties.Name) === name);
     if (value === undefined) return page ? str(page.properties.Value) : "";
-    if (page) await change(page, { Value: rich(value) });
-    else if (value) await make("Settings", { Name: title(name), Value: rich(value) });
+    if (page) await change(page, { Value: long(value) });
+    else if (value) await make("Settings", { Name: title(name), Value: long(value) });
     return value;
   }
   const ticked = new Map<string, any>(); // hedge pages seen ticked by the last placements()
 
   /** Makes the database show exactly `rows`, keyed by `key`; only pages the worker made are removed. */
-  async function mirror(name: string, rows: Record<string, object>[], key: (p: any) => string) {
+  async function mirror(name: string, rows: Record<string, object>[], key: (p: any) => string, remove = true) {
     const old = new Map<string, any>();
     for (const page of await pages(name)) old.set(key(page.properties), page);
     for (const row of rows) {
@@ -148,7 +158,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
       // a hedge the owner has just ticked is left alone until it is read: our write would hide who ticked it
       else if (page.properties.Place?.checkbox !== true) await change(page, row);
     }
-    for (const page of old.values())
+    for (const page of remove ? old.values() : [])
       if (page.created_by?.id === (await bot()) && page.properties.Place?.checkbox !== true) await call("PATCH", `/pages/${page.id}`, { archived: true });
   }
 
@@ -196,8 +206,15 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     async orderPages() {
       return (await pages(ORDERS)).map((page) => str(page.properties["Row id"])).filter(Boolean);
     },
-    memory: () => note("Caltab memory"),
-    remember: async (value) => void (await note("Caltab memory", value)),
+    // signed like the owner marks: what it lists is withdrawn from the relay once gone
+    async memory() {
+      const stored = await note("Caltab memory");
+      const [mark, ...rest] = stored.split(".");
+      const value = rest.join(".");
+      if (stored && mark !== ownerMark(secret, "caltab-memory", value)) throw new Error("the Caltab memory line was changed or cut, so it was ignored");
+      return value;
+    },
+    remember: async (value) => void (await note("Caltab memory", `${ownerMark(secret, "caltab-memory", value)}.${value}`)),
 
     async intents() {
       read.clear();
@@ -247,14 +264,17 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
 
     async publish(state: Published) {
       // marks move all the time, so only the markets in use are shown
-      const used = new Set([...state.hedges, ...state.positions, ...state.orders].map((x) => x.market));
+      const used = new Set([...(state.hedges ?? []), ...(state.positions ?? []), ...state.orders].map((x) => x.market));
+      // with an input unread, which markets are in use is not known either
+      const complete = state.hedges !== null && state.positions !== null;
       if (!used.size) for (const symbol of ["SOL", "BTC", "ETH"]) used.add(symbol);
       await mirror(
         "Markets",
         state.markets.filter((m) => used.has(m.symbol)).map((m) => ({ Name: title(m.symbol), Mark: number(m.mark), Index: number(m.index), "Funding %": number(m.fundingRatePct), "Next funding": date(m.nextFundingTime) })),
         (p) => str(p.Name),
+        complete,
       );
-      await mirror(
+      if (state.positions) await mirror(
         "Positions",
         state.positions.map((x) => ({
           Name: title(x.market), Wallet: rich(x.wallet), Subaccount: number(x.subaccount), Size: number(x.size), Entry: number(x.entry),
@@ -262,7 +282,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         })),
         (p) => `${str(p.Wallet)} ${plain(p.Subaccount)} ${str(p.Name)}`,
       );
-      await mirror(
+      if (state.hedges) await mirror(
         "Hedges",
         state.hedges.map((h) => ({ Name: title(h.driver), Market: rich(h.market), Swing: number(h.swing), Units: number(h.units), Notional: number(h.notional), "Average fill": number(h.avgFill), Residual: number(h.residual), Status: rich(h.status) })),
         (p) => str(p.Name),
@@ -271,7 +291,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
       // computed values beside the owner's cells, carrying the mark so their words stay theirs
       for (const v of state.model) {
         const cell = cells.get(v.name);
-        if (cell) await change(cell.page, { Computed: number(v.value), Problem: rich(v.error ?? ""), Mark: rich(cell.mark) });
+        if (cell) await change(cell.page, { Computed: number(v.value), Problem: rich(v.error ?? ""), Mark: rich(cell.mark) }, ["Name", "Value", "Formula", "Role", "Market", "Kind", "Bump"]);
       }
       await mirror("Audit", state.audit.map((a) => ({ Name: title(a.id), Verdict: rich(a.verdict), Tx: url(a.tx), Memo: rich(a.memo) })), (p) => str(p.Name));
 

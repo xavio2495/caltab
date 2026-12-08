@@ -55,6 +55,15 @@ export function calendar(calendarId: string, owner: string, call = api, person =
           e.creator?.email?.toLowerCase() === me && here.includes(String(e.organizer?.email).toLowerCase()),
       );
     },
+    /** false only once the event is deleted: one that gained a guest is still there, though no longer read. */
+    async exists(id: string) {
+      try {
+        return (await call("GET", `${events}/${encodeURIComponent(id)}`)).status !== "cancelled";
+      } catch (e) {
+        if ([404, 410].includes((e as ApiError).status)) return false;
+        throw e;
+      }
+    },
     change: (id: string, body: object) => call("PATCH", `${events}/${id}`, body),
     /** A one-off "something fired" event, starting now so the calendar's default notification rings. */
     async alert(key: string, now: number, link: string) {
