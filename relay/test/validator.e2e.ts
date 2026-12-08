@@ -6,10 +6,12 @@ import {
   getAdvanceNonceAccountInstruction,
   getCreateAccountInstruction,
   getInitializeNonceAccountInstruction,
+  getTransferSolInstruction,
   getNonceSize,
   SYSTEM_PROGRAM_ADDRESS,
 } from "@solana-program/system";
 import {
+  getTransactionDecoder,
   address,
   type Address,
   appendTransactionMessageInstructions,
@@ -33,6 +35,8 @@ import { buildTransaction, orderInstruction, signedForRow, wire, type Row } from
 import { describe, differences } from "../src/review.ts";
 import { sendIfSimulates } from "../src/send.ts";
 import { relay } from "../src/server.ts";
+import { keeper } from "../src/keeper.ts";
+import { initPool, poolAddress } from "../src/duty.ts";
 import { nonceAddress, plan, stepTransaction, type Step } from "../src/steps.ts";
 import { onceAddress } from "../src/once.ts";
 import { run, tick } from "../src/watch.ts";
@@ -487,4 +491,82 @@ test("the test venue matches Phoenix on minimum fill and answers with its matchi
   assert.deepEqual([buy.length, buy.readBigUInt64LE(40), buy.readBigUInt64LE(16)], [64, 50n, 50n * 5900n]);
   const sell = response(await simulate({ ...row, side: "sell", limit: "58" }, false));
   assert.deepEqual([sell.readBigUInt64LE(24), sell.readBigUInt64LE(32)], [50n, 50n * 5900n]);
+});
+
+test("bonded rows: the keeper accepts and runs the order; a stopped keeper leaves it unsent and claimable later", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const program = address(process.env.DUTY_ID!);
+  const market = await generateKeyPairSigner();
+  await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+
+  // the keeper's own wallet and pool
+  const keeperSigner = await generateKeyPairSigner();
+  await confirmed(await rpc.requestAirdrop(keeperSigner.address, lamports(2_000_000_000n), { commitment: "confirmed" }).send());
+  const pool = await poolAddress(program, keeperSigner.address);
+  const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+  const init = pipe(createTransactionMessage({ version: 0 }), (m) => setTransactionMessageFeePayerSigner(keeperSigner, m), (m) => setTransactionMessageLifetimeUsingBlockhash(latest, m), (m) => appendTransactionMessageInstructions([initPool(program, keeperSigner, pool, { maxPayout: 50_000_000n, fee: 100_000n, maxReserved: 500_000_000n }), getTransferSolInstruction({ source: keeperSigner, destination: pool, amount: lamports(500_000_000n) })], m));
+  assert.equal((await send(await signTransactionMessageWithSigners(init))).err, null);
+
+  const keeperToken = "k".repeat(32);
+  const service = keeper({ signer: keeperSigner, token: keeperToken, program, payout: 20_000_000n, venue, rpc }).listen(0);
+  const keeperUrl = `http://127.0.0.1:${(service.address() as { port: number }).port}`;
+  let stopped = false;
+  const bonded = {
+    program, keeper: keeperSigner.address, payout: "20000000",
+    ask: async (path: string, body: object) => {
+      if (stopped && path === "/land") throw new Error("keeper is down");
+      const res = await fetch(keeperUrl + path, { method: "POST", headers: { authorization: `Bearer ${keeperToken}` }, body: JSON.stringify(body) });
+      const data = (await res.json()) as any;
+      if (!res.ok) throw new Error(data.error);
+      return data;
+    },
+  };
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 59 }] }), { testVenue: venue, rpc, bonded }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const auth = { authorization: `Bearer ${token}` };
+
+  // what the signing page does for a bonded row: nonce account, then the bond and the order together
+  async function bondRow(id: string) {
+    const start = Number(await chainTime()) + 12;
+    const put = await fetch(`${base}/v1/rows/${id}`, { method: "PUT", headers: auth, body: JSON.stringify({ wallet: owner.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 300) * 1000, mode: "bonded", reduceOnly: false }) });
+    assert.equal(put.status, 200, JSON.stringify(await put.clone().json()));
+    const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
+    await createNonce(id);
+    const step = (await (await fetch(`${base}/sign/${id}/step?k=${k}`)).json()) as Step;
+    assert.equal(step.step, "bond");
+    const planned = (await plan(step)) as { problems: string[]; bytes: Uint8Array; open: Uint8Array; lines: string[][] };
+    assert.deepEqual(planned.problems, []);
+    assert.ok(planned.lines.some((l) => l[0].startsWith("Paid to you") && l[2] === "0.02"));
+    const signedBytes = async (message: Uint8Array) => {
+      const n = message[1];
+      const blank = new Uint8Array(1 + 64 * n + message.length);
+      blank[0] = n;
+      blank.set(message, 1 + 64 * n);
+      return getBase64EncodedWireTransaction(await partiallySignTransaction([owner.keyPair], getTransactionDecoder().decode(blank)));
+    };
+    const res = await fetch(`${base}/signed/${id}?k=${k}`, { method: "POST", body: JSON.stringify({ open: await signedBytes(planned.open), landing: await signedBytes(planned.bytes), nonceAccount: step.nonceAccount, nonce: step.nonce, blockhash: step.blockhash, lastValidBlockHeight: step.lastValidBlockHeight }) });
+    assert.equal(res.status, 200, JSON.stringify(await res.json()));
+    return { k, start, step: async () => (await (await fetch(`${base}/sign/${id}/step?k=${k}`)).json()) as Step };
+  }
+  const row = (id: string) => server.rows.get(id)!;
+
+  await bondRow("b0b0b0b0b001");
+  await until("filled", async () => (await tick(server.rows, rpc, venue, undefined, false, bonded), row("b0b0b0b0b001").status === "filled"));
+  assert.deepEqual([row("b0b0b0b0b001").fill!.units, row("b0b0b0b0b001").fill!.price, row("b0b0b0b0b001").duty!.state], [0.5, 59, "landed"]);
+
+  // a keeper that does not send: after the window the row is missed, and the first thing offered is the claim
+  stopped = true;
+  const second = await bondRow("b0b0b0b0b002");
+  await until("window", async () => Number(await chainTime()) >= second.start);
+  await tick(server.rows, rpc, venue, undefined, false, bonded);
+  assert.equal(row("b0b0b0b0b002").status, "signed");
+  // a minute and more past the window, by the clock the watcher is told
+  await tick(server.rows, rpc, venue, second.start + 400, false, bonded);
+  assert.deepEqual([row("b0b0b0b0b002").status, row("b0b0b0b0b002").duty!.state], ["missed", "open"]);
+  // by the chain's own clock the window is still open, so no claim yet: only the deposit would be at stake
+  assert.notEqual((await second.step()).step, "claim");
+  server.close();
+  service.close();
 });

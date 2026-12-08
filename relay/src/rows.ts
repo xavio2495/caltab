@@ -5,8 +5,9 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 import { MAX_TAP_SECONDS } from "./quick.ts";
 
+export type Duty = { account: string; payout: string; state?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned" | "tap"; status: string; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean };
+export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean };
 
 // own: the agent made this row and it still has the agent's terms
 const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const;
@@ -25,7 +26,7 @@ export class RowError extends Error {
 
 const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", "notAfter", "mode", "reduceOnly", "maxUnits"];
 
-export function rowStore(file: string, linkSecret: string, publicUrl: string, bandPct: number) {
+export function rowStore(file: string, linkSecret: string, publicUrl: string, bandPct: number, bonded = false) {
   const db = new DatabaseSync(file);
   db.exec("PRAGMA busy_timeout = 5000"); // a replicator may hold the file for a moment
   db.exec("CREATE TABLE IF NOT EXISTS rows (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
@@ -41,6 +42,8 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     status: status(r),
     link: `${publicUrl}/r/${r.id}?k=${key(r.id)}`,
     fill: r.fill,
+    // the keeper's bond: its account, what it pays on a miss, and what the chain last showed
+    ...(r.duty && { duty: r.duty }),
     // an agent's draft is in no sheet yet, so its terms travel with it
     ...(r.source && {
       source: r.source, wallet: r.wallet, market: r.market, side: r.side, units: Number(r.units), limitPrice: Number(r.limit),
@@ -93,7 +96,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       for (const [name, v] of Object.entries({ units, limitPrice, notBefore, notAfter }))
         if (typeof v !== "number") throw new RowError(400, `${name} must be a number`);
       if (maxUnits !== undefined && !(typeof maxUnits === "number" && maxUnits > 0)) throw new RowError(400, "maxUnits must be positive");
-      if (mode !== "sign" && mode !== "presigned" && mode !== "tap") throw new RowError(400, "mode must be sign, presigned or tap");
+      if (!["sign", "presigned", "tap", ...(bonded ? ["bonded"] : [])].includes(mode)) throw new RowError(400, `mode must be sign, presigned${bonded ? ", bonded" : ""} or tap`);
       if (typeof reduceOnly !== "boolean") throw new RowError(400, "reduceOnly must be true or false");
       const row: Stored = {
         id, wallet, market, side, reduceOnly, mode,
@@ -115,6 +118,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         return view(old);
       }
       const why = invalid(row, venue, { mark: mark(market), now: Math.floor(Date.now() / 1000), cap: maxUnits, bandPct })
+        ?? (mode === "bonded" && row.notBefore * 1000 <= Date.now() ? "a bonded order's window must still be ahead" : null)
         ?? (mode === "tap" && row.notAfter - row.notBefore > MAX_TAP_SECONDS ? "a quick-trade order lasts at most 24 hours" : null);
       if (why) throw new RowError(400, why);
       db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));

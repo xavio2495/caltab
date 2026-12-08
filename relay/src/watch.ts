@@ -13,6 +13,8 @@ import {
   type SolanaRpcApi,
 } from "@solana/kit";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Bond } from "./bonded.ts";
+import { readDuty } from "./duty.ts";
 import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { orderInstruction, type Venue } from "./order.ts";
 import type { rowStore, Stored } from "./rows.ts";
@@ -142,6 +144,57 @@ async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: n
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;
 }
 
+// The relay's side of the keeper service: the address and terms it builds with, and the two requests.
+export type Bonded = Bond & { fee?: string; ask: (path: "/accept" | "/land", body: object) => Promise<{ signature: string }> };
+
+export async function dutyState(rpc: Rpc<SolanaRpcApi>, account: string) {
+  const { value } = await rpc.getAccountInfo(address(account), { encoding: "base64", commitment: "confirmed" }).send();
+  return value ? readDuty(getBase64Encoder().encode(value.data[0]) as Uint8Array) : null;
+}
+
+async function settle(row: Stored, rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, bonded: Bonded) {
+  const signed = row.signed!;
+  const save = (change: Partial<Stored>) => rows.save(row.id, row.status, change, row.v);
+  const duty = await dutyState(rpc, row.duty!.account);
+  if (!duty) return;
+  const seen = (state: string) => ({ duty: { ...row.duty!, state } });
+  const deadline = Number(duty.instant + duty.sla);
+
+  if (duty.state === "landed") {
+    const m = venue.markets.find((x) => x.symbol === row.market)!;
+    if (duty.baseLots === 0n) return save({ ...seen("landed"), status: "missed" }); // tried in time; the price was past the limit
+    // the transaction's log has the price; the duty has the size
+    const tx = signed.signature ? await rpc.getTransaction(signed.signature, { commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 0 }).send() : null;
+    const ticks = tx?.meta?.logMessages?.map((l) => l.match(/^Program log: caltab-fill market=\w+ side=\d lots=\d+ ticks=(\d+)$/)).find(Boolean)?.[1];
+    if (!ticks) return; // not served yet
+    return save({
+      ...seen("landed"),
+      status: "filled",
+      fill: {
+        price: (Number(ticks) * m.tickSize * 10 ** m.baseLotsDecimals) / 1e6,
+        units: Number(duty.baseLots) / 10 ** m.baseLotsDecimals,
+        fee: 0,
+        signature: signed.signature,
+        url: `https://explorer.solana.com/tx/${signed.signature}?cluster=devnet`,
+        time: Number(tx!.blockTime) * 1000,
+      },
+    });
+  }
+  if (duty.state === "cancelled") return save({ ...seen("cancelled"), status: "cancelled" });
+  if (duty.state !== "open") return save({ ...seen(duty.state), status: "missed" });
+
+  const nonce = (await fetchAllMaybeNonce(rpc, [address(signed.nonceAccount)], { commitment: "confirmed" }))[0];
+  const held = nonce.exists && nonce.data.blockhash === signed.nonce;
+  // never sent, or the venue refused it: closed once the window and a grace are over
+  if (now > deadline + GRACE) return save({ ...seen(held ? "open" : "spent"), status: "missed" });
+  if (!held || now > deadline) return;
+  const answer = await bonded.ask("/land", { row, nonceAccount: signed.nonceAccount, landing: signed.wire }).catch((e: Error) => {
+    console.error(`row ${row.id}: keeper: ${e.message}`);
+    return null;
+  });
+  if (answer) save({ status: "sent", signed: { ...signed, signature: answer.signature as Signature } });
+}
+
 // One pass. `scanWallets` also looks through wallet histories, which costs a request per waiting row.
 export async function tick(
   rows: ReturnType<typeof rowStore>,
@@ -149,8 +202,12 @@ export async function tick(
   venue: Venue,
   now = Math.floor(Date.now() / 1000),
   scanWallets = true,
+  bonded: Bonded | null = null,
 ) {
-  const due = rows.active().filter((r) => now >= r.notBefore);
+  const all = rows.active().filter((r) => now >= r.notBefore);
+  const due = all.filter((r) => r.mode !== "bonded");
+  // a bonded order goes out through its keeper, and its duty account says what happened
+  if (bonded) await Promise.all(all.filter((r) => r.mode === "bonded").map((row) => settle(row, rows, rpc, venue, now, bonded).catch((e) => console.error(`row ${row.id}: ${e.message}`))));
   const signed = due.filter((r) => r.status !== "pending");
   const chain = signed.length ? await look(rpc, signed) : null;
   const work = scanWallets ? due : signed;
@@ -172,7 +229,7 @@ export async function tick(
 
 // Runs the passes. A websocket notice of any venue transaction triggers one at once, so a fill is seen
 // when it is confirmed; the one-second timer sends due orders and covers a dropped socket.
-export function run(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, wsUrl: string) {
+export function run(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, wsUrl: string, bonded: Bonded | null = null) {
   const stop = new AbortController();
   let pass = 0;
   let busy = false;
@@ -188,7 +245,7 @@ export function run(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, v
     clearTimeout(timer);
     try {
       // wallet histories cost a request per waiting row: on a notice, else every fifth pass
-      await tick(rows, rpc, venue, undefined, woken || pass++ % 5 === 0);
+      await tick(rows, rpc, venue, undefined, woken || pass++ % 5 === 0, bonded);
     } catch (e) {
       console.error(`watch: ${(e as Error).message}`);
     }
