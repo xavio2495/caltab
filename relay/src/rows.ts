@@ -3,9 +3,10 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { address, type Base64EncodedWireTransaction, type Signature } from "@solana/kit";
 import { invalid, type Row, type Venue } from "./order.ts";
+import { MAX_TAP_SECONDS } from "./quick.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean };
+export type Stored = Row & { mode: "sign" | "presigned" | "tap"; status: string; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean };
 
 // own: the agent made this row and it still has the agent's terms
 const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const;
@@ -92,7 +93,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       for (const [name, v] of Object.entries({ units, limitPrice, notBefore, notAfter }))
         if (typeof v !== "number") throw new RowError(400, `${name} must be a number`);
       if (maxUnits !== undefined && !(typeof maxUnits === "number" && maxUnits > 0)) throw new RowError(400, "maxUnits must be positive");
-      if (mode !== "sign" && mode !== "presigned") throw new RowError(400, "mode must be sign or presigned");
+      if (mode !== "sign" && mode !== "presigned" && mode !== "tap") throw new RowError(400, "mode must be sign, presigned or tap");
       if (typeof reduceOnly !== "boolean") throw new RowError(400, "reduceOnly must be true or false");
       const row: Stored = {
         id, wallet, market, side, reduceOnly, mode,
@@ -113,7 +114,8 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         if (!TERMS.every((k) => old[k] === row[k])) throw new RowError(409, "this order was just offered to a wallet; change it in a few minutes");
         return view(old);
       }
-      const why = invalid(row, venue, { mark: mark(market), now: Math.floor(Date.now() / 1000), cap: maxUnits, bandPct });
+      const why = invalid(row, venue, { mark: mark(market), now: Math.floor(Date.now() / 1000), cap: maxUnits, bandPct })
+        ?? (mode === "tap" && row.notAfter - row.notBefore > MAX_TAP_SECONDS ? "a quick-trade order lasts at most 24 hours" : null);
       if (why) throw new RowError(400, why);
       db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));
       return view(row);
@@ -156,6 +158,13 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       }
       return [...net].filter(([, p]) => p.size !== 0).map(([market, p]) => ({ market, ...p }));
     },
+
+    // the quick-trade buttons, each with the key of its own signing pages
+    taps: () =>
+      (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[])
+        .map((x) => JSON.parse(x.body) as Stored)
+        .filter((r) => r.mode === "tap")
+        .map((r) => ({ ...r, status: status(r), key: key(r.id) })),
 
     // Rows the watcher still has to follow.
     active: () =>

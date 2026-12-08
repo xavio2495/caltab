@@ -15,6 +15,7 @@ import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
 import { agentMay, checkAgent, drafts, type Agent } from "./agent.ts";
 import { watchStore } from "./watches.ts";
+import { quickTrade } from "./quick.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { findFill, run } from "./watch.ts";
 import { account, markets } from "./state.ts";
@@ -23,6 +24,7 @@ const PHOENIX = process.env.PHOENIX_API_URL || "https://perp-api.phoenix.trade";
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#0a0a0a"/><path d="M42 22a14 14 0 1 0 0 20" fill="none" stroke="#fff" stroke-width="7"/></svg>';
 const signShell = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Caltab signing</title>
 <style>${STYLE}</style><h1 id="title">Loading</h1><p>Testnet</p><div id="out" aria-live="polite"></div><script type="module" src="/sign.js"></script></html>`;
+const quickShell = signShell.replace("Caltab signing", "Caltab quick trade").replace("/sign.js", "/quick.js");
 const sha = (s: string) => createHash("sha256").update(s).digest();
 
 export function relay(
@@ -46,6 +48,7 @@ export function relay(
     chainTime = null as null | (() => Promise<number>),
     odds = pmReader(),
     icsFeedVersion = "1",
+    quickKeyVersion = "1",
     // requests a minute for one row's pages; each can cost the RPC the watcher also needs
     rowLimit = 120,
     // a second, narrower token for an AI agent's tools
@@ -61,6 +64,7 @@ export function relay(
   const ics = icsFeed(linkSecret, publicUrl, rows.schedule, icsFeedVersion);
   const agentDrafts = drafts(rows, agent);
   const watches = watchStore(rows, agentDrafts);
+  const quick = quickTrade(linkSecret, publicUrl, rows, quickKeyVersion);
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
   const cached = (path: string, ms: number) => {
@@ -122,7 +126,7 @@ export function relay(
   async function accept(id: string, k: string, method: string, req: IncomingMessage) {
     if (method !== "POST") throw new RowError(405, "method not allowed");
     const row = rows.open(id, k);
-    if (row.mode !== "presigned" || row.status !== "pending") throw new RowError(409, `a ${row.mode} row that is ${row.status}`);
+    if (row.mode === "sign" || row.status !== "pending") throw new RowError(409, `a ${row.mode} row that is ${row.status}`);
     const { transaction, nonceAccount, nonce } = (await json(req)) ?? {};
     if (!testVenue) throw new RowError(409, "no testnet venue");
     if (![transaction, nonceAccount, nonce].every((v) => typeof v === "string")) throw new RowError(400, "transaction, nonceAccount and nonce are required");
@@ -278,6 +282,7 @@ export function relay(
     if (url.pathname === "/v1/rows") return { rows: rows.list(byAgent) };
     if (url.pathname === "/v1/watches") return { watches: watches.list() };
     if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };
+    if (url.pathname === "/v1/quick") return { url: quick.url, note: quick.note };
     const audited = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})\/audit$/);
     if (audited) return audit(audited[1]);
     if (url.pathname === "/v1/state") {
@@ -329,10 +334,27 @@ export function relay(
         if (req.method === "OPTIONS") return reply(204, "text/plain", "");
       }
       if (url.pathname === "/health") return send(200, { ok: true, network: "testnet", signing: Boolean(testVenue && rpc) });
-      if (url.pathname === "/sign.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL("../public/sign.js", import.meta.url), "utf8"));
+      if (url.pathname === "/sign.js" || url.pathname === "/quick.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL(`../public${url.pathname}`, import.meta.url), "utf8"));
       if (url.pathname === "/icon.svg") return reply(200, "image/svg+xml", ICON);
       const feed = url.pathname.match(/^\/v1\/ics\/([A-Za-z0-9_-]{1,64})\.ics$/);
       if (feed && (req.method === "GET" || req.method === "HEAD")) return reply(200, "text/calendar; charset=utf-8", ics.read(feed[1]));
+      const quickPath = url.pathname.match(/^\/quick(\/rows|\/tap\/([0-9a-f]{12}))?$/);
+      if (quickPath) {
+        const k = url.searchParams.get("k") ?? "";
+        const [, what, id] = quickPath;
+        if (id) {
+          if (req.method !== "POST") throw new RowError(405, "method not allowed");
+          return send(200, await quick.tap(k, id, testVenue ? rpc : null));
+        }
+        quick.check(k);
+        if (what) {
+          const stats = await cached("/v1/markets/stats/latest", 2_000);
+          return send(200, { rows: quick.list(k, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price) });
+        }
+        res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("x-frame-options", "DENY");
+        return reply(200, "text/html; charset=utf-8", quickShell);
+      }
       if (open) {
         const [, kind, id, step] = open;
         const k = url.searchParams.get("k") ?? "";
@@ -358,7 +380,7 @@ export function relay(
         }
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
-        const signUrl = testVenue && rpc && (row.mode === "presigned" || Date.now() / 1000 >= row.notAfter + 60) ? `${publicUrl}/sign/${id}?k=${k}` : null;
+        const signUrl = testVenue && rpc && (row.mode !== "sign" || Date.now() / 1000 >= row.notAfter + 60) ? `${publicUrl}/sign/${id}?k=${k}` : null;
         res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));
@@ -422,6 +444,7 @@ if (import.meta.main) {
     builder: process.env.PHOENIX_BUILDER_CODE || "",
     addinOrigin: process.env.ADDIN_ORIGIN || "",
     icsFeedVersion: process.env.ICS_FEED_VERSION || "1",
+    quickKeyVersion: process.env.QUICK_KEY_VERSION || "1",
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
     rpc,
     db: `${dir}/rows.db`,
