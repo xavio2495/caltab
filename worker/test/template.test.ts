@@ -17,6 +17,7 @@ test("every column a Named function reads is the one it means", () => {
     POSITIONS: ["wallet", "liq price"],
     LIQ_DISTANCE: ["liq distance %", "wallet", "market"],
     HEDGE: [],
+    PM: [],
   };
   for (const f of NAMED_FUNCTIONS) {
     const used = new Set([...f.formula.matchAll(/(?:_caltab!|:)\$([A-Z]+)\$(?:5|104|304)\b/g)].map((m) => caltab(m[1])));

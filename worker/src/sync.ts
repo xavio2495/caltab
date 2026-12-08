@@ -6,11 +6,12 @@ import { fill, size, type Level } from "./hedge.ts";
 import { audit } from "./audit.ts";
 import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
+import { odds } from "./odds.ts";
 import { recurring } from "./recurring.ts";
 import { restore, sensitivity } from "./sensitivity.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
-const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring"]);
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds"]);
 
 /** Fixed-size block, so rows that disappeared are blanked in the same write. */
 function block(rows: unknown[][], height: number, width: number): Cell[][] {
@@ -133,4 +134,5 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null)
   await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());
   await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets);
   await audit(s, relay, state.markets);
+  await odds(s, relay);
 }
