@@ -176,3 +176,17 @@ test("the deposit is not offered back while an unsent bonded order may still be 
   assert.equal(await step(), "reclaim");
   server.close();
 });
+
+test("a missed bonded row with an unsettled bond cannot be saved over", async () => {
+  const t = await bondedRow();
+  const row = t.row();
+  const again = () => t.rows.put(ID, { wallet: row.wallet, market: "SOL", side: "buy", units: 0.5, limitPrice: 60, notBefore: Date.now() + 120_000, notAfter: Date.now() + 600_000, mode: "bonded", reduceOnly: false }, venue, () => 60);
+  let from = "signed";
+  for (const state of ["open", "spent", "late", "early"]) {
+    t.rows.save(ID, from, { status: "missed", duty: { ...row.duty!, state } });
+    from = "missed";
+    assert.throws(again, /has a bond on chain/, state);
+  }
+  t.rows.save(ID, "missed", { duty: { ...row.duty!, state: "released" } });
+  assert.equal(again().status, "pending");
+});

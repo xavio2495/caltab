@@ -118,6 +118,9 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       const old = load(id);
       if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
       if (old?.ran) throw new RowError(409, "this order has already run on chain; make a new row");
+      // saving it again would forget the bond, and with it what the user may still claim
+      if (old?.duty && !["landed", "cancelled", "released", "claimed", "closed"].includes(old.duty.state ?? "open"))
+        throw new RowError(409, "this order has a bond on chain; make a new row");
       if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
       const extra = Object.keys(body).find((k) => !FIELDS.includes(k));
       if (extra) throw new RowError(400, `unknown field ${extra}`);
