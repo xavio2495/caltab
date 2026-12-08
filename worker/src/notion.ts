@@ -156,7 +156,8 @@ export async function notionIntents(s: Sheets, relay: Relay, n: Notion, wallet: 
   }
 
   if (JSON.stringify(seen) !== before) writes.push([L.notionSeen, [[JSON.stringify(seen)]]]);
-  // rows first: a page says it is drafted only once its row exists
-  if (writes.length) await s.set(writes);
+  // pages first: a page still ticked after its row was written would make a second order next time
+  // (a time left open is read afresh). A row that then fails to be written shows as "removed".
   for (const [page, properties] of updates) await n.update(page, properties);
+  if (writes.length) await s.set(writes);
 }

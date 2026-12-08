@@ -282,3 +282,39 @@ test("clearing a note reaches the relay; a page someone else edited stops only i
   assert.equal(w.watches.size, 2);
   assert.match(w.shown().status, /someone else/);
 });
+
+test("a page is named and unticked before its order is offered, so a lost answer cannot make a second one", async () => {
+  const w = world();
+  w.intents.clear();
+  w.intents.set("p9", { id: "p9", words: "buy 0.5 SOL at market", create: true });
+  const answer = w.surface.answer;
+  const before: number[] = [];
+  w.surface.placements = async () => [];
+  w.surface.answer = async (id, a) => {
+    if (a.status !== "placing") throw new Error("notion 502");
+    before.push(w.puts.length);
+    return answer(id, a);
+  };
+  await runSurface(w.surface, w.relay, null, now).catch(() => {});
+  w.surface.answer = answer;
+  await runSurface(w.surface, w.relay, null, now + 60_000);
+  assert.deepEqual(before, [0]);
+  assert.equal(w.puts.length, 1);
+});
+
+test("editing an order's words updates the one waiting to be signed", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  const window = { from: now + 3_600_000, to: now + 7_200_000 };
+  w.intents.set("p8", { id: "p8", words: "buy 0.5 SOL at 59", window, create: true });
+  await runSurface(w.surface, w.relay, null, now);
+  Object.assign(w.intents.get("p8")!, { words: "buy 0.7 SOL at 59", create: true });
+  await runSurface(w.surface, w.relay, null, now + 60_000);
+  assert.deepEqual([...w.rows.values()].map((r) => r.units), [0.7]);
+  assert.equal(w.puts.length, 2);
+  // a new time is a new order, and the one the page held does not stay beside it
+  Object.assign(w.intents.get("p8")!, { window: { from: window.from + 3_600_000, to: window.to + 3_600_000 }, create: true });
+  await runSurface(w.surface, w.relay, null, now + 120_000);
+  assert.deepEqual([...w.rows.values()].map((r) => r.notBefore), [window.from + 3_600_000]);
+});
