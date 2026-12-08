@@ -3,12 +3,13 @@ import { createHash } from "node:crypto";
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
 import { fill, size, type Level } from "./hedge.ts";
+import { audit } from "./audit.ts";
 import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
 import { restore, sensitivity } from "./sensitivity.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
-const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders"]);
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit"]);
 
 /** Fixed-size block, so rows that disappeared are blanked in the same write. */
 function block(rows: unknown[][], height: number, width: number): Cell[][] {
@@ -88,7 +89,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null)
   if (runCell[0]?.[0] === true) await runSensitivities(s, rows);
 
   const wallet = String(walletCell[0]?.[0] ?? "").trim();
-  const state = await relay(`/v1/state${wallet ? `?wallet=${encodeURIComponent(wallet)}` : ""}`);
+  const state = await relay(`/v1/state?network=testnet${wallet ? `&wallet=${encodeURIComponent(wallet)}` : ""}`);
 
   const markets = Object.entries<any>(state.markets).map(([symbol, m]) => [
     symbol, m.mark, m.index, serial(m.priceTime), m.fundingRatePct, m.fundingIntervalSeconds / 3600, serial(m.nextFundingTime), m.status,
@@ -120,5 +121,6 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null)
   await s.set(writes);
 
   await placeHedges(s, state.markets, Date.now());
-  await syncOrders(s, relay, cal, wallet);
+  await syncOrders(s, relay, cal, wallet, state.markets);
+  await audit(s, relay, state.markets);
 }
