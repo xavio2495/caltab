@@ -1,0 +1,53 @@
+#!/bin/bash
+# Runs on the relay VM, as root, from the directory vm.sh copied it into.
+#   install | prepare | start | stop | running
+set -euo pipefail
+cd "$(dirname "$0")"
+source ./vars
+export IMAGE RELAY_HOSTNAME ENV_FILE=${ENV_FILE:-/run/caltab/env}
+
+# secrets live in memory only; running containers keep their own copy across a restart
+env_file() {
+  install -d -m 700 "$(dirname "$ENV_FILE")"
+  (umask 077 && python3 env.py resolve spec "$PROJECT" > "$ENV_FILE.new")
+  mv "$ENV_FILE.new" "$ENV_FILE"
+}
+compose() { docker compose -f compose.yml "$@"; }
+
+case "$1" in
+  install)
+    if ! { docker compose version && command -v python3 && command -v curl; } >/dev/null 2>&1; then
+      apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-cli docker-compose python3 curl >/dev/null
+    fi
+    systemctl enable --now docker >/dev/null 2>&1
+    # 1 GB of memory is little: give it somewhere to spill
+    if [ ! -f /swapfile ]; then
+      fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
+      echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    fi
+    ;;
+  prepare)
+    env_file
+    curl -sf -H 'metadata-flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
+      python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"], end="")' |
+      docker login -u oauth2accesstoken --password-stdin "https://${IMAGE%%/*}" >/dev/null
+    compose pull -q
+    ;;
+  start)
+    env_file
+    # the database is taken fresh from the bucket: a copy left from an earlier run must not replace it
+    compose down >/dev/null 2>&1 || true
+    docker volume rm -f caltab_rows >/dev/null
+    compose up -d
+    for _ in $(seq 60); do
+      compose exec -T relay node -e 'fetch("http://127.0.0.1:8787/health").then(r=>process.exit(r.ok?0:1),()=>process.exit(1))' 2>/dev/null && { echo healthy; exit 0; }
+      sleep 2
+    done
+    compose logs --tail 40 relay
+    exit 1
+    ;;
+  # a clean stop lets Litestream write its last changes
+  stop) env_file && compose stop -t 30 ;;
+  running) [ -n "$(docker ps -q -f name=caltab-relay -f status=running)" ] ;;
+esac
