@@ -5,7 +5,7 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean };
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string };
 
 // how long an offered transaction can still land: a little over a blockhash's life
 const OFFER_MS = 150_000;
@@ -37,6 +37,8 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     status: status(r),
     link: `${publicUrl}/r/${r.id}?k=${key(r.id)}`,
     fill: r.fill,
+    // it ran on chain but its fill was not read: not the same as never sent
+    ...(r.ran && r.status !== "filled" && { ran: true, account: r.account }),
   });
 
   return {
@@ -104,17 +106,17 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     // False if the row changed, or stopped waiting, while its transaction was being built.
     offered(id: string, version: number | undefined) {
       const row = load(id);
-      if (!row || row.v !== version || row.status !== "pending") return false;
+      if (!row || row.ran || row.v !== version || row.status !== "pending") return false;
       db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, offeredUntil: Date.now() + OFFER_MS }), id);
       return true;
     },
 
     // A transaction for this row has run: record its fill if found, and never let the row be armed again.
-    ran(id: string, fill: Fill | null) {
+    ran(id: string, fill: Fill | null, account: string) {
       const row = load(id);
       if (!row) return;
-      const change = fill && row.status === "pending" ? { status: "filled", fill } : {};
-      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, ...change, ran: true }), id);
+      const change = fill && ["pending", "missed"].includes(row.status) ? { status: "filled", fill } : {};
+      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, ...change, ran: true, account }), id);
     },
 
     // Testnet positions: the net of a wallet's fills, at average entry.

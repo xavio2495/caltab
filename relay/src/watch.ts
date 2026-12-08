@@ -13,6 +13,7 @@ import {
   type SolanaRpcApi,
 } from "@solana/kit";
 import { setTimeout as sleep } from "node:timers/promises";
+import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { orderInstruction, type Venue } from "./order.ts";
 import type { rowStore, Stored } from "./rows.ts";
 import { sendIfSimulates } from "./send.ts";
@@ -94,7 +95,12 @@ export async function findFill(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue
 
 async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boolean): Promise<Partial<Stored> | null> {
   const { fill, complete } = await findFill(row, rpc, venue);
-  return fill ? { status: "filled", fill } : complete && over ? { status: "missed" } : null;
+  if (fill) return { status: "filled", fill };
+  if (!complete || !over) return null;
+  // the row's run-once account exists only if one of its transactions ran
+  const account = await onceAddress(row.wallet, row.id);
+  const { value } = await rpc.getBalance(account, { commitment: "confirmed" }).send();
+  return value >= ONCE_LAMPORTS ? { status: "missed", ran: true, account } : { status: "missed" };
 }
 
 async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, seen: any, nonce: string | null) {

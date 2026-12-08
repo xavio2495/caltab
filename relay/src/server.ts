@@ -165,7 +165,7 @@ export function relay(
     if (!lamports || Date.now() / 1000 < row.notAfter + 60) return { ...base, step: "done" as const };
     // The account is there because a transaction for this row ran. Once the deposit is back nothing on
     // chain would stop a second one, so the row is closed to re-arming first.
-    if (row.status !== "filled") rows.ran(row.id, (await findFill(row, rpc!, testVenue!)).fill);
+    if (row.status !== "filled") rows.ran(row.id, (await findFill(row, rpc!, testVenue!)).fill, nonceAccount);
     const { value } = await rpc!.getLatestBlockhash({ commitment: "confirmed" }).send();
     return { ...base, step: "refund" as const, lamports: String(lamports), blockhash: value.blockhash as string, lastValidBlockHeight: String(value.lastValidBlockHeight) };
   }

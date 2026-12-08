@@ -37,7 +37,7 @@ test("a fill behind thousands of newer transactions is still found, and an unfin
   rows.put("0123456789ab", { wallet, market: "SOL", side: "buy", units: 0.5, limitPrice: 60, notBefore: start * 1000, notAfter: (start + 900) * 1000, mode: "sign", reduceOnly: false }, venue, () => 60);
   let pages = 0;
   const page = (n: number) => Array.from({ length: 1000 }, (_, i) => ({ signature: `${n}-${i}`, err: null, memo: null, blockTime: BigInt(start + 100) }));
-  const rpc: any = { getSignaturesForAddress: (_: string, o: { before?: string }) => ({ send: async () => (pages++, page(pages)) }) };
+  const rpc: any = { getBalance: () => ({ send: async () => ({ value: 0n }) }), getSignaturesForAddress: (_: string, o: { before?: string }) => ({ send: async () => (pages++, page(pages)) }) };
   await tick(rows, rpc, venue, start + 2000);
   assert.equal(pages, 5);
   assert.equal(rows.get("0123456789ab")!.status, "pending");
@@ -47,4 +47,28 @@ test("a fill behind thousands of newer transactions is still found, and an unfin
   await tick(rows, rpc, venue, start + 2000);
   assert.equal(pages, 2);
   assert.equal(rows.get("0123456789ab")!.status, "missed");
+});
+
+test("a ran row says so, a late-found fill wins over missed, and a ran row is never offered again", async () => {
+  const rows = rowStore(":memory:", "s".repeat(32), "", 5);
+  const start = Math.floor(Date.now() / 1000) - 600;
+  const body = { wallet, market: "SOL", side: "buy", units: 0.5, limitPrice: 60, notBefore: start * 1000, notAfter: (start + 900) * 1000, mode: "sign", reduceOnly: false };
+  rows.put("0123456789ab", body, venue, () => 60);
+  const rpc: any = {
+    getSignaturesForAddress: () => ({ send: async () => [] }),
+    getBalance: () => ({ send: async () => ({ value: 1_000_000n }) }),
+  };
+  await tick(rows, rpc, venue, start + 2000);
+  const [listed] = rows.list() as any[];
+  assert.deepEqual([listed.status, listed.ran, listed.account.length > 30], ["missed", true, true]);
+  assert.equal(rows.offered("0123456789ab", rows.get("0123456789ab")!.v), false);
+
+  const fill = { price: 59, units: 0.5, fee: 0, signature: "s", time: 1 };
+  rows.ran("0123456789ab", fill, listed.account);
+  const [after] = rows.list() as any[];
+  assert.deepEqual([after.status, after.fill, "ran" in after], ["filled", fill, false]);
+
+  rows.put("ffffffffffff", body, venue, () => 60);
+  rows.ran("ffffffffffff", null, listed.account);
+  assert.equal(rows.offered("ffffffffffff", rows.get("ffffffffffff")!.v), false);
 });

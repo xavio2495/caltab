@@ -6,6 +6,7 @@ import { address, appendTransactionMessageInstruction, compileTransaction, creat
 import { buildTransaction, matchesRow, wire, type Row, type Venue } from "../src/order.ts";
 import { describe, differences, page } from "../src/review.ts";
 import { relay } from "../src/server.ts";
+import { onceAddress } from "../src/once.ts";
 
 const venue: Venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta.url), "utf8"));
 const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
@@ -149,11 +150,19 @@ test("an edit that arrives while a transaction is being built wins, and no bytes
 
 test("the review page says what deposit a sign-at-time order takes and when it returns", async () => {
   const view = await describe(await buildTransaction(row, venue, life), venue);
-  const html = await page(row, view, [], "solana:x", "");
+  const html = await page({ ...row, mode: "sign" }, view, [], "solana:x", "");
   assert.match(html, /0\.001 SOL deposit/);
   assert.ok(html.includes(new Date((row.notAfter + 60) * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC")));
   const durable = await describe(await buildTransaction(row, venue, { nonceAccount: address("SysvarC1ock11111111111111111111111111111111"), nonce: life.blockhash }), venue);
   assert.doesNotMatch(await page(row, durable, [], null, ""), /SOL deposit/);
+  // a pre-signed row is previewed with the same blockhash transaction, but never takes that deposit
+  assert.doesNotMatch(await page({ ...row, mode: "presigned" }, view, [], null, ""), /SOL deposit/);
+  const server = relay("t".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, blockhash: async () => life }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const put = await fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: { authorization: `Bearer ${"t".repeat(32)}` }, body: JSON.stringify({ wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.755, notBefore: Date.now() + 60_000, notAfter: Date.now() + 600_000, mode: "presigned", reduceOnly: true }) });
+  const link = new URL(((await put.json()) as { link: string }).link);
+  assert.doesNotMatch(await (await fetch(`${base}${link.pathname}${link.search}`)).text(), /SOL deposit/);
+  server.close();
 });
 
 test("a deposit is offered back only after the row is closed to re-arming", async () => {
@@ -174,6 +183,9 @@ test("a deposit is offered back only after the row is closed to re-arming", asyn
   const step = (await (await fetch(`${base}/sign/${row.id}/step?k=${k}`)).json()) as { step: string };
   assert.equal(step.step, "refund");
   assert.equal(server.rows.get(row.id)!.ran, true);
+  const [listed] = server.rows.list() as any[];
+  assert.equal(listed.ran, true);
+  assert.equal(listed.account, await onceAddress(wallet, row.id));
   assert.equal((await put()).status, 409);
   server.close();
 });
