@@ -9,11 +9,12 @@ import { placeHedges, syncOrders, type Relay } from "./orders.ts";
 import { intents } from "./intents.ts";
 import { odds } from "./odds.ts";
 import { titles } from "./titles.ts";
+import { watches } from "./watches.ts";
 import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
-const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents"]);
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts"]);
 // sheet names are not case sensitive
 const managed = new Set([...MANAGED].map((t) => t.toLowerCase()));
 
@@ -93,7 +94,7 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
   }
 }
 
-export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false) {
+export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "") {
   const restored = await restore(s);
   const [walletCell, runCell, rows, from] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom]);
   // say which drivers an interrupted run had left changed
@@ -152,4 +153,5 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
   await audit(s, relay, state.markets);
   await odds(s, relay);
+  await watches(s, relay, cal, state, positions, sheetUrl, Date.now());
 }

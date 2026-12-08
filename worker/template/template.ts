@@ -20,6 +20,10 @@ export const LAYOUT = {
   held: "Settings!C2",
   intents: "Intents!A2:E51",
   repeats: "_caltab!AJ1",
+  watches: "Watches!A2:H51",
+  watchStatus: "Watches!I2:M51",
+  watchState: "_caltab!AL1",
+  alerts: "Alerts!A2:E201",
   oddsIds: "Odds!A2:A51",
   odds: "Odds!B2:F51",
   reverify: "Audit!B1",
@@ -33,7 +37,7 @@ export const LAYOUT = {
 /** Size of each tab the worker owns: every range it reads or writes must fit. */
 export const GRID = { rowCount: 1000, columnCount: 40 };
 
-export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds", "Intents"];
+export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds", "Intents", "Watches", "Alerts"];
 
 const MARKET = "_caltab!$A$5:$A$304";
 const STALE = 'NOW()-_caltab!$B$1>10/1440, "#N/A: data older than 10 minutes"';
@@ -109,6 +113,8 @@ export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["Recurring!A1:O1", [["line id", "market", "action (reduce/buy/sell/target)", "amount (reduce %, units, or target position)", "every (daily, mon..sun)", "time (UTC)", "window minutes", "create minutes before", "limit % past the mark (max 2)", "mode (sign/presigned)", "cap units", "on", "last period (UTC)", "last order id", "status"]]],
   ["Odds!A1:F1", [["market id (PREDICT address or Jupiter marketId)", "status", "yes", "no", "question", "read at (UTC)"]]],
   ["Intents!A1:E1", [["say it, e.g. buy 0.5 SOL at 59 between 14:00 and 14:30 UTC", "what was understood", "status", "create", "order id"]]],
+  ["Watches!A1:M1", [["id", "market (PM id for pm_yes)", "condition (price_above/below, funding_above/below, liq_below, pm_yes_above/below, time)", "value", "wallet (liq_below)", "cooldown minutes", "paused", "note", "action", "made by", "last fired (UTC)", "reading", "status"]]],
+  ["Alerts!A1:E1", [["fired (UTC)", "watch id", "what", "drafted order id", "draft problem"]]],
   ["Audit!A1:B1", [["re-verify all", false]]],
   ["Audit!A2:H2", [["row id", "verdict", "market", "side", "units", "limit", "transaction", "receipt"]]],
   ["_caltab!A1", [["as of (UTC)"]]],

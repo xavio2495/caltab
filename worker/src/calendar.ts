@@ -51,11 +51,28 @@ export function calendar(calendarId: string, owner: string, call = api, person =
       // invitations, other people's events and our own mirror events are not the person's words
       return out.filter(
         (e) =>
-          e.status !== "cancelled" && !e.attendees?.length && !e.recurringEventId && !e.extendedProperties?.private?.caltab &&
+          e.status !== "cancelled" && !e.attendees?.length && !e.recurringEventId && !e.extendedProperties?.private?.caltab && !e.extendedProperties?.private?.caltabAlert &&
           e.creator?.email?.toLowerCase() === me && here.includes(String(e.organizer?.email).toLowerCase()),
       );
     },
     change: (id: string, body: object) => call("PATCH", `${events}/${id}`, body),
+    /** A one-off "something fired" event, starting now so the calendar's default notification rings. */
+    async alert(key: string, now: number, link: string) {
+      try {
+        await call("POST", events, {
+          id: `ca2${key}`,
+          summary: "Caltab watch fired",
+          description: link,
+          start: { dateTime: new Date(now + 60_000).toISOString() },
+          end: { dateTime: new Date(now + 16 * 60_000).toISOString() },
+          reminders: { useDefault: true },
+          transparency: "transparent",
+          extendedProperties: { private: { caltabAlert: owner } },
+        });
+      } catch (e) {
+        if ((e as ApiError).status !== 409) throw e;
+      }
+    },
   };
 }
 
