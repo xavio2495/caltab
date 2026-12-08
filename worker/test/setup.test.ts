@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ensure, setup } from "../src/setup.ts";
+import { tick } from "../src/sync.ts";
+import { GRID, TABS, VERSION } from "../template/template.ts";
+import { fake } from "./fake.ts";
+
+// A spreadsheet that keeps its tabs and the things styling adds to them.
+function sheet(cells: Record<string, string | number | boolean> = {}, tabs: string[] = ["Sheet1"]) {
+  const m = fake(cells);
+  let next = 0;
+  const sheets = tabs.map((title) => ({ properties: { title, sheetId: next++, gridProperties: { ...GRID } }, conditionalFormats: [] as any[], bandedRanges: [] as any[], protectedRanges: [] as any[], charts: [] as any[] }));
+  const batches: any[][] = [];
+  const by = (id: number) => sheets.find((x) => x.properties.sheetId === id)!;
+  m.sheets.meta = async () => structuredClone({ sheets });
+  m.sheets.update = async (requests: any[]) => {
+    batches.push(requests);
+    for (const r of requests) {
+      if (r.addSheet) sheets.push({ properties: { ...r.addSheet.properties, sheetId: next++ }, conditionalFormats: [], bandedRanges: [], protectedRanges: [], charts: [] });
+      if (r.addConditionalFormatRule) by(r.addConditionalFormatRule.rule.ranges[0].sheetId).conditionalFormats.push(r);
+      if (r.deleteConditionalFormatRule) by(r.deleteConditionalFormatRule.sheetId).conditionalFormats.pop();
+      if (r.addBanding) by(r.addBanding.bandedRange.range.sheetId).bandedRanges.push({ bandedRangeId: next++ });
+      if (r.addProtectedRange) by(r.addProtectedRange.protectedRange.range.sheetId).protectedRanges.push({ protectedRangeId: next++, description: "Caltab" });
+      if (r.addChart) by(r.addChart.chart.position.overlayPosition.anchorCell.sheetId).charts.push({ chartId: next++ });
+      if (r.deleteBanding) for (const x of sheets) x.bandedRanges = x.bandedRanges.filter((b) => b.bandedRangeId !== r.deleteBanding.bandedRangeId);
+      if (r.deleteProtectedRange) for (const x of sheets) x.protectedRanges = x.protectedRanges.filter((b) => b.protectedRangeId !== r.deleteProtectedRange.protectedRangeId);
+      if (r.deleteEmbeddedObject) for (const x of sheets) x.charts = x.charts.filter((c) => c.chartId !== r.deleteEmbeddedObject.objectId);
+    }
+    return {};
+  };
+  const count = () => sheets.map((x) => [x.properties.title, x.conditionalFormats.length, x.bandedRanges.length, x.protectedRanges.length, x.charts.length]);
+  return { m, batches, count, sheets };
+}
+
+test("a newly shared sheet is set up once, with one styling batch and charts", async () => {
+  const w = sheet();
+  assert.equal(await ensure(w.m.sheets), true);
+  assert.deepEqual(w.sheets.map((x) => x.properties.title).sort(), ["Sheet1", ...TABS].sort());
+  assert.equal(w.batches.length, 2, "structure, then styling");
+  assert.equal(w.sheets.find((x) => x.properties.title === "Dashboard")!.charts.length, 10);
+  assert.equal(w.m.cells.get("_caltab!AP1"), VERSION);
+  assert.equal(await ensure(w.m.sheets), false);
+});
+
+test("an upgrade restyles without piling up and without touching what was typed", async () => {
+  const w = sheet({ "Settings!B1": "MyWallet", "Settings!B3": "mainnet", "Orders!B2": "SOL", "Risk!L6": -33 }, ["Sheet1", "Settings", "Orders", "Risk"]);
+  await setup(w.m.sheets);
+  const once = w.count();
+  w.m.cells.set("_caltab!AP1", VERSION - 1);
+  assert.equal(await ensure(w.m.sheets), true);
+  assert.deepEqual(w.count(), once);
+  assert.deepEqual(["Settings!B1", "Settings!B3", "Orders!B2", "Risk!L6"].map((c) => w.m.cells.get(c)), ["MyWallet", "mainnet", "SOL", -33]);
+  assert.equal(w.m.cells.get("Orders!T1"), "recurring line", "a missing header is filled");
+  assert.deepEqual(w.sheets[0].conditionalFormats, [], "the user's tab is left alone");
+  const styled = w.batches.flat().filter((r: any) => r.repeatCell || r.updateCells);
+  assert.ok(styled.every((r: any) => !r.repeatCell?.cell.userEnteredValue && (r.updateCells?.fields ?? "note") === "note"), "styling writes no values");
+});
+
+test("marks are recorded for the charts only where setup made a Dashboard, oldest first", async () => {
+  const w = sheet();
+  await setup(w.m.sheets);
+  let asOf = 0;
+  const relay = async (path: string) => (path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : { asOf: (asOf += 60_000), markets: { SOL: { mark: 59 + asOf / 60_000, fundingIntervalSeconds: 3600 } }, account: null });
+  await tick(w.m.sheets, relay);
+  await tick(w.m.sheets, relay);
+  assert.deepEqual([w.m.cells.get("_caltab!B400"), w.m.cells.get("_caltab!B401")], [60, 61]);
+
+  const plain = fake({});
+  await tick(plain.sheets, relay);
+  assert.equal(plain.cells.get("_caltab!B400"), undefined);
+});

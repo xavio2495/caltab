@@ -24,6 +24,9 @@ export const LAYOUT = {
   watchStatus: "Watches!I2:M51",
   watchState: "_caltab!AL1",
   notionSeen: "_caltab!AN1",
+  version: "_caltab!AP1",
+  history: "_caltab!A399:G519",
+  historyRows: "_caltab!A400:G519",
   alerts: "Alerts!A2:E201",
   oddsIds: "Odds!A2:A51",
   odds: "Odds!B2:F51",
@@ -36,9 +39,12 @@ export const LAYOUT = {
 };
 
 /** Size of each tab the worker owns: every range it reads or writes must fit. */
-export const GRID = { rowCount: 1000, columnCount: 40 };
+export const GRID = { rowCount: 1000, columnCount: 50 };
 
-export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds", "Intents", "Watches", "Alerts"];
+/** Raise this to have sheets set up again: new tabs and styling are applied, typed cells stay. */
+export const VERSION = 2;
+
+export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard"];
 
 const MARKET = "_caltab!$A$5:$A$304";
 const STALE = 'NOW()-_caltab!$B$1>10/1440, "#N/A: data older than 10 minutes"';

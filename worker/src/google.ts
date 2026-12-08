@@ -66,7 +66,7 @@ export function sheets(id: string) {
     async clear(ranges: string[]) {
       await call("/values:batchClear", { ranges });
     },
-    meta: () => call("?fields=sheets.properties"),
+    meta: (fields = "sheets.properties") => call(`?fields=${encodeURIComponent(fields)}`),
     update: (requests: unknown[]) => call(":batchUpdate", { requests }),
   };
 }

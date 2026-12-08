@@ -1,5 +1,6 @@
 // One tick: run requested sensitivities, then write fresh data into the sheet.
 import { createHash } from "node:crypto";
+import { HISTORY_MARKETS, HISTORY_ROWS } from "../template/style.ts";
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
 import { fill, size, type Level } from "./hedge.ts";
@@ -15,7 +16,7 @@ import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
-const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts"]);
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard"]);
 // sheet names are not case sensitive
 const managed = new Set([...MANAGED].map((t) => t.toLowerCase()));
 
@@ -138,7 +139,13 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
     // what did not fit is said, not dropped quietly
     ["Settings!C1", [[[markets.length > 300 && "markets cut at 300", positions.length > 100 && "positions cut at 100", accounts.length > 100 && "accounts cut at 100"].filter(Boolean).join("; ")]]],
   ];
-  const stored = (await s.get([L.stored]))[0];
+  const [stored, history] = await s.get([L.stored, L.history]);
+  // the last two hours of marks, oldest first, for the charts
+  if (history[0]?.[0] === "time") {
+    const marks = [serial(state.asOf), ...HISTORY_MARKETS.map((m) => state.markets[m]?.mark ?? "")];
+    const seen = [...history.slice(1).filter((r) => r[0]), marks].slice(-HISTORY_ROWS);
+    writes.push([L.historyRows, block(seen, HISTORY_ROWS, 1 + HISTORY_MARKETS.length)]);
+  }
   if (rows.some((r) => r[0])) {
     const model = await modelHash(s);
     const hedges: Cell[][] = [];
