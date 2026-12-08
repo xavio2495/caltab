@@ -2,7 +2,7 @@
 // reads the owner's input and shows results. Anyone else's words are never read as the owner's: an
 // item counts only if the owner wrote it last, or the worker did and its signed mark still matches.
 import { querier, type Call } from "./notion.ts";
-import { MemoryRejected, ownerMark, type Answer, type Intent, type ModelCell, type Published, type RecurringLine, type Surface, type WatchSpec } from "./surface.ts";
+import { MemoryRejected, ownerMark, type Answer, type Intent, type ModelCell, type Prefs, type Published, type RecurringLine, type Surface, type WatchSpec } from "./surface.ts";
 
 const text = (content: string) => (content ? [{ text: { content: content.slice(0, 2000) } }] : []);
 const title = (v: string) => ({ title: text(v) });
@@ -86,7 +86,7 @@ export async function setupNotion(call: Call, page: string, secret: string): Pro
     have.push(...list.results.map((p: any) => str(p.properties.Name)));
     next = list.has_more ? list.next_cursor : "";
   } while (next);
-  for (const [name, value] of [["Wallet", ""], ["Positions", "testnet"], ["Share model values", "no"]]) {
+  for (const [name, value] of [["Wallet", ""], ["Positions", ""], ["Share model values", ""]]) {
     if (have.includes(name)) continue;
     const made = await call("POST", "/pages", { parent: { type: "data_source_id", data_source_id: sources.Settings }, properties: { Name: title(name), Value: rich(value) } });
     await call("PATCH", `/pages/${made.id}`, { properties: { Mark: rich(ownerMark(secret, made.id, JSON.stringify([name, value]))) } });
@@ -94,7 +94,7 @@ export async function setupNotion(call: Call, page: string, secret: string): Pro
   return sources;
 }
 
-export function notionSurface(call: Call, sources: Databases, owner: string, secret: string): Surface {
+export function notionSurface(call: Call, sources: Databases, owner: string, secret: string, prefs?: Prefs): Surface {
   let me = "";
   const bot = async () => (me ||= (await call("GET", "/users/me")).id);
 
@@ -219,8 +219,8 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
       }
       return {
         wallets: (values.Wallet ?? "").split(",").map((w) => w.trim()).filter(Boolean),
-        positions: values.Positions?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
-        ...(values["Share model values"]?.toLowerCase() === "yes" && { shareValues: true }),
+        positions: (values.Positions || prefs?.positions)?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
+        ...((values["Share model values"] ? values["Share model values"].toLowerCase() === "yes" : prefs?.shareModelValues) && { shareValues: true }),
       };
     },
 

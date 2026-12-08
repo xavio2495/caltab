@@ -12,6 +12,7 @@ import { relayClient } from "./relay.ts";
 import { runSurface } from "./runner.ts";
 import { ensure } from "./setup.ts";
 import { snapshot } from "./snapshot.ts";
+import type { Prefs } from "./surface.ts";
 import { tick } from "./sync.ts";
 
 export type Connection = {
@@ -182,6 +183,9 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
 export const openBox = (box: string, privateKey: string) =>
   privateDecrypt({ key: privateKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, Buffer.from(box, "base64")).toString("utf8");
 
+/** The dashboard's settings; unreadable means the defaults: testnet, nothing shared. */
+export const prefsOf = (relay: Relay): Promise<Prefs | undefined> => relay("/v1/settings").catch(() => undefined);
+
 export function realDeps(relayUrl: string, token: string, boxKey: string): Deps {
   const calls = new Map<string, Call>(); // one pacer per token
   const notionCall = (c: Connection) => {
@@ -200,12 +204,12 @@ export function realDeps(relayUrl: string, token: string, boxKey: string): Deps 
     notion: notionCall,
     async runSheet(s, relay, cal, ref) {
       await ensure(s);
-      await tick(s, relay, cal, false, `https://docs.google.com/spreadsheets/d/${ref}`);
+      await tick(s, relay, cal, false, `https://docs.google.com/spreadsheets/d/${ref}`, null, "sheet", await prefsOf(relay));
     },
     async runNotion(c, call, owner, relay, cal) {
       // stable across restarts, and different for every owner's page
       const secret = createHmac("sha256", boxKey).update(`caltab-notion-mark:${c.tenant}:${c.ref}`).digest("base64url");
-      await runSurface(notionSurface(call, await setupNotion(call, c.ref, secret), owner, secret), relay, cal, Date.now());
+      await runSurface(notionSurface(call, await setupNotion(call, c.ref, secret), owner, secret, await prefsOf(relay)), relay, cal, Date.now());
     },
     now: Date.now,
   };

@@ -30,6 +30,9 @@ export type ModelCell = {
   bump?: number;
 };
 
+/** The hosted dashboard's settings, used where the document leaves its own empty. */
+export type Prefs = { positions: "testnet" | "mainnet"; shareModelValues: boolean };
+
 export type Settings = {
   /** public addresses; orders are for the first */
   wallets: string[];

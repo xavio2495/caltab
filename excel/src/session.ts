@@ -8,7 +8,7 @@ import type { Market, Snapshot } from "./functions.ts";
 
 // Live data the Google Sheet's formulas read. Here the functions hold it in memory, and
 // writing it every refresh would wipe the undo history.
-const UNREAD = new Set([L.meta, L.markets, L.positions, L.accounts]);
+const UNREAD = new Set([L.meta, L.network, L.markets, L.positions, L.accounts]);
 
 // Tabs the shared tick writes to only where they exist, so any of these may be the user's own.
 const OPTIONAL = ["Recurring", "ModelCells", "Odds", "Intents", "Watches", "Alerts", "Policy"];

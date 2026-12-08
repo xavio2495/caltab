@@ -38,6 +38,8 @@ export const LAYOUT = {
   reverify: "Audit!B1",
   audit: "Audit!A3:H1000",
   meta: "_caltab!B1",
+  /** the network this tick read positions from, wherever that was chosen */
+  network: "_caltab!D1",
   markets: "_caltab!A5:H304",
   positions: "_caltab!J5:S104",
   accounts: "_caltab!U5:Y104",
@@ -108,7 +110,7 @@ export const paste = () =>
 
 const live = (expr: string) => `=ARRAYFORMULA(IF(C7:C106="", "", ${expr}))`;
 const lookup = (c: string) => `XLOOKUP(C7:C106, ${MARKET}, ${col(c)})`;
-const TESTNET = 'Settings!$B$3<>"mainnet"';
+const TESTNET = '_caltab!$D$1<>"mainnet"';
 const STALE_NA = 'NOW()-_caltab!$B$1>10/1440, "#N/A: stale"';
 const pnl = ["L", "M", "N", "O", "P"];
 const after = ["Q", "R", "S", "T", "U"];
@@ -119,7 +121,7 @@ const perDollar = `${driver("H")}/${driver("I")}`;
 
 /** Cells written once by setup. */
 export const CONTENT: [string, (string | number | boolean)[][]][] = [
-  ["Settings!A1:B6", [["Wallets (public keys, comma separated; orders use the first)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet (read only)", "testnet"], ["Orders network", "Testnet"], ["Share model values with my AI", false], ["Load a ready model into ModelCells", ""]]],
+  ["Settings!A1:B6", [["Wallets (public keys, comma separated; orders use the first)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet, read only (blank: testnet)", ""], ["Orders network", "Testnet"], ["Share model values with my AI", ""], ["Load a ready model into ModelCells", ""]]],
   ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell (or none)", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
   ["Orders!A1:T1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned/tap)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit", "recurring line"]]],
   ["Recurring!A1:O1", [["line id", "market", "action (reduce/buy/sell/target)", "amount (reduce %, units, $ to buy or sell, or target position)", "every (daily, mon..sun)", "time (UTC)", "window minutes", "create minutes before", "limit % past the mark (max 2)", "mode (sign/presigned)", "cap units", "on", "last period (UTC)", "last order id", "status"]]],
@@ -133,7 +135,7 @@ export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["Audit!A2:H2", [["row id", "verdict", "market", "side", "units", "limit", "transaction", "receipt"]]],
   ["_caltab!A1", [["as of (UTC)"]]],
   ["_caltab!A4:Y4", [["market", "mark", "index", "price time", "funding %", "interval h", "next funding", "status", "", "wallet", "subaccount", "market", "size", "entry", "mark", "uPnL", "initial margin", "liq price", "liq distance %", "", "wallet", "subaccount", "effective collateral", "initial margin", "margin use %"]]],
-  ["Risk!A4:B4", [["Positions from", "=Settings!B3"]]],
+  ["Risk!A4:B4", [["Positions from", "=_caltab!D1"]]],
   ["Risk!C1", [['=IF(NOW()-$B$1>10/1440, "STALE: these numbers are older than 10 minutes, do not rely on them", "")']]],
   ["Risk!A1:B3", [
     ["Data as of (UTC)", "=_caltab!B1"],
