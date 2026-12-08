@@ -78,3 +78,12 @@ test("the hosted manifest defaults to the site, and the address can be set at bu
   assert.equal(hosted(), "https://example.com/x");
   delete process.env.CALTAB_ADDIN_URL;
 });
+
+test("the pane's font ships with the add-in", async () => {
+  const dir = mkdtempSync(`${tmpdir()}/caltab-excel-`);
+  await dist(dir);
+  const page = readFileSync(`${dir}/taskpane.html`, "utf8");
+  assert.match(page, /url\(inter\.woff2\)/);
+  assert.match(page, /font-src 'self'/);
+  assert.ok(readdirSync(dir).includes("inter.woff2"));
+});

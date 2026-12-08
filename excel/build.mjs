@@ -41,6 +41,10 @@ export async function dist(dir = here("./dist"), base = "") {
   mkdirSync(dir, { recursive: true });
   await build({ ...options, entryPoints: [here("./src/taskpane.ts")], outfile: `${dir}/taskpane.js` });
   for (const file of ["taskpane.html", "functions.json"]) copyFileSync(here(`./src/${file}`), `${dir}/${file}`);
+  // Inter is served with the add-in, so nothing is fetched from a font service
+  const inter = here("./node_modules/@fontsource-variable/inter/");
+  copyFileSync(`${inter}files/inter-latin-wght-normal.woff2`, `${dir}/inter.woff2`);
+  copyFileSync(`${inter}LICENSE`, `${dir}/inter-license.txt`);
   for (const size of [16, 32, 80]) writeFileSync(`${dir}/icon-${size}.png`, icon(size));
   if (!base) return;
   if (!base.startsWith("https://")) throw new Error("Office loads add-ins over https only");

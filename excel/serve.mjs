@@ -4,7 +4,7 @@ import { createServer } from "node:https";
 import { homedir } from "node:os";
 import { extname } from "node:path";
 
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".png": "image/png" };
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".png": "image/png", ".woff2": "font/woff2" };
 const certs = `${homedir()}/.office-addin-dev-certs`;
 
 createServer({ cert: readFileSync(`${certs}/localhost.crt`), key: readFileSync(`${certs}/localhost.key`) }, (req, res) => {
