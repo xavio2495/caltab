@@ -294,3 +294,13 @@ test("the Policy database shows each limit, and is blanked when the limits canno
   await w.surface.publish({ ...state, policy: null });
   assert.deepEqual(w.rows("Policy").map((p: any) => [p.properties["Per day USD"].number, p.properties["Left today USD"].number]), [[null, null]]);
 });
+
+test("empty Notion settings take the hosted dashboard's, and typed ones win", async () => {
+  const w = await start();
+  const hosted = notionSurface(w.call, w.sources, "me", SECRET, { positions: "mainnet", shareModelValues: true });
+  assert.deepEqual(await hosted.settings(), { wallets: [], positions: "mainnet", shareValues: true });
+  const [, positions, share] = w.rows("Settings");
+  w.edit(positions, { Value: { rich_text: [{ plain_text: "testnet" }] } });
+  w.edit(share, { Value: { rich_text: [{ plain_text: "no" }] } });
+  assert.deepEqual(await hosted.settings(), { wallets: [], positions: "testnet" });
+});

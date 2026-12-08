@@ -18,7 +18,7 @@ import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 import { share } from "./share.ts";
 import { policyTab } from "./policy.ts";
-import type { HedgeResult } from "./surface.ts";
+import type { HedgeResult, Prefs } from "./surface.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
 const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells", "Policy"]);
@@ -110,7 +110,7 @@ async function driverResults(s: Sheets, rows: Cell[][], stored: Cell[][], flippe
   return list.map(({ cell, to, ...h }) => ({ ...h, ...(shareValues ? { value: values.get(cell) ?? null, target: { name: to, value: values.get(to) ?? null } } : {}) }));
 }
 
-export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null, surface = "sheet") {
+export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null, surface = "sheet", prefs?: Prefs) {
   s = oneTick(s);
   const restored = await restore(s);
   const [walletCell, runCell, rows, from, sharing, chosen] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template]);
@@ -127,7 +127,8 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   const wallets = String(walletCell[0]?.[0] ?? "").split(",").map((w) => w.trim()).filter(Boolean);
   if (wallets.length > 5) throw new Error("at most 5 wallets");
   // one network per refresh, so real and testnet positions are never shown together
-  const network = from[0]?.[0] === "mainnet" ? "mainnet" : "testnet";
+  // the sheet's own choice wins; an empty cell leaves it to the hosted dashboard, if there is one
+  const network = (from[0]?.[0] || prefs?.positions) === "mainnet" ? "mainnet" : "testnet";
   const url = (w: string) => `/v1/state?network=${network}${w ? `&wallet=${encodeURIComponent(w)}` : ""}`;
   const states = [];
   for (const w of wallets.length ? wallets : [""]) states.push({ wallet: w, ...(await relay(url(w))) });
@@ -149,6 +150,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
 
   const writes: Write[] = [
     [L.meta, [[serial(state.asOf)]]],
+    [L.network, [[network]]],
     [L.markets, block(markets.slice(0, 300), 300, 8)],
     [L.positions, block(positions.slice(0, 100), 100, 10)],
     [L.accounts, block(accounts.slice(0, 100), 100, 5)],
@@ -181,7 +183,8 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   for (const h of computed) if (!offsets.has(key(h.driver))) offsets.set(key(h.driver), h);
   state.hedges = offsets;
 
-  const shareValues = sharing[0]?.[0] === true;
+  const chosenShare = sharing[0]?.[0] ?? "";
+  const shareValues = chosenShare === "" ? prefs?.shareModelValues === true : chosenShare === true;
   const typed = await driverResults(s, rows, stored, flipped, shareValues);
   const named = new Set(typed.map((h) => key(h.driver)));
   const results = [...typed, ...computed.filter((h) => !named.has(key(h.driver)))];
