@@ -24,3 +24,21 @@ test("one sighting of a moved nonce does not cancel a row", async () => {
   assert.equal(rows.get("0123456789ab")!.status, "signed");
   assert.equal(rows.get("0123456789ab")!.moved, true);
 });
+
+test("a fill behind thousands of newer transactions is still found, and an unfinished search marks nothing", async () => {
+  const rows = rowStore(":memory:", "s".repeat(32), "", 5);
+  const start = Math.floor(Date.now() / 1000) - 600;
+  rows.put("0123456789ab", { wallet, market: "SOL", side: "buy", units: 0.5, limitPrice: 60, notBefore: start * 1000, notAfter: (start + 900) * 1000, mode: "sign", reduceOnly: false }, venue, () => 60);
+  let pages = 0;
+  const page = (n: number) => Array.from({ length: 1000 }, (_, i) => ({ signature: `${n}-${i}`, err: null, memo: null, blockTime: BigInt(start + 100) }));
+  const rpc: any = { getSignaturesForAddress: (_: string, o: { before?: string }) => ({ send: async () => (pages++, page(pages)) }) };
+  await tick(rows, rpc, venue, start + 2000);
+  assert.equal(pages, 5);
+  assert.equal(rows.get("0123456789ab")!.status, "pending");
+  // history that reaches back past the window start, with nothing for the row: missed
+  pages = 0;
+  rpc.getSignaturesForAddress = () => ({ send: async () => (++pages === 1 ? page(1) : [{ signature: "old", err: null, memo: null, blockTime: BigInt(start - 500) }]) });
+  await tick(rows, rpc, venue, start + 2000);
+  assert.equal(pages, 2);
+  assert.equal(rows.get("0123456789ab")!.status, "missed");
+});

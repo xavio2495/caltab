@@ -17,6 +17,8 @@ import type { rowStore, Stored } from "./rows.ts";
 import { sendIfSimulates } from "./send.ts";
 
 const GRACE = 60; // seconds after the window before a row with nothing on chain is closed
+const PAGE = 1000;
+const PAGES = 5; // shortcut: 5,000 transactions since the window opened, then the row stays open
 
 // The fill in a landed transaction, or null unless it is this row's order signed by this row's wallet.
 export async function readFill(rpc: Rpc<SolanaRpcApi>, signature: Signature, row: Stored, venue: Venue) {
@@ -71,13 +73,20 @@ async function look(rpc: Rpc<SolanaRpcApi>, signed: Stored[]) {
 
 // A row the user's own wallet signs and sends: find it by its receipt.
 async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boolean): Promise<Partial<Stored> | null> {
-  const recent = await rpc.getSignaturesForAddress(address(row.wallet), { limit: 50, commitment: "confirmed" }).send();
-  for (const s of recent) {
-    if (s.err || !s.memo?.endsWith(`caltab:${row.id}`)) continue;
-    const fill = await readFill(rpc, s.signature, row, venue);
-    if (fill) return { status: "filled", fill };
+  // page back to the window's start, so downtime or a busy wallet cannot hide the fill
+  let before: Signature | undefined;
+  for (let page = 0; page < PAGES; page++) {
+    const found = await rpc.getSignaturesForAddress(address(row.wallet), { limit: PAGE, commitment: "confirmed", ...(before && { before }) }).send();
+    for (const s of found) {
+      if (s.err || !s.memo?.endsWith(`caltab:${row.id}`)) continue;
+      const fill = await readFill(rpc, s.signature, row, venue);
+      if (fill) return { status: "filled", fill };
+    }
+    const last = found.at(-1);
+    if (found.length < PAGE || (last?.blockTime != null && Number(last.blockTime) < row.notBefore - GRACE)) return over ? { status: "missed" } : null;
+    before = last!.signature;
   }
-  return over ? { status: "missed" } : null;
+  return null; // not searched far enough to say it was missed
 }
 
 async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, seen: any, nonce: string | null) {
