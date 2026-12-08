@@ -104,6 +104,8 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
       }
       const updated = { ...watch, lastFired: at, lastValue: value };
       store(updated);
+      // surfaces read it within minutes; a week is kept
+      db.prepare("DELETE FROM fired WHERE tenant = ? AND at < ?").run(tenant, now - 7 * 86_400_000);
       db.prepare("INSERT INTO fired (watch, at, value, row, tenant) VALUES (?, ?, ?, ?, ?)").run(id, at, value, rowId, tenant);
       return { ...updated, rowId, ...(draftError && { draftError }) };
     },

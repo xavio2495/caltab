@@ -302,3 +302,13 @@ test("a window opened in the past counts on the day the row is saved", async () 
   assert.equal((await user("GET", "/v1/policy")).body.today.totalUsd, 120);
   server.close();
 });
+
+test("firings older than a week are dropped as new ones arrive", async () => {
+  const { server, user } = serve();
+  await user("PUT", "/v1/watches/0000000000f0", { market: "SOL", condition: "price_above", value: 1, cooldownMinutes: 1, paused: false });
+  server.rows.db.prepare("INSERT INTO fired (watch, at, value, row, tenant) VALUES ('old', ?, 1, NULL, '')").run(Date.now() - 8 * 86_400_000);
+  server.rows.db.prepare("INSERT INTO fired (watch, at, value, row, tenant) VALUES ('recent', ?, 1, NULL, '')").run(Date.now() - 6 * 86_400_000);
+  assert.equal((await user("POST", "/v1/watches/0000000000f0/fired", { at: Date.now(), value: 2 })).status, 200);
+  assert.deepEqual((await user("GET", "/v1/watches/fired")).body.fired.map((f: any) => f.watchId), ["recent", "0000000000f0"]);
+  server.close();
+});
