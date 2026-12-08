@@ -63,3 +63,25 @@ test("refuses bad tokens, writes and bad wallets", async () => {
   assert.equal((await call("/v1/state?wallet=../x")).status, 400);
   assert.throws(() => relay(""));
 });
+
+test("CORS opens /v1 to the configured add-in origin only", async () => {
+  const ask = async (addinOrigin: string, method: string, origin: string, auth = `Bearer ${token}`) => {
+    const server = relay(token, get, { addinOrigin }).listen(0);
+    const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1/state`, { method, headers: { origin, ...(auth && { authorization: auth }) } });
+    server.close();
+    return { status: res.status, allow: res.headers.get("access-control-allow-origin"), headers: res.headers };
+  };
+  const addin = "https://localhost:3000";
+  const preflight = await ask(addin, "OPTIONS", addin, "");
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.allow, addin);
+  assert.equal(preflight.headers.get("access-control-allow-methods"), "GET, PUT, DELETE, OPTIONS");
+  assert.equal(preflight.headers.get("vary"), "Origin");
+  const refused = await ask(addin, "GET", addin, "");
+  assert.deepEqual([refused.status, refused.allow], [401, addin]);
+  assert.equal((await ask(addin, "GET", addin)).status, 200);
+  assert.equal((await ask(addin, "OPTIONS", "https://evil.example", "")).allow, null);
+  assert.equal((await ask(addin, "GET", "https://localhost:3000.evil.example")).allow, null);
+  const closed = await ask("", "OPTIONS", addin, "");
+  assert.deepEqual([closed.status, closed.allow], [401, null]);
+});

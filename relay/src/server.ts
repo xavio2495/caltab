@@ -32,6 +32,8 @@ export function relay(
     testVenue = null as Venue | null,
     // Phoenix builder code, for Phoenix orders only; the test venue never carries it.
     builder = "",
+    // The one other origin allowed to call /v1 from a browser (the Excel add-in). Closed when empty.
+    addinOrigin = "",
     blockhash = null as null | (() => Promise<{ blockhash: string; lastValidBlockHeight: bigint }>),
     rpc = null as null | Rpc<SolanaRpcApi>,
   } = {},
@@ -224,6 +226,17 @@ export function relay(
     try {
       const url = new URL(req.url ?? "/", "http://relay");
       const open = url.pathname.match(/^\/(r|pay|signed|sign)\/([0-9a-f]{12})(\/step)?$/);
+      if (addinOrigin && url.pathname.startsWith("/v1/")) {
+        res.setHeader("vary", "Origin");
+        // set before anything can fail, so the add-in can read errors too
+        if (req.headers.origin === addinOrigin) {
+          res.setHeader("access-control-allow-origin", addinOrigin);
+          res.setHeader("access-control-allow-headers", "authorization, content-type");
+          res.setHeader("access-control-allow-methods", "GET, PUT, DELETE, OPTIONS");
+        }
+        // a preflight carries no token
+        if (req.method === "OPTIONS") return reply(204, "text/plain", "");
+      }
       if (url.pathname === "/health") return send(200, { ok: true, network: "testnet", signing: Boolean(testVenue && rpc) });
       if (url.pathname === "/sign.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL("../public/sign.js", import.meta.url), "utf8"));
       if (url.pathname === "/icon.svg") return reply(200, "image/svg+xml", ICON);
@@ -301,6 +314,7 @@ if (import.meta.main) {
     linkSecret,
     testVenue: venue,
     builder: process.env.PHOENIX_BUILDER_CODE || "",
+    addinOrigin: process.env.ADDIN_ORIGIN || "",
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
     rpc,
     db: `${dir}/rows.db`,
