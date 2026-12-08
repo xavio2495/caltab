@@ -1,5 +1,5 @@
 // Row store. A row link carries its own key, so a phone can open it without the relay token.
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { address } from "@solana/kit";
 import { invalid, type Row, type Venue } from "./order.ts";
@@ -25,14 +25,24 @@ export function rowStore(file: string, token: string, publicUrl: string, bandPct
   };
   // An unsigned row whose window has passed is missed.
   const status = (r: Stored) => (r.status === "pending" && r.notAfter * 1000 <= Date.now() ? "missed" : r.status);
+  const key = (id: string) => createHmac("sha256", token).update(id).digest("base64url");
   const view = (r: Stored) => ({
     id: r.id,
     status: status(r),
-    link: `${publicUrl}/r/${r.id}?k=${createHmac("sha256", token).update(r.id).digest("base64url")}`,
+    link: `${publicUrl}/r/${r.id}?k=${key(r.id)}`,
     fill: r.fill,
   });
 
   return {
+    // For the pages a phone opens: the key in the link stands in for the relay token.
+    open(id: string, k: string) {
+      const want = Buffer.from(key(id));
+      const got = Buffer.from(k);
+      const row = got.length === want.length && timingSafeEqual(got, want) ? load(id) : null;
+      if (!row) throw new RowError(404, "no such row");
+      return { ...row, status: status(row) };
+    },
+
     list: () => (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[]).map((x) => view(JSON.parse(x.body))),
 
     put(id: string, body: any, venue: Venue, mark: (market: string) => number) {
