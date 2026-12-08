@@ -75,7 +75,7 @@ const after = ["P", "Q", "R", "S", "T"];
 /** Cells written once by setup. */
 export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["Settings!A1:B4", [["Wallet (public key)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet (read only)", "testnet"], ["Orders network", "Testnet"]]],
-  ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
+  ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell (or none)", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
   ["Orders!A1:S1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit"]]],
   ["Audit!A1:B1", [["re-verify all", false]]],
   ["Audit!A2:H2", [["row id", "verdict", "market", "side", "units", "limit", "transaction", "receipt"]]],

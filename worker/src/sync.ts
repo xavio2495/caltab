@@ -42,6 +42,8 @@ async function runSensitivities(s: Sheets, rows: Cell[][]) {
     if (!d.name) continue;
     let out: Cell[];
     try {
+      if (!d.hedgeLine) throw new Error('name the hedge line cell, or write "none" if the model has no hedge line');
+      if (d.hedgeLine.toLowerCase() === "none") d.hedgeLine = "";
       for (const c of [d.cell, d.target, ...(d.hedgeLine ? [d.hedgeLine] : [])]) {
         if (!CELL.test(c) || MANAGED.has(c.split("!")[0].replaceAll("'", ""))) throw new Error(`"${c}" is not a model cell like Model!B3`);
       }

@@ -79,3 +79,13 @@ test("positions come from the network chosen in Settings, testnet unless it says
     assert.equal(asked[0], `/v1/state?network=${want}&wallet=${wallet}`);
   }
 });
+
+test("a driver without a hedge line answer is refused; \"none\" is an answer", async () => {
+  for (const [line, status] of [["", /name the hedge line/], ["none", /^ok$/]] as const) {
+    const m = model(false);
+    for (const [k, v] of Object.entries({ "Settings!B2": true, "Drivers!A2": "tariff", "Drivers!B2": "Model!B1", "Drivers!C2": "binary", "Drivers!E2": "Model!B2", "Drivers!F2": 0.38, "Drivers!G2": line }))
+      m.cells.set(k, v);
+    await tick(m.sheets, relay);
+    assert.match(String(m.cells.get("Drivers!O2")), status);
+  }
+});
