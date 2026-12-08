@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { paste } from "../template/template.ts";
 import { calendar } from "./calendar.ts";
-import { sheets } from "./google.ts";
+import { oneTick, sheets } from "./google.ts";
 import { client, notion } from "./notion.ts";
 import { notionSurface, setupNotion } from "./notion-surface.ts";
 import { runSurface } from "./runner.ts";
@@ -73,7 +73,8 @@ if (sheetless) {
   const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, need("CALTAB_SHEET_ID"), undefined, process.env.CALTAB_OWNER_EMAIL) : null;
   await serve(async () => {
     // a sheet just shared, or left by an older worker, is set up first
-    await ensure(sheet);
-    await tick(sheet, relay, cal, hide, sheetUrl, pages);
+    const once = oneTick(sheet);
+    await ensure(once);
+    await tick(once, relay, cal, hide, sheetUrl, pages);
   });
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { oneTick } from "../src/google.ts";
 import { ensure, setup } from "../src/setup.ts";
 import { tick } from "../src/sync.ts";
 import { GRID, TABS, VERSION } from "../template/template.ts";
@@ -77,4 +78,21 @@ test("a user's own tab with one of our names stops setup before anything is writ
     assert.equal(w.batches.length, 0);
     assert.deepEqual([...w.m.cells], [[`${tab}!B2`, "my numbers"]]);
   }
+});
+
+test("a tick reads the tab list once, and a tab added meanwhile is still seen", async () => {
+  const w = sheet();
+  await setup(w.m.sheets);
+  let lists = 0;
+  const read = w.m.sheets.meta;
+  w.m.sheets.meta = async (...a) => (lists++, read(...a));
+  const relay = async (path: string) => (path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : { asOf: 0, markets: {}, account: null });
+  await tick(w.m.sheets, relay);
+  assert.equal(lists, 1);
+
+  const s = oneTick(w.m.sheets);
+  const titles = async () => (await s.meta()).sheets.map((x: any) => x.properties.title);
+  assert.ok(!(await titles()).includes("New"));
+  await s.update([{ addSheet: { properties: { title: "New" } } }]);
+  assert.ok((await titles()).includes("New"));
 });
