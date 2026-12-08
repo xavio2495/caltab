@@ -22,6 +22,9 @@ export const LAYOUT = {
   accounts: "_caltab!U5:Y104",
 };
 
+/** Size of each tab the worker owns: every range it reads or writes must fit. */
+export const GRID = { rowCount: 1000, columnCount: 40 };
+
 export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab"];
 
 const MARKET = "_caltab!$A$5:$A$304";

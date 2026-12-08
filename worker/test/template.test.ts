@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { kind } from "../scripts/measure.ts";
+import { JOURNAL } from "../src/sensitivity.ts";
 import { setup } from "../src/setup.ts";
-import { CONTENT, NAMED_FUNCTIONS } from "../template/template.ts";
+import { CONTENT, GRID, LAYOUT, NAMED_FUNCTIONS } from "../template/template.ts";
 
 const header = (range: string) => CONTENT.find(([r]) => r === range)![1][0] as string[];
 const column = (letters: string) => [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
@@ -56,4 +57,13 @@ test("setup writes each cell once and the risk formulas read the columns they he
   assert.equal(new Set(CONTENT.map(([r]) => r)).size, CONTENT.length);
   const risk = header("Risk!A6:U6");
   assert.deepEqual(["C", "D", "F", "I", "K"].map((c) => risk[column(c)]), ["market", "size", "mark", "liq price", "funding/day"]);
+});
+
+test("every range the worker touches fits the tabs setup creates", () => {
+  for (const range of [...Object.values(LAYOUT), ...CONTENT.map(([r]) => r), JOURNAL]) {
+    for (const cell of range.split("!")[1].split(":")) {
+      const [, c, r] = cell.match(/^([A-Z]+)(\d+)$/)!;
+      assert.ok(column(c) < GRID.columnCount && Number(r) <= GRID.rowCount, range);
+    }
+  }
 });
