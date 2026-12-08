@@ -19,16 +19,18 @@ export async function ensure(s: Sheets) {
 /** What each tab's A1 says when it is ours. */
 const FIRST_CELL = new Map([...CONTENT, ...DASHBOARD].filter(([range]) => /!A1(:|$)/.test(range)).map(([range, v]) => [range.split("!")[0], String(v[0][0])]));
 
-/** Throws when a tab with one of our names holds something that is not ours. */
+/** Throws when a tab with one of our names holds something that is not ours. An empty one is adopted. */
 export async function checkOurs(s: Sheets, existing: string[]) {
-  const named = existing.filter((t) => TABS.includes(t) && t !== "_caltab");
+  const named = existing.filter((t) => TABS.includes(t));
   if (!named.length) return;
-  const grids = await s.get(named.map((t) => `'${t}'!A1:Z200`), "FORMULA");
+  // the headings, and the whole of each tab: anything typed anywhere in it counts
+  const grids = await s.get(named.flatMap((t) => [`'${t}'!A1:B1`, `'${t}'`]), "FORMULA");
   named.forEach((tab, i) => {
-    const first = String(grids[i][0]?.[0] ?? "");
+    const [head, all] = [grids[2 * i], grids[2 * i + 1]];
+    const first = String(head[0]?.[0] ?? "");
     // "market" alone is a likely heading of a user's own limits table, so Policy checks its second one too
-    const ours = tab === "Settings" ? first.startsWith("Wallet") : first === FIRST_CELL.get(tab) && (tab !== "Policy" || grids[i][0]?.[1] === "per order limit USD");
-    if (!ours && grids[i].some((row) => row.some((v) => v !== ""))) {
+    const ours = tab === "Settings" ? first.startsWith("Wallet") : first === FIRST_CELL.get(tab) && (tab !== "Policy" || head[0]?.[1] === "per order limit USD");
+    if (!ours && all.some((row) => row.some((v) => v !== ""))) {
       throw new Error(`the sheet already has its own tab called "${tab}": rename it and Caltab will set up`);
     }
   });
@@ -51,6 +53,8 @@ export async function setup(s: Sheets) {
           fields: "gridProperties(rowCount,columnCount)",
         },
       })),
+    // an empty one already there, as in a copied template, is hidden like one we make
+    ...found.filter((p) => p.title === "_caltab" && !p.hidden).map((p) => ({ updateSheetProperties: { properties: { sheetId: p.sheetId, hidden: true }, fields: "hidden" } })),
     ...missing.map((title) => ({ addSheet: { properties: { title, hidden: title === "_caltab", gridProperties: GRID } } })),
   ];
   await s.update(structure);

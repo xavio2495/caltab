@@ -155,3 +155,22 @@ test("a Policy write that fails does not stop the rest of the refresh", async ()
   await tick(w.m.sheets, relay);
   assert.ok(asked.indexOf("/v1/watches") > asked.indexOf("/v1/policy"));
 });
+
+test("a copied template's empty tabs with our names are adopted and filled", async () => {
+  const w = sheet({}, ["Sheet1", "_caltab", "Drivers", "Odds"]);
+  assert.equal(await ensure(w.m.sheets), true);
+  assert.equal(w.m.cells.get("Drivers!A1"), "name");
+  assert.equal(w.m.cells.get("_caltab!AP1"), VERSION);
+  assert.match(String(w.m.cells.get("Odds!A1")), /^market id/);
+  assert.deepEqual(w.sheets.map((s) => s.properties.title).sort(), [...TABS, "Sheet1"].sort());
+  assert.ok(w.batches.flat().some((r) => r.updateSheetProperties?.fields === "hidden" && r.updateSheetProperties.properties.sheetId === 1));
+});
+
+test("a tab with our name that holds anything, anywhere, is still refused", async () => {
+  for (const cell of ["Drivers!AB500", "_caltab!B7", "Odds!A2"]) {
+    const w = sheet({ [cell]: "mine" }, ["Sheet1", "_caltab", "Drivers", "Odds"]);
+    await assert.rejects(ensure(w.m.sheets), new RegExp(`own tab called "${cell.split("!")[0]}"`));
+    assert.equal(w.batches.length, 0);
+    assert.deepEqual([...w.m.cells], [[cell, "mine"]]);
+  }
+});
