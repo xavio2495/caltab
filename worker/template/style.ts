@@ -19,6 +19,9 @@ const lead = (ms: number) => (ms < 3_600_000 ? `${ms / 60_000}m` : `${ms / 3_600
 export const DASHBOARD: [string, (string | number)[][]][] = [
   // heads the price history; the worker records one only where this is present
   ["_caltab!A399:G399", [["time", ...HISTORY_MARKETS]]],
+  // what the charts plot: Sheets starts a value axis at zero, which flattens a price; its change does not
+  ["_caltab!I399:N399", [[...HISTORY_MARKETS]]],
+  ["_caltab!I400", [['=ARRAYFORMULA(IF(B400:G519="", "", (B400:G519/B400:G400-1)*100))']]],
   ["Dashboard!A1:D1", [["market", "mark", "funding %", "last two hours"]]],
   [
     "Dashboard!A2:D7",
@@ -202,6 +205,7 @@ export function styleRequests(found: any[]): unknown[] {
   // added last, so it wins: stale numbers never look live
   rule("Risk", grid("Risk", 0, 320, 0, 21), "=NOW()-$B$1>10/1440", { backgroundColor: gray(0.85), textFormat: { foregroundColor: gray(0.5), strikethrough: true } });
 
+  if (ids.has("_caltab")) cell(grid("_caltab", 399, HISTORY_ROWS, 0), { numberFormat: { type: "TIME", pattern: "HH:mm" } }, "userEnteredFormat.numberFormat");
   out.push(...charts(ids));
   return out;
 }
@@ -236,7 +240,7 @@ function charts(ids: Map<string, number>) {
   };
   const rates = FILLS.markets.SOL?.length ?? 0;
   return [
-    ...HISTORY_MARKETS.map((m, i) => chart(`${m} mark, last two hours`, "LINE", source(data, 399, HISTORY_ROWS, 0), [source(data, 399, HISTORY_ROWS, 1 + i)], i)),
+    ...HISTORY_MARKETS.map((m, i) => chart(`${m} mark, % change over two hours (UTC)`, "LINE", source(data, 399, HISTORY_ROWS, 0), [source(data, 399, HISTORY_ROWS, 8 + i)], i)),
     chart("Funding % per interval", "COLUMN", source(dashboard, 1, 6, 0), [source(dashboard, 1, 6, 2)], 6),
     chart("Unrealised P&L by position, USD", "COLUMN", source(data, 4, 100, 11), [source(data, 4, 100, 15)], 7),
     chart("Hedge swing per driver, USD", "COLUMN", source(ids.get("Drivers"), 1, 50, 0), [source(ids.get("Drivers"), 1, 50, 7)], 8),
