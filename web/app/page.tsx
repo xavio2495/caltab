@@ -141,22 +141,16 @@ const PARTS = [
 
 // signed by a test script, from a real Google Sheet
 const FILLS = [
-  ["Pre-signed", "buy 0.1", "59.13"],
-  ["Sign at the time, from =HEDGE", "sell 2", "58.85"],
-  ["Recurring line", "buy 0.1", "59.11"],
-  ["Sign at the time, chain-clock check", "buy 0.1", "59.16"],
-  ["Sign at the time, deposit returned", "buy 0.1", "60.96"],
-  ["Pre-signed, deposit returned", "buy 0.1", "60.96"],
+  ["Pre-signed", "buy 0.1", "59.13", "38fzizdafbG2BMXJ4efAEV8GSSDMALVBGUDNsKtcjMCzq94SaJoc1juVS2jbueoBBeVeJKtfrtu7avKYbXuxSWRi"],
+  ["Sign at the time, from =HEDGE", "sell 2", "58.85", "xV5fggYHyHwQApRZ4TYrELj2Tgdob9YVseWK6FrB4KCNp9YASgQYnuZ4sy7BUE3YNjXJiw6uvR6Pi7erXTiXUk5"],
+  ["Sign at the time, recurring line", "buy 0.1", "59.11", "4b8BdVA3tceyGSzF6WPVguRSgZCo4HWKDKgyUydTuww49DXJPEs3URftUtSnGxNU6njQjY26t3Tp1TETGKkVUpev"],
+  ["Sign at the time, chain-clock check", "buy 0.1", "59.16", "4ppvXijWa6DX3N9QtzoJJkYzN6WsToF7cLQ1M7akzpkvLtB7FW8JCzG42cn1etkVnXByayBSfuno4fDraHFjCpX8"],
+  ["Sign at the time, deposit returned", "buy 0.1", "60.96", "zN6JX9k6RnppqKUHiA8LyM8Y6ta5uxvo4FDN1ta39Xb9hq2Qct14UkLGChNqxxgFAK2CwMGRw1XLS1NiRgXLAPC"],
+  ["Pre-signed, deposit returned", "buy 0.1", "60.96", "31sQfv3QpTNd8Zp6gSva2rB4ta8PNhQWPKBtP19ERjkZm9yHB8AW4D7xRhDBDG4ANvG68cmS86sk1NqaRpaLyvQC"],
 ];
 
 const tx = (id: string) => `https://explorer.solana.com/tx/${id}?cluster=devnet`;
-const FILL_TX = [
-  "38fzizdafbG2BMXJ4efAEV8GSSDMALVBGUDNsKtcjMCzq94SaJoc1juVS2jbueoBBeVeJKtfrtu7avKYbXuxSWRi",
-  "xV5fggYHyHwQApRZ4TYrELj2Tgdob9YVseWK6FrB4KCNp9YASgQYnuZ4sy7BUE3YNjXJiw6uvR6Pi7erXTiXUk5",
-  "4b8BdVA3tceyGSzF6WPVguRSgZCo4HWKDKgyUydTuww49DXJPEs3URftUtSnGxNU6njQjY26t3Tp1TETGKkVUpev",
-  "zN6JX9k6RnppqKUHiA8LyM8Y6ta5uxvo4FDN1ta39Xb9hq2Qct14UkLGChNqxxgFAK2CwMGRw1XLS1NiRgXLAPC",
-  "31sQfv3QpTNd8Zp6gSva2rB4ta8PNhQWPKBtP19ERjkZm9yHB8AW4D7xRhDBDG4ANvG68cmS86sk1NqaRpaLyvQC",
-];
+const short = (id: string) => `${id.slice(0, 6)}…${id.slice(-4)}`;
 const RETURN_TX = [
   "5iRUeckjqndCJtLYYhJsoijCrSn7XGaW5giVp92QFTX8MUY6BSHiE617GXTfgQ3qDwy3uuHPDDcfcQpT88JyCDAq",
   "5GpPpS7KrB8cZJFWYC8CHEvK5aZiLhWVr9ekHMDXsGygWrB3FdrL4s3zv5NLiktyubfgzu55pnypzD6n5kR7W927",
@@ -173,7 +167,7 @@ function TxLinks({ label, ids }: { label: string; ids: string[] }) {
     <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
       <span className="text-muted-foreground">{label}</span>
       {ids.map((id) => (
-        <a key={id} href={tx(id)} className="font-mono underline underline-offset-4">{id.slice(0, 6)}…{id.slice(-4)}</a>
+        <a key={id} href={tx(id)} className="font-mono underline underline-offset-4">{short(id)}</a>
       ))}
     </p>
   );
@@ -244,20 +238,23 @@ export default function Home() {
                   <tr className="border-b-2 border-foreground text-left">
                     <th className="py-2 font-medium">Order</th>
                     <th className="py-2 font-medium">Size</th>
-                    <th className="py-2 text-right font-medium">Price</th>
+                    <th className="py-2 pr-2 text-right font-medium">Price</th>
+                    <th className="py-2 text-right font-medium">Transaction</th>
                   </tr>
                 </thead>
                 <tbody className="tabular-nums">
-                  {FILLS.map(([kind, size, price]) => (
-                    <tr key={kind} className="border-b">
+                  {FILLS.map(([kind, size, price, id]) => (
+                    <tr key={id} className="border-b">
                       <td className="py-2 pr-2">{kind}</td>
                       <td className="py-2 pr-2 whitespace-nowrap">{size}</td>
-                      <td className="py-2 text-right">{price}</td>
+                      <td className="py-2 pr-2 text-right">{price}</td>
+                      <td className="py-2 text-right">
+                        <a href={tx(id)} className="font-mono underline underline-offset-4">{short(id)}</a>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-              <TxLinks label="Fills on the explorer" ids={FILL_TX} />
               <TxLinks label="Deposits returned" ids={RETURN_TX} />
             </div>
             <dl className="space-y-8">
