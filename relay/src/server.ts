@@ -44,6 +44,8 @@ export function relay(
     chainTime = null as null | (() => Promise<number>),
     odds = pmReader(),
     icsFeedVersion = "1",
+    // requests a minute for one row's pages; each can cost the RPC the watcher also needs
+    rowLimit = 120,
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
@@ -220,6 +222,16 @@ export function relay(
     if (value) throw new RowError(409, "get this row's deposit back first, from its link");
   }
 
+  // Counted only for requests that carry the row's key, so nobody else can use up a row's allowance.
+  const used = new Map<string, { minute: number; count: number }>();
+  function limit(id: string, k: string) {
+    rows.open(id, k);
+    const minute = Math.floor(Date.now() / 60_000);
+    const seen = used.get(id);
+    if (!seen || seen.minute !== minute) used.set(id, { minute, count: 1 });
+    else if (++seen.count > rowLimit) throw new RowError(429, "too many requests for this order; try again in a minute");
+  }
+
   async function route(method: string, url: URL, req: IncomingMessage) {
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
     if (row && method === "DELETE") {
@@ -294,6 +306,7 @@ export function relay(
         const [, kind, id, step] = open;
         const k = url.searchParams.get("k") ?? "";
         if (step && kind !== "sign") throw new RowError(404, "not found");
+        if (req.method !== "OPTIONS") limit(id, k);
         if (step) return send(200, await nextStep(id, k));
         if (kind === "sign") {
           if (req.method === "POST") return send(200, await submit(id, k, req));
@@ -374,5 +387,6 @@ if (import.meta.main) {
   });
   server.listen(port, () => console.log(`relay on :${port}`));
   // This process, not the sheet, decides when orders go out.
-  if (venue) run(server.rows, rpc, venue, ws);
+  // WATCH_RPC_URL gives the watcher an RPC of its own, apart from the one the public pages use.
+  if (venue) run(server.rows, process.env.WATCH_RPC_URL ? patientRpc(process.env.WATCH_RPC_URL) : rpc, venue, ws);
 }

@@ -10,6 +10,7 @@ services:
       LINK_SECRET: ${LINK_SECRET:?set LINK_SECRET to a second random value}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8787}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      WATCH_RPC_URL: ${WATCH_RPC_URL:-}
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
       VENUE_FILE: ${VENUE_FILE:-}
       ROW_BAND_PCT: ${ROW_BAND_PCT:-}

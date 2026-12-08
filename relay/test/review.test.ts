@@ -113,3 +113,15 @@ test("after a transaction is offered, the row cannot be changed or removed under
   assert.equal((await fetch(`${base}/v1/rows/${row.id}`, { method: "DELETE", headers: auth })).status, 409);
   server.close();
 });
+
+test("a row's pages are rate limited, and only its key counts", async () => {
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 58.75 }] }), { testVenue: venue, rowLimit: 3 }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const put = await fetch(`${base}/v1/rows/${row.id}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ wallet, market: "SOL", side: "sell", units: 2.5, limitPrice: 58.75, notBefore: Date.now() + 60_000, notAfter: Date.now() + 600_000, mode: "sign", reduceOnly: true }) });
+  const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
+  const get = async (key: string) => (await fetch(`${base}/r/${row.id}?k=${key}`)).status;
+  for (let i = 0; i < 10; i++) assert.equal(await get("x".repeat(43)), 404);
+  assert.deepEqual([await get(k!), await get(k!), await get(k!), await get(k!)], [200, 200, 200, 429]);
+  server.close();
+});
