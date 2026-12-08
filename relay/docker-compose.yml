@@ -16,6 +16,9 @@ services:
       PHOENIX_BUILDER_CODE: ${PHOENIX_BUILDER_CODE:-}
       # only for the Excel add-in, e.g. https://localhost:3000 while developing it
       ADDIN_ORIGIN: ${ADDIN_ORIGIN:-}
+      # prediction-market odds (read only): mainnet RPC unless set; a Jupiter key is optional
+      PREDICT_RPC: ${PREDICT_RPC:-}
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
     volumes:
       - rows:/app/data
   # HTTPS with an automatic certificate: docker compose --profile https up -d

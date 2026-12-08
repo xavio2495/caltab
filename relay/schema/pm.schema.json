@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v1/pm/<id>: prediction-market odds, read only",
+  "description": "Header: Authorization: Bearer <RELAY_TOKEN>. <id> is a PREDICT pm-AMM market account address, or a Jupiter prediction marketId such as POLY-1339768. Errors are {\"error\": string} with 401, 404, 429 (back off) or 502.",
+  "type": "object",
+  "required": ["source", "question", "yes", "no", "time", "sourceTime"],
+  "properties": {
+    "source": { "enum": ["predict", "jupiter"] },
+    "question": { "type": ["string", "null"] },
+    "yes": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "predict: the pool's YES price. jupiter: the YES buy price, so yes + no can be slightly over 1" },
+    "no": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "predict: 1 - yes. jupiter: the NO buy price" },
+    "time": { "type": "integer", "description": "Unix ms when the relay read it" },
+    "sourceTime": { "type": ["integer", "null"], "description": "Unix ms the venue gives for the price: PREDICT's last accrual; null for Jupiter" }
+  }
+}
