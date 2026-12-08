@@ -8,7 +8,7 @@ const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
 
 export const metadata: Metadata = {
   title: "Caltab — your risk sheet places the order, your wallet signs it",
-  description: "Live Phoenix perps data in Google Sheets, hedges sized from your own model, dated orders in your calendar. Self-hosted and open source.",
+  description: "Live Phoenix perps data in Google Sheets, hedges sized from your own model, dated orders in your calendar, signed in your own wallet. Testnet.",
 };
 
 // light unless the visitor chose dark; runs before the first paint
