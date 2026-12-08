@@ -7,6 +7,8 @@ import { NextResponse, type NextRequest } from "next/server";
 export function proxy(request: NextRequest) {
   const relay = process.env.RELAY_URL;
   if (!relay) return NextResponse.next();
+  // without it the relay would see every visitor as one, so nothing is passed on
+  if (!process.env.PROXY_SECRET) return new NextResponse("misconfigured", { status: 503 });
   const { pathname, search } = request.nextUrl;
   const headers = new Headers(request.headers);
   // the relay's service routes are not for the site: only a user's own token passes
@@ -16,7 +18,7 @@ export function proxy(request: NextRequest) {
   // /v1 is for clients with a user token (the Excel add-in), never for a browser's session
   if (pathname.startsWith("/v1/")) headers.delete("cookie");
   // set on every request, so a visitor's own values never get through
-  headers.set("x-caltab-proxy", process.env.PROXY_SECRET ?? "");
+  headers.set("x-caltab-proxy", process.env.PROXY_SECRET);
   // Vercel writes this itself from the connection
   headers.set("x-client-ip", (request.headers.get("x-vercel-forwarded-for") ?? request.headers.get("x-real-ip") ?? "").split(",")[0].trim());
   const path = pathname.startsWith("/api/") ? `/v1/${pathname.slice("/api/".length)}` : pathname;
