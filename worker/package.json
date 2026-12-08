@@ -1,0 +1,11 @@
+{
+  "name": "caltab-worker",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node --dns-result-order=ipv4first src/main.ts",
+    "setup": "node --dns-result-order=ipv4first src/main.ts setup",
+    "test": "node --test test/*.test.ts"
+  }
+}

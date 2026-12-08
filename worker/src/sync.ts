@@ -1,0 +1,121 @@
+// One tick: run requested sensitivities, then write fresh data into the sheet.
+import { createHash } from "node:crypto";
+import { LAYOUT as L } from "../template/template.ts";
+import type { Cell, Sheets, Write } from "./google.ts";
+import { fill, size, type Level } from "./hedge.ts";
+import { restore, sensitivity } from "./sensitivity.ts";
+
+export type Relay = (path: string) => Promise<any>;
+
+const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers"]);
+
+/** Fixed-size block, so rows that disappeared are blanked in the same write. */
+function block(rows: unknown[][], height: number, width: number): Cell[][] {
+  if (rows.length > height) throw new Error(`more than ${height} rows`);
+  return Array.from({ length: height }, (_, i) => Array.from({ length: width }, (_, j) => (rows[i]?.[j] ?? "") as Cell));
+}
+
+/** Sheets date serial, in UTC (the setup sets the spreadsheet's time zone to match). */
+const serial = (ms: number | null) => (ms === null ? "" : ms / 86_400_000 + 25_569);
+
+const driverOf = (r: Cell[]) => {
+  const [name, cell, kind, bump, target, market, hedgeLine] = Array.from({ length: 7 }, (_, i) => String(r[i] ?? "").trim());
+  return { name, cell, kind, bump: Number(bump), target, market, hedgeLine };
+};
+
+/** Changes when a formula or typed input of the user's model changes, not when live data does. */
+async function modelHash(s: Sheets) {
+  const tabs: string[] = (await s.meta()).sheets.map((x: any) => x.properties.title).filter((t: string) => !MANAGED.has(t));
+  const model = tabs.length ? await s.get(tabs.map((t) => `'${t.replaceAll("'", "''")}'`), "FORMULA") : [];
+  return createHash("sha256").update(JSON.stringify([tabs, model])).digest("hex").slice(0, 16);
+}
+
+const rowHash = (model: string, r: Cell[]) => `${model}:${createHash("sha256").update(JSON.stringify(driverOf(r))).digest("hex").slice(0, 8)}`;
+
+async function runSensitivities(s: Sheets, rows: Cell[][]) {
+  await s.set([[L.runCell, [[false]]]]);
+  const model = await modelHash(s);
+  for (const [i, r] of rows.entries()) {
+    const d = driverOf(r);
+    if (!d.name) continue;
+    let out: Cell[];
+    try {
+      for (const c of [d.cell, d.target, ...(d.hedgeLine ? [d.hedgeLine] : [])]) {
+        if (!CELL.test(c) || MANAGED.has(c.split("!")[0].replaceAll("'", ""))) throw new Error(`"${c}" is not a model cell like Model!B3`);
+      }
+      const { swing, move } = await sensitivity(s, d);
+      out = [swing, move, rowHash(model, r)];
+    } catch (e) {
+      out = ["", "", `error: ${(e as Error).message}`];
+    }
+    await s.set([[`Drivers!H${i + 2}:J${i + 2}`, [out]]]);
+  }
+}
+
+/** Units, notional, average fill, residual and status for one stored swing. */
+async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, relay: Relay): Promise<Cell[]> {
+  const d = driverOf(r);
+  const [swing, move, hash] = stored;
+  const fail = (why: string) => ["", "", "", "", why];
+  if (!d.name) return fail("");
+  if (String(hash ?? "").startsWith("error: ")) return fail(String(hash).slice(7));
+  if (typeof swing !== "number" || typeof move !== "number") return fail("run sensitivities first");
+  if (hash !== rowHash(model, r)) return fail("stale: model changed, run sensitivities");
+  try {
+    if (d.kind === "binary") {
+      // For a binary driver the market column holds the YES price.
+      const p = Number(d.market);
+      if (!(p > 0 && p < 1)) return fail("market must be the YES price, between 0 and 1");
+      const { units, residual } = size(swing, move, 1);
+      return [units, Math.abs(units) * (units > 0 ? p : 1 - p), units > 0 ? p : 1 - p, residual, "ok"];
+    }
+    const m = markets[d.market];
+    if (!m) return fail(`unknown market ${d.market}`);
+    const { units, residual } = size(swing, move, m.lotSize);
+    if (!units) return [0, 0, "", residual, "ok"];
+    const book = (await relay(`/v1/book/${d.market}`)) as { bids: Level[]; asks: Level[] };
+    const { notional, avgFill } = fill(units, book);
+    return [units, notional, avgFill, residual, "ok"];
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+}
+
+export async function tick(s: Sheets, relay: Relay) {
+  await restore(s);
+  const [walletCell, runCell, rows] = await s.get([L.walletCell, L.runCell, L.drivers]);
+  if (runCell[0]?.[0] === true) await runSensitivities(s, rows);
+
+  const wallet = String(walletCell[0]?.[0] ?? "").trim();
+  const state = await relay(`/v1/state${wallet ? `?wallet=${encodeURIComponent(wallet)}` : ""}`);
+
+  const markets = Object.entries<any>(state.markets).map(([symbol, m]) => [
+    symbol, m.mark, m.index, serial(m.priceTime), m.fundingRatePct, m.fundingIntervalSeconds / 3600, serial(m.nextFundingTime), m.status,
+  ]);
+  const positions = (state.account?.positions ?? []).map((p: any) => {
+    // Phoenix reports -1 when there is no liquidation price.
+    const liq = p.liquidationPrice > 0 ? p.liquidationPrice : null;
+    const distance = liq === null || !p.mark ? null : (liq / p.mark - 1) * 100;
+    return [wallet, p.subaccount, p.market, p.size, p.entry, p.mark, p.unrealizedPnl, p.initialMargin, liq, distance];
+  });
+  const accounts = (state.account?.subaccounts ?? []).map((a: any) => [
+    wallet, a.subaccount, a.effectiveCollateral, a.initialMargin,
+    a.effectiveCollateral > 0 && a.initialMargin !== null ? (a.initialMargin / a.effectiveCollateral) * 100 : null,
+  ]);
+
+  const writes: Write[] = [
+    [L.meta, [[serial(state.asOf)]]],
+    [L.markets, block(markets, 300, 8)],
+    [L.positions, block(positions, 100, 10)],
+    [L.accounts, block(accounts, 100, 5)],
+  ];
+  const stored = (await s.get([L.stored]))[0];
+  if (rows.some((r) => r[0])) {
+    const model = await modelHash(s);
+    const hedges: Cell[][] = [];
+    for (const [i, r] of rows.entries()) hedges.push(await hedgeRow(r, stored[i] ?? [], model, state.markets, relay));
+    writes.push([L.hedges, block(hedges, 50, 5)]);
+  }
+  await s.set(writes);
+}
