@@ -3,6 +3,7 @@ import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelconte
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
+import { fileURLToPath } from "node:url";
 import { ownerAuth, type Owner } from "./auth.ts";
 import { relayClient, type Relay } from "./relay.ts";
 import { tools } from "./tools.ts";
@@ -10,10 +11,19 @@ import { tools } from "./tools.ts";
 const ORIGINS = ["https://claude.ai", "https://claude.com"];
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const page = (body: string) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Caltab</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:30rem;margin:0 auto;padding:1.5rem}button{font:inherit;width:100%;padding:.8rem;background:#0a0a0a;color:#fff;border:0;border-radius:.5rem}</style>${body}</html>`;
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:30rem;margin:0 auto;padding:1.5rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f4f4;padding:.8rem;border-radius:.5rem}button{font:inherit;width:100%;margin:.4rem 0;padding:.8rem;background:#0a0a0a;color:#fff;border:0;border-radius:.5rem}</style>${body}</html>`;
 
 export function app(owner: Owner, relay: Relay) {
-  const auth = ownerAuth(owner);
+  const html = (res: express.Response, status: number, body: string) => {
+    res.set({ "cache-control": "no-store", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'" });
+    res.status(status).type("html").send(page(body));
+  };
+  const auth = ownerAuth(owner, (res, c) =>
+    html(res, 200, `<h1>Allow access to Caltab?</h1><p>The app at <strong>${esc(c.returnsTo)}</strong> asks to read your orders and positions, draft orders you must still sign, and keep watches. It cannot sign or move funds.</p>
+<p>Sign only if you started this yourself. This is the message your wallet will show:</p><pre id="message">${esc(c.message)}</pre>
+<form method="post" action="/consent"><input type="hidden" name="ticket" value="${esc(c.ticket)}"><input type="hidden" name="address"><input type="hidden" name="signature"></form>
+<div id="wallets"></div><p id="status" role="status"></p><script src="/consent.js"></script>`),
+  );
   const web = express();
   web.disable("x-powered-by");
   web.set("trust proxy", 1);
@@ -30,20 +40,12 @@ export function app(owner: Owner, relay: Relay) {
   }));
   web.get("/health", (_req, res) => void res.json({ ok: true }));
 
-  const html = (res: express.Response, status: number, body: string) => {
-    res.set({ "cache-control": "no-store", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
-    res.status(status).type("html").send(page(body));
-  };
-  web.get("/google/callback", async (req, res) => {
-    const allowed = await auth.googleCallback(String(req.query.code ?? ""), String(req.query.state ?? "")).catch(() => null);
-    if (!allowed) return html(res, 403, "<h1>Not allowed</h1><p>This server serves one account.</p>");
-    html(res, 200, `<h1>Allow access to Caltab?</h1><p>The app at <strong>${esc(allowed.returnsTo)}</strong> asks to read your orders and positions, draft orders you must still sign, and keep watches. It cannot sign or move funds.</p>
-<p>Press Allow only if you started this yourself.</p><form method="post" action="/consent"><input type="hidden" name="ticket" value="${esc(allowed.ticket)}"><button>Allow</button></form>`);
-  });
+  web.get("/consent.js", (_req, res) => void res.sendFile(fileURLToPath(new URL("consent.js", import.meta.url))));
   web.post("/consent", express.urlencoded({ extended: false, limit: "8kb" }), (req, res) => {
-    const url = auth.consent(String(req.body?.ticket ?? ""));
-    if (!url) return html(res, 400, "<h1>That took too long</h1><p>Start again from your app.</p>");
-    res.redirect(url);
+    const result = auth.consent(String(req.body?.ticket ?? ""), String(req.body?.address ?? ""), String(req.body?.signature ?? ""));
+    if (result.url) return res.redirect(result.url);
+    if (result.error === 403) return html(res, 403, "<h1>Not allowed</h1><p>This server serves one wallet. Switch the wallet to it and start again from your app.</p>");
+    html(res, 400, "<h1>That took too long, or was already used</h1><p>Start again from your app.</p>");
   });
 
   web.all(
@@ -69,6 +71,6 @@ if (import.meta.main) {
   const port = Number(process.env.PORT || 8788);
   const relay = relayClient(env("RELAY_URL"), env("RELAY_AGENT_TOKEN"));
   if (!env("RELAY_URL") || !env("RELAY_AGENT_TOKEN")) throw new Error("RELAY_URL and RELAY_AGENT_TOKEN are required");
-  app({ secret: env("MCP_SECRET"), email: env("OWNER_EMAIL"), googleId: env("GOOGLE_CLIENT_ID"), googleSecret: env("GOOGLE_CLIENT_SECRET"), publicUrl: env("PUBLIC_URL") || `http://localhost:${port}`, version: env("MCP_TOKEN_VERSION") || "1" }, relay)
+  app({ secret: env("MCP_SECRET"), wallets: env("OWNER_WALLET").split(",").map((w) => w.trim()).filter(Boolean), publicUrl: env("PUBLIC_URL") || `http://localhost:${port}`, version: env("MCP_TOKEN_VERSION") || "1" }, relay)
     .listen(port, () => console.log(`mcp on :${port}`));
 }

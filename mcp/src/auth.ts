@@ -1,12 +1,24 @@
-// An OAuth 2.1 authorization server with exactly one user: the owner, who proves it with Google.
+// An OAuth 2.1 authorization server for the owner's wallets only, proved by signing a message.
 // Everything it hands out is signed with MCP_SECRET, so nothing needs a database;
 // changing the secret signs every client out.
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, createPublicKey, randomBytes, timingSafeEqual, verify } from "node:crypto";
 import type { OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import { InvalidGrantError, InvalidRequestError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 
-export type Owner = { version?: string; secret: string; email: string; googleId: string; googleSecret: string; publicUrl: string; fetch?: typeof fetch };
+export type Owner = { version?: string; secret: string; wallets: string[]; publicUrl: string };
+export type Consent = { message: string; ticket: string; returnsTo: string };
+
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+// a wallet address is the ed25519 public key in base58
+function publicKey(address: string) {
+  let n = 0n;
+  for (const c of address) n = n * 58n + BigInt(BASE58.indexOf(c));
+  const hex = n.toString(16);
+  const bytes = Buffer.concat([Buffer.alloc(/^1*/.exec(address)![0].length), Buffer.from(n ? "0".repeat(hex.length % 2) + hex : "", "hex")]);
+  if (![...address].every((c) => BASE58.includes(c)) || bytes.length !== 32) throw new Error(`OWNER_WALLET: not a wallet address: ${address}`);
+  return createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: bytes.toString("base64url") }, format: "jwk" });
+}
 
 const CLAUDE = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"];
 export const allowedRedirect = (uri: string) => {
@@ -16,9 +28,11 @@ export const allowedRedirect = (uri: string) => {
   return u?.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname);
 };
 
-export function ownerAuth(o: Owner) {
+export function ownerAuth(o: Owner, show: (res: any, consent: Consent) => void) {
   if (o.secret.length < 32) throw new Error("MCP_SECRET must be at least 32 characters");
-  if (!o.email || !o.googleId || !o.googleSecret) throw new Error("OWNER_EMAIL, GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required");
+  if (!o.wallets.length) throw new Error("OWNER_WALLET is required");
+  // who may sign in; one wallet today
+  const owners = new Map(o.wallets.map((w) => [w, publicKey(w)]));
   const resource = new URL("/mcp", o.publicUrl).href;
   // raising the version signs every client out (refresh tokens last 30 days)
   const mac = (text: string) => createHmac("sha256", `${o.secret}:${o.version ?? "1"}`).update(text).digest();
@@ -33,7 +47,20 @@ export function ownerAuth(o: Owner) {
     const data = JSON.parse(Buffer.from(body, "base64url").toString());
     return data.kind === kind && data.exp > Date.now() / 1000 ? data : null;
   };
-  const used = new Set<string>(); // shortcut: one instance only; codes live 60 s
+  const used = new Set<string>(); // shortcut: one instance only; codes live 60 s, sign-in nonces 5 min
+
+  // what the wallet signs; every line comes from the sealed ticket, except the address
+  const message = (t: any, address: string) => `${new URL(o.publicUrl).host} wants you to sign in with your Solana account:
+${address}
+
+Allow "${t.name}" (returns to ${new URL(t.redirectUri).host}) to read your orders and positions, draft orders you must still sign, and keep watches. This signs no transaction and moves no funds.
+
+URI: ${resource}
+Version: 1
+Chain ID: devnet
+Nonce: ${t.nonce}
+Issued At: ${new Date(t.issued * 1000).toISOString()}
+Expiration Time: ${new Date((t.issued + 300) * 1000).toISOString()}`;
 
   const tokens = (clientId: string) => ({
     access_token: seal("access", { clientId }, 3600),
@@ -57,10 +84,14 @@ export function ownerAuth(o: Owner) {
     },
     async authorize(client, params, res) {
       if (params.resource && params.resource.href.replace(/\/$/, "") !== resource) throw new InvalidRequestError("unknown resource");
-      const state = seal("flow", { clientId: client.client_id, redirectUri: params.redirectUri, challenge: params.codeChallenge, state: params.state }, 600);
-      const google = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-      google.search = String(new URLSearchParams({ client_id: o.googleId, redirect_uri: new URL("/google/callback", o.publicUrl).href, response_type: "code", scope: "openid email", prompt: "select_account", state }));
-      res.redirect(google.href);
+      const flow = {
+        clientId: client.client_id, redirectUri: params.redirectUri, challenge: params.codeChallenge, state: params.state,
+        // the client chose its name: nothing in it may pass for another line of the message
+        name: (client.client_name ?? "").replace(/[^\p{L}\p{N} ._-]/gu, "").trim() || "an unnamed app",
+        nonce: randomBytes(16).toString("hex"),
+        issued: Math.floor(Date.now() / 1000),
+      };
+      show(res, { message: message(flow, "{address}"), ticket: seal("ticket", flow, 300), returnsTo: new URL(params.redirectUri).host });
     },
     async challengeForAuthorizationCode(client, code) {
       const c = unseal("code", code);
@@ -84,33 +115,18 @@ export function ownerAuth(o: Owner) {
     },
   };
 
-  // Google sends the browser back here. Only the owner gets further, to a screen that asks first.
-  async function googleCallback(code: string, state: string) {
-    const flow = unseal("flow", state);
-    if (!flow || !code) return null;
-    const res = await (o.fetch ?? fetch)("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      body: new URLSearchParams({ code, client_id: o.googleId, client_secret: o.googleSecret, redirect_uri: new URL("/google/callback", o.publicUrl).href, grant_type: "authorization_code" }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!res.ok) return null;
-    // received directly from Google over TLS, so its claims need no separate signature check
-    const { id_token } = (await res.json()) as { id_token?: string };
-    const claims = JSON.parse(Buffer.from(id_token?.split(".")[1] ?? "", "base64url").toString() || "{}");
-    const owner = ["https://accounts.google.com", "accounts.google.com"].includes(claims.iss) && claims.aud === o.googleId &&
-      claims.exp > Date.now() / 1000 && claims.email_verified === true && String(claims.email).toLowerCase() === o.email.toLowerCase();
-    return owner ? { returnsTo: new URL(flow.redirectUri).host, ticket: seal("ticket", flow, 300) } : null;
-  }
-
-  // The owner pressed Allow: send the client its one-time code.
-  function consent(ticket: string) {
+  // An owner signed the message: send the client its one-time code.
+  function consent(ticket: string, address: string, signature: string) {
     const t = unseal("ticket", ticket);
-    if (!t) return null;
+    if (!t || used.has(t.nonce)) return { error: 400 as const };
+    const key = owners.get(address);
+    if (!key || !verify(null, Buffer.from(message(t, address)), key, Buffer.from(signature, "base64"))) return { error: 403 as const };
+    used.add(t.nonce);
     const url = new URL(t.redirectUri);
     url.searchParams.set("code", seal("code", { clientId: t.clientId, redirectUri: t.redirectUri, challenge: t.challenge, jti: randomBytes(12).toString("hex") }, 60));
     if (t.state !== undefined) url.searchParams.set("state", t.state);
-    return url.href;
+    return { url: url.href };
   }
 
-  return { provider, googleCallback, consent, resource };
+  return { provider, consent, resource };
 }

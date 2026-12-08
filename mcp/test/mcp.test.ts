@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { relay } from "../../relay/src/server.ts";
@@ -17,16 +17,19 @@ const phoenix = async (path: string) => (path.includes("snapshot") ? venue : pat
 const backend = relay("o".repeat(32), phoenix, { agent: { token: agentToken, wallet, maxNotionalUsd: 500 } }).listen(0);
 const backendUrl = `http://127.0.0.1:${(backend.address() as { port: number }).port}`;
 
-// Google, standing in: whoever `account` is signs in
-let account: Record<string, unknown> = {};
-const google = (async () => {
-  const claims = { iss: "https://accounts.google.com", aud: "gid", exp: Math.floor(Date.now() / 1000) + 600, email: "owner@example.com", email_verified: true, ...account };
-  return new Response(JSON.stringify({ id_token: `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s` }));
-}) as unknown as typeof fetch;
+// a throwaway key pair standing in for a wallet
+function signer() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  let n = BigInt(`0x${Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex")}`);
+  let address = "";
+  for (; n; n /= 58n) address = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"[Number(n % 58n)] + address;
+  return { address, key: privateKey };
+}
+const mine = signer();
 
 const port = 18790;
 const base = `http://localhost:${port}`;
-const owner = { secret: "m".repeat(32), email: "owner@example.com", googleId: "gid", googleSecret: "gsecret", publicUrl: base, fetch: google };
+const owner = { secret: "m".repeat(32), wallets: [mine.address], publicUrl: base };
 const server = app(owner, relayClient(backendUrl, agentToken)).listen(port);
 after(() => {
   server.close();
@@ -37,24 +40,23 @@ const redirect = "http://localhost:9999/callback";
 const verifier = "v".repeat(64);
 const challenge = createHash("sha256").update(verifier).digest("base64url");
 const form = (data: Record<string, string>) => ({ method: "POST", redirect: "manual" as const, headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(data) });
-const register = async (redirect_uris: string[]) => fetch(`${base}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris, client_name: "test", token_endpoint_auth_method: "none" }) });
+const register = async (redirect_uris: string[], client_name = "test") => fetch(`${base}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris, client_name, token_endpoint_auth_method: "none" }) });
 
-// up to the consent screen
-async function signIn(clientId: string) {
-  const start = await fetch(`${base}/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256", state: "xyz", resource: `${base}/mcp` })}`, { redirect: "manual" });
-  assert.equal(start.status, 302);
-  const to = new URL(start.headers.get("location")!);
-  assert.equal(to.host, "accounts.google.com");
-  assert.equal(to.searchParams.get("redirect_uri"), `${base}/google/callback`);
-  return fetch(`${base}/google/callback?code=g&state=${encodeURIComponent(to.searchParams.get("state")!)}`);
-}
-async function codeFor(clientId: string) {
-  const screen = await signIn(clientId);
-  assert.equal(screen.status, 200);
-  const html = await screen.text();
+const unescape = (s: string) => s.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+// the consent screen: what to sign, and the ticket to send back
+async function screen(clientId: string) {
+  const res = await fetch(`${base}/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256", state: "xyz", resource: `${base}/mcp` })}`, { redirect: "manual" });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-security-policy")!, /script-src 'self';/);
+  const html = await res.text();
   assert.match(html, /localhost:9999[\s\S]*cannot sign/);
-  const ticket = /name="ticket" value="([^"]+)"/.exec(html)![1];
-  const back = new URL((await fetch(`${base}/consent`, form({ ticket }))).headers.get("location")!);
+  return { message: unescape(/<pre id="message">([^<]*)<\/pre>/.exec(html)![1]), ticket: /name="ticket" value="([^"]+)"/.exec(html)![1] };
+}
+const answer = (ticket: string, message: string, who: { address: string; key: KeyObject } = mine) =>
+  fetch(`${base}/consent`, form({ ticket, address: who.address, signature: sign(null, Buffer.from(message.replace("{address}", who.address)), who.key).toString("base64") }));
+async function codeFor(clientId: string) {
+  const { message, ticket } = await screen(clientId);
+  const back = new URL((await answer(ticket, message)).headers.get("location")!);
   assert.equal(back.searchParams.get("state"), "xyz");
   return back.searchParams.get("code")!;
 }
@@ -75,16 +77,32 @@ test("only the owner, only with the right verifier, only once, only back to a kn
   assert.equal((await register(["http://localhost:9999/callback", "https://evil.example/cb"])).status, 400);
   const clientId = ((await (await register([redirect])).json()) as any).client_id;
 
-  for (const other of [{ email: "someone@example.com" }, { email_verified: false }, { aud: "another-app" }, { iss: "https://evil.example" }, { exp: 1 }]) {
-    account = other;
-    assert.equal((await signIn(clientId)).status, 403, JSON.stringify(other));
-  }
-  account = {};
-  assert.equal((await fetch(`${base}/consent`, form({ ticket: "forged.ticket" }))).status, 400);
+  const { message, ticket } = await screen(clientId);
+  assert.match(message, /^localhost:18790 wants you to sign in[\s\S]*Allow "test"[\s\S]*Nonce: [0-9a-f]{32}\nIssued At: .*\nExpiration Time: /);
+  const other = signer();
+  // another wallet, someone else's signature under the owner's address, another domain, another client
+  assert.equal((await answer(ticket, message, other)).status, 403);
+  assert.equal((await answer(ticket, message, { address: mine.address, key: other.key })).status, 403);
+  assert.equal((await answer(ticket, message.replace("localhost:18790", "evil.example"))).status, 403);
+  assert.equal((await answer(ticket, message.replace('"test"', '"Claude"'))).status, 403);
+  assert.equal((await answer("forged.ticket", message)).status, 400);
+  const clock = Date.now() + 301_000;
+  const later = mock.method(Date, "now", () => clock);
+  assert.equal((await answer(ticket, message)).status, 400);
+  later.mock.restore();
+  assert.equal((await answer(ticket, message)).status, 302);
+  assert.equal((await answer(ticket, message)).status, 400); // the nonce is spent
   assert.equal((await exchange(clientId, await codeFor(clientId), "w".repeat(64))).status, 400);
   const code = await codeFor(clientId);
   assert.equal((await exchange(clientId, code)).status, 200);
   assert.equal((await exchange(clientId, code)).status, 400);
+});
+
+test("a client's name cannot add lines to what is signed", async () => {
+  const clientId = ((await (await register([redirect], 'x" (returns to claude.ai)\n\nNonce: 1\u202e{address}')).json()) as any).client_id;
+  const { message } = await screen(clientId);
+  assert.match(message, /Allow "x returns to claude.aiNonce 1address" \(returns to localhost:9999\)/);
+  assert.equal(message.split("\n").length, 11);
 });
 
 test("a signed-in client gets exactly these tools, and drafts a pending row", async () => {
