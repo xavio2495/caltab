@@ -152,7 +152,7 @@ export function relay(
 
   // A bonded order: the relay checks both transactions, then asks the keeper to accept the duty.
   async function open(row: ReturnType<typeof rows.open>, body: any) {
-    if (!testVenue || !bonded) throw new RowError(409, "bonded orders are not offered here");
+    if (!testVenue || !bonded || !rpc) throw new RowError(409, "bonded orders are not offered here");
     const { open: opening, landing, nonceAccount, nonce, blockhash: hash, lastValidBlockHeight } = body ?? {};
     const latest = { blockhash: hash, lastValidBlockHeight };
     const good = async () => {
@@ -163,8 +163,10 @@ export function relay(
     };
     if (!(await good().catch(() => false))) throw new RowError(400, "not this row's bonded order signed by its wallet");
     const { duty } = await accounts(row, bonded, nonceAccount, nonce);
+    // When the opening can no longer land, by this relay's own reading: the request's word is not signed.
+    const openUntil = String((await rpc!.getBlockHeight({ commitment: "confirmed" }).send()) + 160n);
     // stored first: if the keeper's answer is lost, the duty on chain is still followed
-    const stored = { status: "signed", duty: { account: duty as string, payout: bonded.payout, state: "open", openUntil: String(lastValidBlockHeight) }, signed: { wire: landing, nonceAccount, nonce, signature: "" as Signature } };
+    const stored = { status: "signed", duty: { account: duty as string, payout: bonded.payout, state: "open", openUntil }, signed: { wire: landing, nonceAccount, nonce, signature: "" as Signature } };
     if (!rows.save(row.id, "pending", stored, row.v)) throw new RowError(409, "row changed");
     try {
       await bonded.ask("/accept", { row, nonceAccount, open: opening, landing, blockhash: hash, lastValidBlockHeight });

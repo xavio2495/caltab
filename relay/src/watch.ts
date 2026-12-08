@@ -165,14 +165,21 @@ function ask(row: Stored, bonded: Bonded, path: "/land" | "/release", body: obje
     .finally(() => asking.delete(row.id));
 }
 
-// The transaction that ran a duty, found from the chain, so a lost keeper answer loses nothing.
-async function landing(rpc: Rpc<SolanaRpcApi>, account: string) {
+// The transaction that ran a duty, found from the chain, so a lost keeper answer loses nothing. Only the
+// duty program's own land of this duty counts, and only a fill line the venue logged under it.
+async function landing(rpc: Rpc<SolanaRpcApi>, account: string, program: string, venue: string) {
   const list = await rpc.getSignaturesForAddress(address(account), { limit: 50, commitment: "confirmed" }).send();
   for (const s of list) {
     if (s.err) continue;
     const tx = await rpc.getTransaction(s.signature, { commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 0 }).send();
-    const ticks = tx?.meta?.logMessages?.map((l) => l.match(/^Program log: caltab-fill market=\w+ side=\d lots=\d+ ticks=(\d+)$/)).find(Boolean)?.[1];
-    if (ticks) return { signature: s.signature, ticks: Number(ticks), time: Number(tx!.blockTime) * 1000 };
+    if (!tx?.meta || tx.meta.err) continue;
+    const { messageBytes } = getTransactionDecoder().decode(getBase64Encoder().encode(tx.transaction[0]));
+    const message = decompileTransactionMessage(getCompiledTransactionMessageDecoder().decode(messageBytes), { lastValidBlockHeight: 0n });
+    if (!message.instructions.some((i) => i.programAddress === program && i.data?.[0] === 3 && i.accounts?.[3]?.address === account)) continue;
+    const logs = tx.meta.logMessages ?? [];
+    const at = logs.indexOf(`Program ${venue} invoke [2]`);
+    const hit = at < 0 ? null : logs[at + 1]?.match(/^Program log: caltab-fill market=\w+ side=\d lots=\d+ ticks=(\d+)$/);
+    if (hit) return { signature: s.signature, ticks: Number(hit[1]), time: Number(tx.blockTime) * 1000 };
   }
   return null;
 }
@@ -186,21 +193,22 @@ async function settle(row: Stored, rows: ReturnType<typeof rowStore>, rpc: Rpc<S
   let duty = await dutyState(rpc, row.duty!.account);
 
   if (!duty) {
-    // not opened yet, never opening, or finished and already closed
-    const height = await rpc.getBlockHeight({ commitment: "confirmed" }).send();
-    const history = await rpc.getSignaturesForAddress(address(row.duty!.account), { limit: 1, commitment: "confirmed" }).send();
-    if (history.length) return save({ duty: seen("closed"), ...(row.status === "filled" ? {} : { status: "missed" }) });
-    // the opening can no longer land, so no bond exists and the order may be signed again
-    if (height > BigInt(row.duty!.openUntil ?? 0) && !(duty = await dutyState(rpc, row.duty!.account)))
-      return save({ status: "pending", duty: undefined, signed: undefined });
-    return;
+    // While the opening can still land, its absence says nothing.
+    if ((await rpc.getBlockHeight({ commitment: "confirmed" }).send()) <= BigInt(row.duty!.openUntil ?? 0)) return;
+    // Read again, after the height: now it is there, was opened and since closed, or never will be.
+    duty = await dutyState(rpc, row.duty!.account);
+    if (!duty) {
+      const history = await rpc.getSignaturesForAddress(address(row.duty!.account), { limit: 20, commitment: "confirmed" }).send();
+      if (history.some((s) => !s.err)) return save({ duty: seen("closed"), ...(row.status === "filled" ? {} : { status: "missed" }) });
+      return save({ status: "pending", duty: undefined, signed: undefined }); // no bond exists: sign again
+    }
   }
   const deadline = Number(duty.instant + duty.sla);
 
   if (duty.state === "landed") {
     const m = venue.markets.find((x) => x.symbol === row.market)!;
     if (duty.baseLots === 0n) return save({ duty: seen("landed"), status: "missed" }); // tried in time; the price was past the limit
-    const ran = await landing(rpc, row.duty!.account);
+    const ran = await landing(rpc, row.duty!.account, bonded.program, venue.exchange.programId);
     if (!ran) return; // not served yet
     return save({
       duty: seen("landed"),

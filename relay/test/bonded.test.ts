@@ -105,13 +105,14 @@ test("K1: a lost or slow keeper answer keeps the signed order; only its refusal 
   for (const [error, kept] of [[new Error("timeout"), true], [Object.assign(new Error("bad gateway"), { status: 502 }), true], [Object.assign(new Error("no"), { status: 409 }), false]] as const) {
     const owner = await generateKeyPairSigner();
     const bonded = { program: "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95", keeper: owner.address, payout: "20000000", venue: venue.exchange.programId, ask: async () => { throw error; } };
-    const server = relay("t".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 60 }] }), { testVenue: venue, bonded }).listen(0);
+    const rpc = { getBlockHeight: () => sends(() => 1000n) } as never;
+    const server = relay("t".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 60 }] }), { testVenue: venue, bonded, rpc }).listen(0);
     const instant = Math.floor(Date.now() / 1000) + 600;
     const user = await generateKeyPairSigner();
     const put = server.rows.put(ID, { wallet: user.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 60, notBefore: instant * 1000, notAfter: (instant + 301) * 1000, mode: "bonded", reduceOnly: false }, venue, () => 60);
     const row = server.rows.get(ID)!;
     const nonceAccount = await nonceAddress(user.address, ID);
-    const latest = { blockhash: NONCE, lastValidBlockHeight: "100" };
+    const latest = { blockhash: NONCE, lastValidBlockHeight: "0" }; // M2: whatever the page sends
     const sign = async (tx: any) => getBase64EncodedWireTransaction(await partiallySignTransaction([user.keyPair], tx));
     const body = { open: await sign(await openTransaction(row, venue, bonded, nonceAccount, NONCE, latest)), landing: await sign(await landTransaction(row, venue, bonded, nonceAccount, NONCE)), nonceAccount, nonce: NONCE, ...latest };
     const k = new URL(put.link).searchParams.get("k");
@@ -119,6 +120,29 @@ test("K1: a lost or slow keeper answer keeps the signed order; only its refusal 
     assert.equal(res.status, kept ? 200 : 409, error.message);
     assert.equal(server.rows.get(ID)!.status, kept ? "signed" : "pending", error.message);
     assert.equal(Boolean(server.rows.get(ID)!.signed), kept);
+    if (kept) assert.equal(server.rows.get(ID)!.duty!.openUntil, "1160");
     server.close();
   }
+});
+
+test("M1: an opening that confirms while the relay is looking is not taken for a closed bond", async () => {
+  // the first look finds nothing; the transaction is already in the account's history
+  const t = await bondedRow({ duty: null, height: 90n, history: 1 });
+  await t.pass(t.instant - 30);
+  assert.deepEqual([t.row().status, t.row().duty!.state], ["signed", "open"]);
+  // past its expiry, but the second look finds it: followed as open
+  t.world.height = 101n;
+  let looks = 0;
+  Object.defineProperty(t.world, "duty", { get: () => (looks++ ? "open" : null), configurable: true });
+  await t.pass(t.instant - 20);
+  assert.deepEqual([t.row().status, t.row().duty!.state], ["signed", "open"]);
+});
+
+test("a bond seen in history but gone after its expiry is closed; a failed opening is not history", async () => {
+  const closed = await bondedRow({ duty: null, height: 101n, history: 1 });
+  await closed.pass(closed.instant - 30);
+  assert.deepEqual([closed.row().status, closed.row().duty!.state], ["missed", "closed"]);
+  const failed = await bondedRow({ duty: null, height: 101n, history: 0 });
+  await failed.pass(failed.instant - 30);
+  assert.equal(failed.row().status, "pending");
 });
