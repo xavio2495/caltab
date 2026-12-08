@@ -87,8 +87,15 @@ async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: n
     const fill = seen.err ? null : await readFill(rpc, signed.signature, row, venue);
     return fill ? { status: "filled", fill } : seen.err ? { status: "missed" } : null;
   }
-  // The nonce moved, or its account is gone, and our transaction is nowhere: the user cancelled.
-  if (nonce !== signed.nonce) return seen ? null : { status: "cancelled", signed: undefined }; // drop the dead bytes
+  // The nonce moved, or its account is gone. Either our order landed or the user cancelled, and a lagging
+  // node can show the nonce before the transaction: look for it again, and believe a cancel only twice.
+  if (nonce !== signed.nonce) {
+    if (seen) return null;
+    const fill = await readFill(rpc, signed.signature, row, venue);
+    if (fill) return { status: "filled", fill };
+    return row.moved ? { status: "cancelled", signed: undefined } : { moved: true }; // drop the dead bytes
+  }
+  if (row.moved) return { moved: false };
   if (now > row.notAfter) return over ? { status: "missed" } : null;
   const result = await sendIfSimulates(rpc, signed.wire);
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;

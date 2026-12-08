@@ -5,7 +5,7 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number };
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; moved?: boolean };
 
 // how long an offered transaction can still land: a little over a blockhash's life
 const OFFER_MS = 150_000;
