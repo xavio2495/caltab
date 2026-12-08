@@ -11,7 +11,7 @@ test("PM streams the relay's odds, shows nulls empty, and stops asking when remo
   const live = session(excelSheets(fakeExcel()), () => async (path) => {
     asked.push(path);
     if (fail) throw new Error("jupiter 429");
-    return { source: "jupiter", question: "Q", yes: 0.4, no: null, time: Date.now(), sourceTime: null };
+    return { source: "jupiter", status: "live", question: "Q", yes: 0.4, no: null, time: Date.now(), sourceTime: null };
   });
   const handlers: Record<string, (...a: any[]) => void> = {};
   class CellError {
@@ -29,6 +29,7 @@ test("PM streams the relay's odds, shows nulls empty, and stops asking when remo
   await new Promise((done) => setImmediate(done));
   assert.ok(results[0] instanceof CellError);
   assert.deepEqual(results[1][0].slice(0, 4), [0.4, "", "Q", "jupiter"]);
+  assert.equal(results[1][0][5], "live");
   assert.deepEqual(asked, ["/v1/pm/POLY-1"]);
 
   // a failed read keeps the last answer

@@ -123,7 +123,7 @@
     {
       "id": "PM",
       "name": "PM",
-      "description": "Prediction-market odds, read only: yes, no, question, source, time (UTC)",
+      "description": "Prediction-market odds, read only: yes, no, question, source, time (UTC), status",
       "parameters": [
         {
           "name": "market",
