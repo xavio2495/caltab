@@ -236,8 +236,10 @@ test("one exposure is hedged once, whichever surface reports it, until its swing
 
 test("the treasury policy holds for every source and names the rule and what is left", async () => {
   const { server, agent, user } = serve({ draftsPerDay: 50, maxNotionalUsd: 100_000 });
+  // noon tomorrow, so no run of this test straddles a UTC day
+  const noon = (Math.floor(Date.now() / 86_400_000) + 1.5) * 86_400_000;
   const row = (id: string, who: typeof user, change: object = {}) => {
-    const start = Date.now() + 3_600_000;
+    const start = noon;
     const body = { market: "SOL", side: "buy", units: 2, limitPrice: 60, notBefore: start, notAfter: start + 600_000, reduceOnly: false };
     return who("PUT", `/v1/rows/${id.padStart(12, "0")}`, { ...body, ...(who === user && { wallet, mode: "sign" }), ...change });
   };
@@ -255,11 +257,11 @@ test("the treasury policy holds for every source and names the rule and what is 
   assert.equal((await row("4", user, { reduceOnly: true, units: 50, side: "sell" })).status, 200);
   assert.equal((await row("1", user, { limitPrice: 60.5 })).status, 200);
   // another day has its own allowance
-  const later = Date.now() + 26 * 3_600_000;
+  const later = noon + 86_400_000;
   assert.equal((await row("5", user, { notBefore: later, notAfter: later + 600_000 })).status, 200);
   const seen = (await agent("GET", "/v1/policy")).body;
   assert.deepEqual(seen.policy, policy);
-  assert.equal(seen.today.totalUsd <= 241 && seen.today.markets.SOL === seen.today.totalUsd, true);
+  assert.equal(seen.today.totalUsd, 0); // all of these open on later days
 
   // lowering a limit keeps what is saved, including when the surface sends it again
   await user("PUT", "/v1/policy", { markets: { SOL: { perOrderUsd: 0 } } });

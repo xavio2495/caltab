@@ -127,7 +127,8 @@ test("taps are rate limited like the row pages", async () => {
   const t = await start();
   await t.call("PUT", `/v1/rows/${ID}`, t.order());
   const seen = new Set<number>();
-  for (let i = 0; i < 125; i++) seen.add((await t.tap()).status);
+  // the limit counts by clock minute: enough taps that one side of a minute change is still over it
+  for (let i = 0; i < 250; i++) seen.add((await t.tap()).status);
   assert.deepEqual([...seen], [409, 429]);
   t.server.close();
 });
