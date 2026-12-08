@@ -44,7 +44,7 @@ export function app(owner: Owner, relay: Relay) {
   web.post("/consent", express.urlencoded({ extended: false, limit: "8kb" }), (req, res) => {
     const result = auth.consent(String(req.body?.ticket ?? ""), String(req.body?.address ?? ""), String(req.body?.signature ?? ""));
     if (result.url) return res.redirect(result.url);
-    if (result.error === 403) return html(res, 403, "<h1>Not allowed</h1><p>This server serves one wallet. Switch the wallet to it and start again from your app.</p>");
+    if (result.error === 403) return html(res, 403, "<h1>Not allowed</h1><p>This server serves one wallet. Switch the wallet to it and start again from your app. A hardware wallet that signs only the off-chain message format will not work here.</p>");
     html(res, 400, "<h1>That took too long, or was already used</h1><p>Start again from your app.</p>");
   });
 
@@ -71,6 +71,6 @@ if (import.meta.main) {
   const port = Number(process.env.PORT || 8788);
   const relay = relayClient(env("RELAY_URL"), env("RELAY_AGENT_TOKEN"));
   if (!env("RELAY_URL") || !env("RELAY_AGENT_TOKEN")) throw new Error("RELAY_URL and RELAY_AGENT_TOKEN are required");
-  app({ secret: env("MCP_SECRET"), wallets: env("OWNER_WALLET").split(",").map((w) => w.trim()).filter(Boolean), publicUrl: env("PUBLIC_URL") || `http://localhost:${port}`, version: env("MCP_TOKEN_VERSION") || "1" }, relay)
+  app({ secret: env("MCP_SECRET"), wallets: env("OWNER_WALLET").split(",").map((w) => w.trim()).filter(Boolean), publicUrl: env("PUBLIC_URL") || `http://localhost:${port}`, version: env("MCP_TOKEN_VERSION") || "1", loopback: env("MCP_ALLOW_LOOPBACK") === "1" }, relay)
     .listen(port, () => console.log(`mcp on :${port}`));
 }

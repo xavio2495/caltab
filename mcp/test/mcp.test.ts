@@ -29,7 +29,7 @@ const mine = signer();
 
 const port = 18790;
 const base = `http://localhost:${port}`;
-const owner = { secret: "m".repeat(32), wallets: [mine.address], publicUrl: base };
+const owner = { secret: "m".repeat(32), wallets: [mine.address], publicUrl: base, loopback: true };
 const server = app(owner, relayClient(backendUrl, agentToken)).listen(port);
 after(() => {
   server.close();
@@ -148,6 +148,19 @@ test("a signed-in client gets exactly these tools, and drafts a pending row", as
   assert.deepEqual((await call("watch_delete", { id: watch.id })).data, { deleted: true });
   assert.deepEqual((await call("cancel_row", { id: drafted.id })).data, { deleted: true });
   await client.close();
+});
+
+test("a client on this machine is accepted only when the server is told to", async () => {
+  const local = ((await (await register([redirect])).json()) as any).client_id;
+  const hosted = app({ ...owner, loopback: false }, relayClient(backendUrl, agentToken)).listen(0);
+  const url = `http://localhost:${(hosted.address() as { port: number }).port}`;
+  const offer = (uri: string) => fetch(`${url}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [uri], token_endpoint_auth_method: "none" }) });
+  for (const uri of [redirect, "http://127.0.0.1:1/cb"]) assert.equal((await offer(uri)).status, 400, uri);
+  assert.equal((await offer("https://claude.ai/api/mcp/auth_callback")).status, 201);
+  // one registered while loopback was allowed no longer works
+  const res = await fetch(`${url}/authorize?${new URLSearchParams({ client_id: local, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256" })}`, { redirect: "manual" });
+  assert.equal(res.status, 400);
+  hosted.close();
 });
 
 test("a browser page from elsewhere is turned away", async () => {
