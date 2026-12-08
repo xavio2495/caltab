@@ -1,7 +1,7 @@
 import { CalendarClock, FileSpreadsheet, Server, Wallet } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 
-const FORMULAS = ['=PERP_PRICE("SOL")', '=FUNDING("GOLD")', "=POSITIONS(wallet)", '=LIQ_DISTANCE(wallet, "SOL")', '=HEDGE("tariff")'];
+const FORMULAS = ['=PERP_PRICE("SOL")', '=FUNDING("GOLD")', "=POSITIONS(wallet)", '=LIQ_DISTANCE(wallet, "SOL")', '=HEDGE("sol treasury")'];
 
 function Frame({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -44,8 +44,8 @@ const STEPS = [
   {
     title: "A hedge sized from your own model",
     visual: (
-      <Frame title='Example: =HEDGE("tariff")'>
-        <Cells rows={[["swing in plan", "−$110,000"], ["price of YES", "0.38"], ["units", "110,000"], ["cost", "$41,800"]]} />
+      <Frame title='Example: =HEDGE("sol treasury")'>
+        <Cells rows={[["swing per $1", "$5,000"], ["SOL perp", "sell 5,000"], ["notional", "$294,050"], ["average fill", "$58.81"]]} />
       </Frame>
     ),
   },
