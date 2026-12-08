@@ -48,6 +48,8 @@ export async function signIn(wallet: Wallet) {
   const [account] = (await wallet.features["standard:connect"]!.connect()).accounts;
   if (!account) throw new Error("The wallet shared no account");
   const { message, ticket } = await api.challenge(account.address);
+  // only a sign-in for this site is ever put in front of the wallet
+  if (!message.startsWith(`${location.host} wants you to sign in`)) throw new Error("The service sent something that is not a sign-in for this site");
   const [{ signature }] = await wallet.features["solana:signMessage"]!.signMessage({ account, message: new TextEncoder().encode(message) });
   await api.verify(ticket, signature);
   keep(account.address);
