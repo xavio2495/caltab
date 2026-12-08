@@ -32,11 +32,6 @@ test("setup stops at a tab of the user's own with a Caltab name, and says which"
     await assert.rejects(setup(x), new RegExp(`own tab called "${tab}"`));
     assert.equal(x.sheets.size, 2);
   }
-  // one added to a workbook already set up is not written into either
-  const x = fakeExcel(["Sheet1"]);
-  await setup(x);
-  x.put("ModelCells!A1", "mine");
-  assert.equal(await ready(x), false);
 });
 
 test("the relay URL and token are checked before they are kept", () => {

@@ -5,7 +5,7 @@ import { excelSheets } from "./excel-sheets.ts";
 
 // Risk is left out: its formulas are written for Google Sheets.
 export const TABS = ["Settings", "Drivers", "Orders", "Audit", "_caltab", "Recurring", "ModelCells"];
-// workbooks made before these tabs keep working without them
+// workbooks made before these tabs keep working without them; the refresh checks their headings
 const OPTIONAL = ["Recurring", "ModelCells"];
 
 export async function setup(excel: any) {
@@ -46,7 +46,7 @@ export async function ready(excel: any): Promise<boolean> {
     await context.sync();
     const names: string[] = list.items.map((s: any) => s.name);
     if (!TABS.every((t) => OPTIONAL.includes(t) || names.includes(t))) return false;
-    const heads = CONTENT.filter(([ref]) => /^(Settings|Drivers|Orders|Audit|Recurring|ModelCells)!A1/.test(ref) && names.includes(ref.split("!")[0])).map(([ref, values]) => {
+    const heads = CONTENT.filter(([ref]) => /^(Settings|Drivers|Orders|Audit)!A1/.test(ref) && names.includes(ref.split("!")[0])).map(([ref, values]) => {
       const range = list.getItem(ref.split("!")[0]).getRange("A1");
       range.load("values");
       return { range, want: values[0][0] };

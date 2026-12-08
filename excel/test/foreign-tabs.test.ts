@@ -9,7 +9,7 @@ import { fakeExcel } from "./fake-excel.ts";
 
 const fx = JSON.parse(readFileSync(new URL("../../relay/test/fixtures/phoenix.json", import.meta.url), "utf8"));
 const MADE = ["Settings", "Drivers", "Orders", "Audit", "_caltab"];
-const OTHERS = ["Odds", "Intents", "Watches", "Alerts", "Policy"];
+const OTHERS = ["Recurring", "ModelCells", "Odds", "Intents", "Watches", "Alerts", "Policy"];
 
 const relay = async (path: string) => {
   if (path === "/v1/rows") return { rows: [] };
@@ -30,17 +30,25 @@ async function run(ourHeadings: boolean) {
   }
   x.put("Odds!A2", "POLY-1");
   x.put("Intents!A2", "buy 1 SOL at 59");
+  x.put("ModelCells!A2", "price");
+  x.put("ModelCells!C2", 1);
+  x.put("Recurring!B2", "SOL");
   const before = x.writes.length;
-  await session(excelSheets(x), () => relay, () => true).refresh();
-  return x.writes.slice(before).map((w) => w.split("!")[0]);
+  const live = session(excelSheets(x), () => relay, () => true);
+  await live.refresh();
+  // a watch is logged when it starts to hold, which takes a refresh after the one that first sees it
+  await live.refresh();
+  return { written: x.writes.slice(before).map((w) => w.split("!")[0]), notice: live.notice() };
 }
 
 test("a user's own tab with one of these names is never written", async () => {
-  const written = await run(false);
+  const { written, notice } = await run(false);
   assert.deepEqual(written.filter((t) => OTHERS.includes(t)), []);
+  for (const tab of OTHERS) assert.ok(notice.includes(tab), `the pane names ${tab}`);
 });
 
 test("the same tabs with Caltab's headings are written as before", async () => {
-  const written = await run(true);
-  for (const tab of ["Odds", "Intents", "Watches", "Policy"]) assert.ok(written.includes(tab), tab);
+  const { written, notice } = await run(true);
+  assert.equal(notice, "");
+  for (const tab of OTHERS) assert.ok(written.includes(tab), tab);
 });
