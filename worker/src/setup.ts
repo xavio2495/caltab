@@ -7,7 +7,8 @@ export async function setup(s: Sheets) {
   const missing = TABS.filter((t) => !existing.includes(t));
   if (missing.length) {
     await s.update([
-      { updateSpreadsheetProperties: { properties: { timeZone: "Etc/GMT" }, fields: "timeZone" } },
+      // every minute, or NOW() would not move once the worker stops and nothing would read as stale
+      { updateSpreadsheetProperties: { properties: { timeZone: "Etc/GMT", autoRecalc: "MINUTE" }, fields: "timeZone,autoRecalc" } },
       ...missing.map((title) => ({
         addSheet: { properties: { title, hidden: title === "_caltab", gridProperties: { rowCount: 320, columnCount: 32 } } },
       })),
@@ -27,6 +28,20 @@ export async function setup(s: Sheets) {
       requests.push({ setDataValidation: { range: range("Settings", 2, 1, 1), rule: { condition: oneOf, strict: true, showCustomUi: true } } });
     }
     if (missing.includes("Drivers")) requests.push({ setDataValidation: { range: range("Drivers", 1, 50, 15), rule: checkbox } });
+    if (missing.includes("Risk")) {
+      requests.push({
+        addConditionalFormatRule: {
+          index: 0,
+          rule: {
+            ranges: [range("Risk", 0, 320, 0, 20)],
+            booleanRule: {
+              condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: "=NOW()-$B$1>10/1440" }] },
+              format: { backgroundColor: { red: 0.85, green: 0.85, blue: 0.85 }, textFormat: { foregroundColor: { red: 0.5, green: 0.5, blue: 0.5 }, strikethrough: true } },
+            },
+          },
+        },
+      });
+    }
     if (missing.includes("Audit")) {
       requests.push({ setDataValidation: { range: range("Audit", 0, 1, 1), rule: checkbox } });
       for (const [formula, red, green] of [['=$B3="verified"', 0.82, 0.93], ['=LEFT($B3,8)="MISMATCH"', 0.96, 0.8]] as const) {

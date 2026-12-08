@@ -82,7 +82,8 @@ export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["_caltab!A1", [["as of (UTC)"]]],
   ["_caltab!A4:Y4", [["market", "mark", "index", "price time", "funding %", "interval h", "next funding", "status", "", "wallet", "subaccount", "market", "size", "entry", "mark", "uPnL", "initial margin", "liq price", "liq distance %", "", "wallet", "subaccount", "effective collateral", "initial margin", "margin use %"]]],
   ["Risk!A4:B4", [["Positions from", "=Settings!B3"]]],
-  ["Risk!A1:B3", [["Data as of (UTC)", "=_caltab!B1"], ["Margin use % (highest subaccount)", `=IF(COUNT(${col("Y", 104)}), MAX(${col("Y", 104)}), "#N/A: no account")`], ["Funding per day USD (+ received)", '=IF(COUNT(J7:J106), SUM(J7:J106), "#N/A: no positions")']]],
+  ["Risk!C1", [['=IF(NOW()-$B$1>10/1440, "STALE: these numbers are older than 10 minutes, do not rely on them", "")']]],
+  ["Risk!A1:B3", [["Data as of (UTC)", "=_caltab!B1"], ["Margin use % (highest subaccount)", `=IF(NOW()-_caltab!$B$1>10/1440, "#N/A: stale", IF(COUNT(${col("Y", 104)}), MAX(${col("Y", 104)}), "#N/A: no account"))`], ["Funding per day USD (+ received)", '=IF(NOW()-_caltab!$B$1>10/1440, "#N/A: stale", IF(COUNT(J7:J106), SUM(J7:J106), "#N/A: no positions"))']]],
   ["Risk!J5:T5", [["", "P&L at shock %", "", "", "", "weekend gap", "liq distance % after shock", "", "", "", ""]]],
   // shock sizes are inputs; O6 is the weekend gap
   ["Risk!A6:T6", [["subaccount", "market", "size", "entry", "mark", "uPnL", "initial margin", "liq price", "liq distance %", "funding/day", -10, -5, 5, 10, -8, "=K6", "=L6", "=M6", "=N6", "=O6"]]],
