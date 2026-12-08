@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Calendar } from "../src/calendar.ts";
 import { ApiError, type Cell } from "../src/google.ts";
-import { fillEstimate, placeHedges, syncOrders, type Relay } from "../src/orders.ts";
+import { relayClient } from "../src/relay.ts";
+import { fillEstimate, placeHedges, safeLink, syncOrders, type Relay } from "../src/orders.ts";
 import { fake } from "./fake.ts";
 
 const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
@@ -140,7 +141,7 @@ test("editing a signed row keeps its status, so no other relay takes it as new",
   await m.sheets.set([["Orders!D2", [[3]]]]);
   await syncOrders(m.sheets, first.relay, null, wallet);
   assert.equal(m.cells.get("Orders!K2"), "signed");
-  assert.match(String(m.cells.get("Orders!L2")), /already signed/);
+  assert.match(String(m.cells.get("Orders!L2")), /^signed/);
 
   const other = relayFake();
   await syncOrders(m.sheets, other.relay, null, wallet);
@@ -171,4 +172,65 @@ test("hidden links: the sheet says where to open, the event still carries the li
   await run(relayFake().relay);
   assert.equal(events.size, 1);
   assert.equal([...events.values()][0].description, `https://relay.example/r/${id}`);
+});
+
+test("only https links reach the sheet and calendar; rows sorted mid-tick are left for the next one", async () => {
+  const m = sheetWith(order);
+  const bad = relayFake();
+  const { cal, events } = calFake();
+  await syncOrders(m.sheets, async (...a) => {
+    const got = await bad.relay(...a);
+    return a[1] === "PUT" ? { ...got, link: "javascript:alert(1)" } : got;
+  }, cal, wallet);
+  assert.equal(m.cells.get("Orders!M2"), "");
+  assert.equal(safeLink("http://evil.example/x"), "");
+  assert.equal(safeLink("http://localhost:8787/r/x"), "http://localhost:8787/r/x");
+
+  const two = sheetWith(order, ["", "BTC", "buy", 1, 90_000, 47_000, 47_000.05, "sign"]);
+  const { relay } = relayFake();
+  await syncOrders(two.sheets, async (...a) => {
+    // the user sorts the rows while the relay is answering
+    if (a[1] === "PUT") await two.sheets.set([["Orders!B2", [["BTC"]]], ["Orders!B3", [["SOL"]]]]);
+    return relay(...a);
+  }, null, wallet);
+  assert.equal(two.cells.get("Orders!K2"), undefined);
+});
+
+test("a bad token or a plain-http relay is refused without quoting either", () => {
+  assert.throws(() => relayClient("https://r.example", "abc\ndef"), (e: Error) => !e.message.includes("abc"));
+  assert.throws(() => relayClient("http://r.example", "t".repeat(32)), /https/);
+  relayClient("http://localhost:8787", " " + "t".repeat(32) + "\n");
+});
+
+test("a 409 keeps the row and its event, says why, and is asked again", async () => {
+  for (const reason of ["just offered for signing, try again shortly", "get this row's deposit back first"]) {
+    const m = sheetWith(order);
+    const { relay, rows } = relayFake();
+    const { cal, events } = calFake();
+    let busy = false;
+    const gate: Relay = async (path, method, body) => {
+      if (busy && method) if (method !== "GET") throw new ApiError(409, reason);
+      return relay(path, method, body);
+    };
+    await syncOrders(m.sheets, gate, cal, wallet);
+    const id = String(m.cells.get("Orders!A2"));
+
+    busy = true;
+    await m.sheets.set([["Orders!D2", [[3]]]]);
+    await syncOrders(m.sheets, gate, cal, wallet);
+    assert.equal(m.cells.get("Orders!K2"), "pending");
+    assert.match(String(m.cells.get("Orders!L2")), new RegExp(`^${reason}.*previous version`));
+
+    await m.sheets.set([["Orders!B2", [[""]]]]);
+    await syncOrders(m.sheets, gate, cal, wallet);
+    assert.equal(rows.size, 1);
+    assert.equal(events.size, 1);
+    assert.ok(String(m.cells.get("Settings!C2")).includes(`${id} was removed here but the relay still holds it: ${reason}`));
+
+    busy = false;
+    await syncOrders(m.sheets, gate, cal, wallet);
+    assert.equal(rows.size, 0);
+    assert.equal(events.size, 0);
+    assert.equal(m.cells.get("Settings!C2"), "");
+  }
 });
