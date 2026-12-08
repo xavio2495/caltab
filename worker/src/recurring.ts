@@ -28,9 +28,12 @@ export function line(r: Cell[]) {
   const day = String(every ?? "").trim().toLowerCase();
   const at = minutes(time ?? "");
   if (!["reduce", "buy", "sell", "target"].includes(String(action))) return "action must be reduce, buy, sell or target";
-  if (typeof amount !== "number") return "amount must be a number";
-  if (action === "reduce" && !(amount > 0 && amount <= 100)) return "reduce takes a percent above 0, up to 100";
-  if ((action === "buy" || action === "sell") && !(amount > 0)) return "units must be above 0";
+  // "$10" buys or sells that much, at the mark when the row is made
+  const usd = typeof amount === "string" && (action === "buy" || action === "sell") ? Number(amount.match(/^\$(\d+(?:\.\d+)?)$/)?.[1]) : undefined;
+  if (usd === undefined && typeof amount !== "number") return "amount must be a number";
+  if (usd !== undefined && !(usd > 0)) return 'amount must be a number, or dollars like "$10"';
+  if (action === "reduce" && !(Number(amount) > 0 && Number(amount) <= 100)) return "reduce takes a percent above 0, up to 100";
+  if (usd === undefined && (action === "buy" || action === "sell") && !(Number(amount) > 0)) return "units must be above 0";
   if (day !== "daily" && !DAYS.includes(day)) return "every must be daily or mon to sun";
   if (at === null) return "time must be HH:MM (UTC)";
   if (typeof window !== "number" || !(window >= MIN_WINDOW_MIN && window <= 1440)) return `window must be ${MIN_WINDOW_MIN} to 1440 minutes`;
@@ -38,7 +41,7 @@ export function line(r: Cell[]) {
   if (typeof limitPct !== "number" || !(limitPct >= 0 && limitPct <= BAND_PCT)) return `limit % must be 0 to ${BAND_PCT}, the relay's price band`;
   if (mode !== "sign" && mode !== "presigned") return "mode must be sign or presigned";
   if (cap !== undefined && cap !== "" && !(typeof cap === "number" && cap > 0)) return "cap must be a number above 0, or empty";
-  return { market: String(market), action: String(action), amount, day, at, window, before, limitPct, mode, cap: cap ?? "" };
+  return { market: String(market), action: String(action), amount: Number(usd ?? amount), usd: usd !== undefined, day, at, window, before, limitPct, mode, cap: cap ?? "" };
 }
 
 /** First time of the schedule whose window still has room for an order. */
@@ -150,7 +153,7 @@ export async function recurring(s: Sheets, relay: Relay, wallet: string, network
       if (!m) throw new Error(`unknown market ${l.market}`);
       if (!m.mark) throw new Error(`no mark for ${l.market}`);
       const held = l.action === "reduce" || l.action === "target" ? await position(l.market) : 0;
-      const order = sizeOrder(l.action, l.amount, held, m.lotSize);
+      const order = sizeOrder(l.action, l.usd ? l.amount / m.mark : l.amount, held, m.lotSize);
       if (!order) {
         say(`nothing to do for ${iso} UTC`, [done(when, last)]);
         continue;

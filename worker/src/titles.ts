@@ -3,7 +3,7 @@
 import { LAYOUT as L } from "../template/template.ts";
 import { annotated, words, type Calendar, type Written } from "./calendar.ts";
 import type { Sheets, Write } from "./google.ts";
-import { parseIntent, resolveIntent, type Parsed } from "./intent.ts";
+import { parseIntent, resolveIntent, SWAP_NOTE, type Parsed } from "./intent.ts";
 import { intentId, orderRow } from "./intents.ts";
 import type { Relay } from "./orders.ts";
 import { testnetPositions } from "./recurring.ts";
@@ -114,7 +114,7 @@ export async function titles(s: Sheets, relay: Relay, cal: Calendar, wallet: str
 function read(e: Written, now: number, markets: string[]) {
   const from = Date.parse(e.start?.dateTime ?? "");
   const to = Date.parse(e.end?.dateTime ?? "");
-  const parsed = parseIntent(words(e.summary), { now, markets, window: { from, to } });
+  const parsed = parseIntent(words(e.summary), { now, markets, window: { from, to }, priceOptional: true });
   if ("ignore" in parsed) return null;
   if (Number.isNaN(from) || Number.isNaN(to)) return { fix: "give the event a start and end time, not a whole day" };
   return parsed;
@@ -125,10 +125,10 @@ const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 /** A daily or weekly event as the columns B to L of a recurring line. */
 function repeating(e: Written, now: number, markets: string[]): null | { fix: string } | { line: (string | number | boolean)[]; says: string } {
   // the first occurrence may be past: the words are checked as if it were ahead
-  const parsed = parseIntent(words(e.summary), { now, markets, window: { from: now + 600_000, to: now + 4_200_000 } });
+  const parsed = parseIntent(words(e.summary), { now, markets, window: { from: now + 600_000, to: now + 4_200_000 }, priceOptional: true });
   if ("ignore" in parsed) return null;
   if ("fix" in parsed) return parsed;
-  const { side, size, price, market } = parsed as Parsed;
+  const { side, size, price, market, swap, assumed } = parsed as Parsed;
   const from = Date.parse(e.start?.dateTime ?? "");
   const minutes = (Date.parse(e.end?.dateTime ?? "") - from) / 60_000;
   const rule = e.recurrence!.length === 1 ? e.recurrence![0].match(/^RRULE:FREQ=(DAILY|WEEKLY)(?:;WKST=[A-Z]{2})?(?:;BYDAY=([A-Z]{2}))?$/) : null;
@@ -136,13 +136,12 @@ function repeating(e: Written, now: number, markets: string[]): null | { fix: st
   if (!(minutes >= 5 && minutes <= 1440)) return { fix: "a repeating event needs a start and an end, 5 minutes to a day apart" };
   if (!("within" in price)) return { fix: 'a repeat has no fixed price: say "at market" or "within 1%"' };
   if (!(price.within <= 2)) return { fix: '"within" can be at most 2%' };
-  if ("usd" in size) return { fix: "a repeat takes units, not dollars" };
   const every = rule[1] === "DAILY" ? "daily" : WEEKDAYS[new Date(from).getUTCDay()];
   const time = new Date(from).toISOString().slice(11, 16);
   const action = side === "close" ? "reduce" : side;
-  const amount = "pct" in size ? size.pct : size.units;
+  const amount = "pct" in size ? size.pct : "usd" in size ? `$${size.usd}` : size.units;
   return {
     line: [market, action, amount, every, time, minutes, 60, price.within, "sign", "", true],
-    says: `Each ${every === "daily" ? "day" : every} at ${time} UTC: ${action} ${amount}${action === "reduce" ? "% of" : ""} ${market}, within ${price.within}% of the mark. Every occurrence needs your signature.`,
+    says: `Each ${every === "daily" ? "day" : every} at ${time} UTC for ${minutes} minutes: ${action} ${amount}${action === "reduce" ? "% of" : "usd" in size ? " of" : ""} ${market}, ${assumed ? "no price written, so at market, " : ""}within ${price.within}% of the mark.${swap ? ` ${SWAP_NOTE}.` : ""} Every occurrence needs your signature.`,
   };
 }

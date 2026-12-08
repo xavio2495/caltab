@@ -8,6 +8,10 @@ export type Parsed = {
   price: { limit: number; bound?: "<=" | ">=" } | { within: number };
   from: number;
   to: number;
+  /** written as a swap: the readback says it is a perp position */
+  swap?: true;
+  /** no price was written, on a surface where that means "at market" */
+  assumed?: true;
 };
 export type Outcome = { ignore: true } | { fix: string } | Parsed;
 
@@ -21,25 +25,38 @@ const SIZE = `(?:(?<usd>\\$)?(?<n>${NUM}))`;
 const MARKET = "(?<market>[a-z0-9]+)(?:-perp)?";
 const PRICE = `(?:(?:at |@ ?)\\$?(?<at>${NUM})|(?<bound><=|>=) ?\\$?(?<bounded>${NUM})|(?<mkt>at market)(?: within (?<mktpct>${NUM}) ?%)?|within (?<pct>${NUM}) ?%)`;
 const TIME = `(?: (?<d1>${DAY}))?(?: (?:between ${HHMM} and ${HHMM}|(?:at|from) ${HHMM}))?(?: (?<tz>utc|ist))?(?: (?<d2>${DAY}))?`;
-const TRADE = new RegExp(`^(?<verb>buy|sell|long|short) ${SIZE} ${MARKET} ${PRICE}${TIME}$`);
-const CLOSE = new RegExp(`^close (?<share>all|half|${NUM} ?%)(?: of)? (?:my )?${MARKET}(?: position)? ${PRICE}${TIME}$`);
+const TRADE = new RegExp(`^(?<verb>buy|sell|long|short) ${SIZE} ${MARKET}(?: ${PRICE})?${TIME}$`);
+const CLOSE = new RegExp(`^close (?<share>all|half|${NUM} ?%)(?: of)? (?:my )?${MARKET}(?: position)?(?: ${PRICE})?${TIME}$`);
+// dollars in, or units out, always against USDC
+const SWAP = new RegExp(
+  `^(?<verb>swap) (?:\\$?(?<spend>${NUM}) usdc (?:to|for|into) (?<into>[a-z0-9]+)(?:-perp)?|(?<give>${NUM}) (?<outof>[a-z0-9]+)(?:-perp)? (?:to|for|into) usdc)(?: ${PRICE})?${TIME}$`,
+);
+const FIRST = ["SOL", "BTC", "ETH", "GOLD", "SPY", "EURUSD"];
 
 const num = (s: string) => Number(s.replaceAll(",", ""));
 
 /** `window` is set when the surface itself says when (a calendar event, a Notion date). */
-export function parseIntent(text: string, ctx: { now: number; markets: string[]; window?: { from: number; to: number } }): Outcome {
+export function parseIntent(
+  text: string,
+  ctx: { now: number; markets: string[]; window?: { from: number; to: number }; priceOptional?: boolean },
+): Outcome {
   const raw = text.trim().replace(/≤/g, "<=").replace(/≥/g, ">=");
   // only sentences that start like an order are ours to answer
-  if (!/^\W*(buy|sell|long|short|close)\b/i.test(raw.normalize("NFKC").replace(/\p{Cf}/gu, ""))) return { ignore: true };
+  if (!/^\W*(buy|sell|long|short|close|swap)\b/i.test(raw.normalize("NFKC").replace(/\p{Cf}/gu, ""))) return { ignore: true };
   if (/[^\x20-\x7e]/.test(raw)) return { fix: "the text has characters that are not plain letters; type it again" };
   const s = raw.toLowerCase().replace(/\s+/g, " ").replace(/[.!]$/, "");
   if (/\b(if|when|unless|once)\b/.test(s)) return { fix: "conditions are not orders; make a watch instead" };
   if (/\bevery\b/.test(s)) return { fix: "for repeats use a repeating calendar event or the Recurring tab" };
-  const g = (TRADE.exec(s) ?? CLOSE.exec(s))?.groups;
+  const g = (TRADE.exec(s) ?? CLOSE.exec(s) ?? SWAP.exec(s))?.groups;
   if (!g) return { fix: 'write it like "buy 0.5 SOL at 59 between 14:00 and 14:30 UTC" or "close half SOL at market"' };
 
-  const found = ctx.markets.filter((m) => m.toLowerCase() === g.market);
-  if (found.length !== 1) return { fix: found.length ? `which market is "${g.market}"?` : `no market called "${g.market}"` };
+  const asked = g.market ?? g.into ?? g.outof;
+  const found = ctx.markets.filter((m) => m.toLowerCase() === asked);
+  if (found.length > 1) return { fix: `which market is "${asked}"?` };
+  if (!found.length) {
+    const list = [...FIRST.filter((m) => ctx.markets.includes(m)), ...ctx.markets.filter((m) => !FIRST.includes(m))];
+    return { fix: `unknown market ${asked.toUpperCase()}; markets: ${list.slice(0, 8).join(", ")}${list.length > 8 ? `, … (${list.length} in all)` : ""}` };
+  }
 
   let size: Parsed["size"];
   if (g.share) {
@@ -47,9 +64,9 @@ export function parseIntent(text: string, ctx: { now: number; markets: string[];
     if (!(pct > 0 && pct <= 100)) return { fix: "close takes a share above 0, up to 100%" };
     size = { pct };
   } else {
-    const n = num(g.n);
+    const n = num(g.n ?? g.spend ?? g.give);
     if (!(n > 0)) return { fix: "the size must be above 0" };
-    size = g.usd ? { usd: n } : { units: n };
+    size = g.usd || g.spend ? { usd: n } : { units: n };
   }
 
   let price: Parsed["price"];
@@ -57,7 +74,8 @@ export function parseIntent(text: string, ctx: { now: number; markets: string[];
     const limit = num(g.at ?? g.bounded);
     if (!(limit > 0)) return { fix: "the price must be above 0" };
     price = { limit, ...(g.bound ? { bound: g.bound as "<=" | ">=" } : {}) };
-  } else price = { within: num(g.mktpct ?? g.pct ?? String(AT_MARKET_PCT)) };
+  } else if (g.mkt || g.pct || ctx.priceOptional) price = { within: num(g.mktpct ?? g.pct ?? String(AT_MARKET_PCT)) };
+  else return { fix: 'say a price, like "at 59", or "at market"' };
 
   // the time groups are positional: the day words, then HH MM pairs
   const times = [...s.matchAll(new RegExp(` (?:between ${HHMM} and ${HHMM}|(?:at|from) ${HHMM})(?= |$)`, "g"))].at(-1);
@@ -91,14 +109,16 @@ export function parseIntent(text: string, ctx: { now: number; markets: string[];
   if (to <= ctx.now) return { fix: "that time has passed; say a later one, or tomorrow" };
   if (to - Math.max(from, ctx.now) < 300_000) return { fix: "the window must still have at least 5 minutes" };
 
-  const side = g.share ? "close" : g.verb === "buy" || g.verb === "long" ? "buy" : "sell";
-  return { side, size, market: found[0], price, from, to };
+  const side = g.share ? "close" : g.verb === "buy" || g.verb === "long" || g.spend ? "buy" : "sell";
+  const assumed = !(g.at ?? g.bounded ?? g.mkt ?? g.pct);
+  return { side, size, market: found[0], price, from, to, ...(g.verb === "swap" ? { swap: true as const } : {}), ...(assumed ? { assumed: true as const } : {}) };
 }
 
 export type Order = { side: "buy" | "sell"; market: string; units: number; limit: number; reduceOnly: boolean; from: number; to: number; readback: string };
 type Info = { mark: number | null; lotSize: number; tickSizeUsd: number };
 
 const BAND_PCT = 2;
+export const SWAP_NOTE = "This opens a perp position, not a spot swap: you receive no coins";
 const when = (t: number) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
 
 /** Turns a parsed sentence into exact numbers. `position` is the testnet position, for closes. */
@@ -126,6 +146,6 @@ export function resolveIntent(p: Parsed, m: Info, position = 0): Order | { fix: 
   if ("units" in p.size && Math.abs(units - p.size.units) > 1e-9) return { fix: `${p.market} trades in steps of ${m.lotSize}` };
 
   const usd = (units * m.mark).toFixed(2);
-  const readback = `${buy ? "Buy" : "Sell"} ${units} ${p.market} (about $${usd}), ${buy ? "at most" : "at least"} ${limit}, ${when(p.from)} to ${when(p.to)} UTC${p.side === "close" ? ", reduce only" : ""}`;
+  const readback = `${buy ? "Buy" : "Sell"} ${units} ${p.market} (about $${usd}), ${buy ? "at most" : "at least"} ${limit}, ${when(p.from)} to ${when(p.to)} UTC${p.side === "close" ? ", reduce only" : ""}${p.assumed ? `. No price written: at market, within ${(p.price as { within: number }).within}% of the mark` : ""}${p.swap ? `. ${SWAP_NOTE}` : ""}`;
   return { side, market: p.market, units, limit, reduceOnly: p.side === "close", from: p.from, to: p.to, readback };
 }

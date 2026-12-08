@@ -38,7 +38,7 @@ export async function intents(s: Sheets, relay: Relay, wallet: string, network: 
     let readback: string;
     try {
       const parsed = parseIntent(String(text), { now, markets });
-      if ("ignore" in parsed) readback = "[NEEDS FIX] start with buy, sell, long, short or close";
+      if ("ignore" in parsed) readback = "[NEEDS FIX] start with buy, sell, long, short, close or swap";
       else if ("fix" in parsed) readback = `[NEEDS FIX] ${parsed.fix}`;
       else {
         const got = resolveIntent(parsed, state.markets[parsed.market], parsed.side === "close" ? await position(parsed.market) : 0);
