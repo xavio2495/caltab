@@ -67,9 +67,30 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   const shown = (i: number, link: string) =>
     !hideLinks || !link ? link : Number(rows[i][6]) - Number(rows[i][5]) < 15 / 1440 ? "hidden (no calendar event under 15 minutes)" : "open from your calendar";
   const [rows, stored] = await s.get([L.orderStatus, L.known]);
+  for (let i = 0; i < rows.length; i++) rows[i] ??= [];
   // what the relay last accepted from this sheet, by row id; only these are ever deleted
   const known: Record<string, any> = JSON.parse(String(stored[0]?.[0] || "{}"));
   const states = new Map<string, any>((await relay("/v1/rows")).rows.map((x: any) => [x.id, checked(x)]));
+
+  // orders drafted by the owner's AI exist only on the relay until they are written here
+  const here = new Set(rows.filter((r) => r[1]).map((r) => String(r[0])));
+  for (const x of states.values()) {
+    if (x.source !== "agent" || x.status !== "pending" || x.wallet !== wallet || here.has(x.id) || known[x.id]) continue;
+    let slot = 0;
+    while (rows[slot]?.[1]) slot++;
+    if (slot >= 100) break;
+    const row: Cell[] = [
+      x.id, String(x.market), x.side, x.units, x.limitPrice, serial(x.notBefore), serial(x.notAfter), "sign", x.reduceOnly === true, "",
+      "", "", "", "", "", "", "", "", "", "drafted by your AI",
+    ];
+    const body = parse(row, wallet);
+    if (typeof body === "string") continue;
+    await s.set([[`Orders!A${slot + 2}:T${slot + 2}`, [row]]]);
+    while (rows.length < slot) rows.push([]);
+    rows[slot] = row;
+    // the relay already holds exactly this, so it is not put again
+    known[x.id] = body;
+  }
 
   const seen = new Set<string>();
   const ids = Array.from({ length: 100 }, (_, i) => {
