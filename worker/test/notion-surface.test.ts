@@ -81,10 +81,10 @@ async function start() {
 
 test("setup makes the databases once and keeps the orders database it finds", async () => {
   const w = await start();
-  assert.deepEqual(w.databases.map((d) => d.title), ["Settings", "Model", "Markets", "Positions", "Hedges", "Audit", "Recurring", "Watches", "Caltab orders"]);
+  assert.deepEqual(w.databases.map((d) => d.title), ["Settings", "Model", "Markets", "Positions", "Hedges", "Policy", "Audit", "Recurring", "Watches", "Caltab orders"]);
   delete w.named("Caltab orders").properties.Mark;
   assert.deepEqual(await setupNotion(w.call, "page", SECRET), w.sources);
-  assert.equal(w.databases.length, 9);
+  assert.equal(w.databases.length, 10);
   assert.ok(w.named("Caltab orders").properties.Mark);
   assert.equal(w.rows("Settings").length, 3);
   assert.deepEqual(await w.surface.settings(), { wallets: [], positions: "testnet" });
@@ -284,4 +284,13 @@ test("a column renamed while running is picked up at once, not refused for ever"
   properties.Size = properties.Bump;
   delete properties.Bump;
   assert.equal((await w.surface.model())[0].value, 1);
+});
+
+test("the Policy database shows each limit, and is left alone when the limits cannot be read", async () => {
+  const w = await start();
+  const line = { market: "SOL", perOrderUsd: null, perDayUsd: 100, usedUsd: 40, leftUsd: 60 };
+  const state = { asOf: 0, status: "", model: [], markets: [], positions: [], hedges: [], orders: [], audit: [] };
+  await w.surface.publish({ ...state, policy: [line] });
+  await w.surface.publish({ ...state, policy: null });
+  assert.deepEqual(w.rows("Policy").map((p: any) => [p.properties["Per day USD"].number, p.properties["Left today USD"].number]), [[100, 60]]);
 });

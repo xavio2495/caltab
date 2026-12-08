@@ -17,10 +17,11 @@ import { watches } from "./watches.ts";
 import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 import { share } from "./share.ts";
+import { policyTab } from "./policy.ts";
 import type { HedgeResult } from "./surface.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
-const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells"]);
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells", "Policy"]);
 // sheet names are not case sensitive
 const managed = new Set([...MANAGED].map((t) => t.toLowerCase()));
 
@@ -194,6 +195,8 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   // Notion being down must not hold up the orders already in the sheet
   if (pages) await notionIntents(s, relay, pages, wallets[0] ?? "", network, state, Date.now()).catch((e) => console.error(e.message));
   await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
+  // after the orders, so what they take is counted
+  await policyTab(s, relay);
   await audit(s, relay, state.markets);
   await odds(s, relay);
   await watches(s, relay, cal, state, positions, sheetUrl, Date.now());

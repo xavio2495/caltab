@@ -39,6 +39,7 @@ const SCHEMA: Record<string, Record<string, object>> = {
   Markets: { ...NAME, Mark: num, Index: num, "Funding %": num, "Next funding": { date: {} } },
   Positions: { ...NAME, Wallet: words, Subaccount: num, Size: num, Entry: num, Mark: num, "Unrealized PnL": num, Liquidation: num },
   Hedges: { ...NAME, Market: words, Swing: num, Units: num, Notional: num, "Average fill": num, Residual: num, Status: words, Place: { checkbox: {} }, "Row id": words },
+  Policy: { ...NAME, "Per order USD": num, "Per day USD": num, "Used today USD": num, "Left today USD": num },
   Audit: { ...NAME, Verdict: words, Tx: { url: {} }, Memo: words },
   Recurring: {
     ...NAME, Market: words, Action: options("reduce", "buy", "sell", "target"), Amount: words, Every: options("daily", "mon", "tue", "wed", "thu", "fri", "sat", "sun"), "Time UTC": words,
@@ -370,6 +371,11 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         const cell = cells.get(v.name);
         if (cell) await change(cell.page, { Computed: number(v.value), Problem: rich(v.error ?? ""), Mark: rich(cell.mark) }, ["Name", "Value", "Formula", "Role", "Market", "Kind", "Bump"]);
       }
+      if (state.policy) await mirror(
+        "Policy",
+        state.policy.map((l) => ({ Name: title(l.market), "Per order USD": number(l.perOrderUsd), "Per day USD": number(l.perDayUsd), "Used today USD": number(l.usedUsd), "Left today USD": number(l.leftUsd) })),
+        (p) => str(p.Name),
+      );
       await mirror("Audit", state.audit.map((a) => ({ Name: title(a.id), Verdict: rich(a.verdict), Tx: url(a.tx), Memo: rich(a.memo) })), (p) => str(p.Name));
 
       // order statuses last, so they never run ahead of what is shown beside them

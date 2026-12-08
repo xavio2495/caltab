@@ -1,5 +1,6 @@
 // One tick for a surface with no spreadsheet behind it. The relay is the order book: orders are
 // put there from the owner's words, and everything shown is read back from it.
+import { policyLines } from "./policy.ts";
 import { verdict } from "./audit.ts";
 import { annotated, mirror, words, type Calendar, type Written } from "./calendar.ts";
 import type { ApiError } from "./google.ts";
@@ -237,6 +238,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     hedges: read ? hedges : null,
     orders,
     audit,
+    policy: await policyLines(relay).then((p) => p.lines, () => null),
   };
   await surface.publish(published);
   // an unreadable model sends none, which also removes what was shared before

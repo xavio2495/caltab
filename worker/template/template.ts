@@ -47,9 +47,9 @@ export const LAYOUT = {
 export const GRID = { rowCount: 1000, columnCount: 50 };
 
 /** Raise this to have sheets set up again: new tabs and styling are applied, typed cells stay. */
-export const VERSION = 9;
+export const VERSION = 10;
 
-export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells"];
+export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells", "Policy"];
 
 const MARKET = "_caltab!$A$5:$A$304";
 const STALE = 'NOW()-_caltab!$B$1>10/1440, "#N/A: data older than 10 minutes"';
@@ -128,6 +128,7 @@ export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["Watches!A1:M1", [["id", "market (PM id for pm_yes)", "condition (price_above/below, funding_above/below, liq_below, pm_yes_above/below, time)", "value", "wallet (liq_below)", "cooldown minutes", "paused", "note", "action", "made by", "last fired (UTC)", "reading", "status"]]],
   ["Alerts!A1:E1", [["fired (UTC)", "watch id", "what", "drafted order id", "draft problem"]]],
   ["ModelCells!A1:M1", [["name", "role (driver/line/target/hedge)", "value", "formula (text, without =)", "market (YES price if binary)", "kind (binary/continuous)", "bump", "computed", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status"]]],
+  ["Policy!A1:E1", [["market", "per order limit USD", "per day limit USD", "used today USD", "left today USD"]]],
   ["Audit!A1:B1", [["re-verify all", false]]],
   ["Audit!A2:H2", [["row id", "verdict", "market", "side", "units", "limit", "transaction", "receipt"]]],
   ["_caltab!A1", [["as of (UTC)"]]],
