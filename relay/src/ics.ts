@@ -49,10 +49,12 @@ export function calendarFile(rows: Scheduled[], now: number) {
 }
 
 /** Calendar apps send no header, so the address carries its own key, made like the row links. */
-export function icsFeed(linkSecret: string, publicUrl: string, rows: () => Scheduled[]) {
-  const key = createHmac("sha256", linkSecret).update("ics-feed").digest("base64url");
+export function icsFeed(linkSecret: string, publicUrl: string, rows: () => Scheduled[], version = "1") {
+  // a new version retires the old address without touching the row links
+  const key = createHmac("sha256", linkSecret).update(`ics-feed:${version}`).digest("base64url");
   return {
     url: `${publicUrl}/v1/ics/${key}.ics`,
+    note: "this link opens every order's review page; anyone with it can see your orders, but only your wallet can sign them",
     read(given: string) {
       const [want, got] = [Buffer.from(key), Buffer.from(given)];
       if (got.length !== want.length || !timingSafeEqual(got, want)) throw new RowError(404, "no such feed");

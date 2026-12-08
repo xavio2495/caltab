@@ -68,3 +68,25 @@ test("only this relay's feed key opens the feed, and a deleted row leaves it", a
   assert.doesNotMatch(await (await fetch(feed)).text(), /VEVENT/);
   server.close();
 });
+
+test("a new feed version retires the old feed address but not the row links", async () => {
+  const token = "t".repeat(32);
+  const start = Date.now() + 600_000;
+  const open = (icsFeedVersion?: string) => {
+    const server = relay(token, async () => ({}), { linkSecret: "s".repeat(32), icsFeedVersion }).listen(0);
+    server.rows.put("0123456789ab", { wallet: "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN", market: "SOL", side: "buy", units: 0.1, limitPrice: 60, notBefore: start, notAfter: start + 3_600_000, mode: "sign", reduceOnly: false }, venue, () => 60);
+    return { server, base: `http://127.0.0.1:${(server.address() as { port: number }).port}` };
+  };
+  const feed = async ({ base }: { base: string }) =>
+    (await (await fetch(`${base}/v1/ics`, { headers: { authorization: `Bearer ${token}` } })).json()) as { url: string; note: string };
+  const [before, after] = [open(), open("2")];
+  const [old, now] = [await feed(before), await feed(after)];
+  assert.match(old.note, /only your wallet can sign/);
+  const path = (u: string) => new URL(u).pathname;
+  assert.notEqual(path(old.url), path(now.url));
+  assert.equal((await fetch(after.base + path(old.url))).status, 404);
+  assert.equal((await fetch(after.base + path(now.url))).status, 200);
+  assert.equal(after.server.rows.list()[0].link, before.server.rows.list()[0].link);
+  before.server.close();
+  after.server.close();
+});
