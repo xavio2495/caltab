@@ -1,5 +1,6 @@
 // The look of the tabs: a colour per group of tabs and per market, and states shown as colour.
 // Everything here is formatting; no cell value is written by these requests.
+import { TEMPLATES } from "./gallery.ts";
 import { readFileSync } from "node:fs";
 
 export const HISTORY_MARKETS = ["SOL", "BTC", "ETH", "GOLD", "SPY", "EURUSD"];
@@ -202,11 +203,12 @@ export function styleRequests(found: any[]): unknown[] {
 
   const settings = ids.get("Settings");
   if (settings !== undefined) {
-    cell(grid("Settings", 0, 5, 0), { backgroundColor: rgb(GROUPS.settings[0]), textFormat: { foregroundColor: WHITE, bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
+    cell(grid("Settings", 0, 6, 0), { backgroundColor: rgb(GROUPS.settings[0]), textFormat: { foregroundColor: WHITE, bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
     // the cells the owner types into
-    cell(grid("Settings", 0, 5, 1), { backgroundColor: rgb("#fefce8"), textFormat: { bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
+    cell(grid("Settings", 0, 6, 1), { backgroundColor: rgb("#fefce8"), textFormat: { bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
     for (const row of [1, 4]) out.push({ setDataValidation: { range: grid("Settings", row, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });
     out.push({ setDataValidation: { range: grid("Settings", 2, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: [{ userEnteredValue: "testnet" }, { userEnteredValue: "mainnet" }] }, strict: true, showCustomUi: true } } });
+    out.push({ setDataValidation: { range: grid("Settings", 5, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: Object.keys(TEMPLATES).map((v) => ({ userEnteredValue: v })) }, strict: false, showCustomUi: true } } });
   }
   if (ids.has("Audit")) out.push({ setDataValidation: { range: grid("Audit", 0, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });
 

@@ -5,7 +5,7 @@ import { LAYOUT as L } from "../template/template.ts";
 import { oneTick, type Cell, type Sheets, type Write } from "./google.ts";
 import { sizeHedge } from "./engine.ts";
 import { key } from "./formula.ts";
-import { modelTab } from "./model-tab.ts";
+import { loadTemplate, modelTab } from "./model-tab.ts";
 import { audit } from "./audit.ts";
 import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
@@ -112,7 +112,8 @@ async function driverResults(s: Sheets, rows: Cell[][], stored: Cell[][], flippe
 export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null, surface = "sheet") {
   s = oneTick(s);
   const restored = await restore(s);
-  const [walletCell, runCell, rows, from, sharing] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share]);
+  const [walletCell, runCell, rows, from, sharing, chosen] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template]);
+  if (chosen[0]?.[0]) await loadTemplate(s, String(chosen[0][0]));
   // say which drivers an interrupted run had left changed
   const notes: Write[] = rows.flatMap((r, i) => {
     const d = driverOf(r);
