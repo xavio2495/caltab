@@ -10,7 +10,8 @@ export function patientRpc(url: string) {
         return await transport(request);
       } catch (e) {
         if (!isSolanaError(e, SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR) || e.context.statusCode !== 429 || wait > 8000) throw e;
-        await sleep(wait);
+        // a caller's deadline ends the waiting too
+        await sleep(wait, undefined, { signal: request.signal });
       }
     }
   }) as typeof transport);
