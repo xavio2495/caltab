@@ -174,3 +174,12 @@ test("a tab with our name that holds anything, anywhere, is still refused", asyn
     assert.deepEqual([...w.m.cells], [[cell, "mine"]]);
   }
 });
+
+test("sharing is a yes/no list, not a checkbox, and an older sheet's own choice is kept", async () => {
+  const w = sheet({ "Settings!A1": "Wallet (public key)", "Settings!B5": false, "_caltab!AP1": VERSION - 1 }, ["Sheet1", "Settings"]);
+  assert.equal(await ensure(w.m.sheets), true);
+  assert.equal(w.m.cells.get("Settings!B5"), false);
+  const settings = w.sheets.find((s) => s.properties.title === "Settings")!.properties.sheetId;
+  const rules = w.batches.flat().filter((r) => r.setDataValidation?.range.sheetId === settings && r.setDataValidation.range.startRowIndex === 4);
+  assert.deepEqual(rules.map((r) => r.setDataValidation.rule.condition.type), ["ONE_OF_LIST"]);
+});

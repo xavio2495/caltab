@@ -110,6 +110,12 @@ async function driverResults(s: Sheets, rows: Cell[][], stored: Cell[][], flippe
   return list.map(({ cell, to, ...h }) => ({ ...h, ...(shareValues ? { value: values.get(cell) ?? null, target: { name: to, value: values.get(to) ?? null } } : {}) }));
 }
 
+/** yes or no in the sheet (or the checkbox it once was) wins; empty follows the hosted dashboard. */
+function shares(cell: Cell | undefined, prefs?: Prefs) {
+  const own = String(cell ?? "").trim().toLowerCase();
+  return own === "" ? prefs?.shareModelValues === true : own === "yes" || own === "true";
+}
+
 export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null, surface = "sheet", prefs?: Prefs) {
   s = oneTick(s);
   const restored = await restore(s);
@@ -151,6 +157,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   const writes: Write[] = [
     [L.meta, [[serial(state.asOf)]]],
     [L.network, [[network]]],
+    [L.shareInUse, [[shares(sharing[0]?.[0], prefs) ? "in use: shared" : "in use: not shared"]]],
     [L.markets, block(markets.slice(0, 300), 300, 8)],
     [L.positions, block(positions.slice(0, 100), 100, 10)],
     [L.accounts, block(accounts.slice(0, 100), 100, 5)],
@@ -183,8 +190,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   for (const h of computed) if (!offsets.has(key(h.driver))) offsets.set(key(h.driver), h);
   state.hedges = offsets;
 
-  const chosenShare = sharing[0]?.[0] ?? "";
-  const shareValues = chosenShare === "" ? prefs?.shareModelValues === true : chosenShare === true;
+  const shareValues = shares(sharing[0]?.[0], prefs);
   const typed = await driverResults(s, rows, stored, flipped, shareValues);
   const named = new Set(typed.map((h) => key(h.driver)));
   const results = [...typed, ...computed.filter((h) => !named.has(key(h.driver)))];
