@@ -76,12 +76,13 @@ async function workbook(from: "testnet" | "mainnet") {
   await m.sheets.set(CONTENT);
   for (const [k, v] of Object.entries({
     "Model!B1": 58.84, "Settings!B1": wallet, "Settings!B2": true, "Settings!B3": from, "Drivers!A2": "sol", "Drivers!B2": "Model!B1",
-    "Drivers!C2": "continuous", "Drivers!D2": 1, "Drivers!E2": "Model!B2", "Drivers!F2": "SOL", "Drivers!G2": "none",
+    "Drivers!C2": "continuous", "Drivers!D2": 1, "Drivers!E2": "Model!B2", "Drivers!F2": "SOL", "Drivers!G2": "none", "Odds!A2": "POLY-1",
   }))
     m.cells.set(k, v);
   const now = Date.now();
   await tick(m.sheets, async (path) =>
     path === "/v1/rows" ? { rows: [] }
+    : path.startsWith("/v1/pm/") ? { status: "live", yes: 0.38, no: 0.63, question: "Q?", time: now }
     : path.startsWith("/v1/book/") ? book
     : { asOf: now, markets: markets(fx.markets, fx.stats, null, now), account: account(fx.traderState, fx.markets, fx.stats) },
   );
@@ -116,7 +117,7 @@ test("no template formula errors, and the Named functions return the worker's da
   const position = account(fx.traderState, fx.markets, fx.stats).positions[0] as any;
   const calls = [
     named("PERP_PRICE", "SOL"), named("PERP_QUOTE", "SOL"), named("FUNDING", "SOL"), named("POSITIONS", wallet),
-    named("LIQ_DISTANCE", wallet, position.market), named("HEDGE", "sol"), named("PERP_PRICE", "NOPE"),
+    named("LIQ_DISTANCE", wallet, position.market), named("HEDGE", "sol"), named("PERP_PRICE", "NOPE"), named("PM", "POLY-1"),
   ];
   // one call per row, spaced so spills do not collide
   const at = build(calls.flatMap((c) => [c, ...Array(110).fill("")]));
@@ -139,6 +140,7 @@ test("no template formula errors, and the Named functions return the worker's da
   assert.ok(typeof result(4) === "number" || String(result(4)).startsWith("#N/A: no liquidation"), String(result(4)));
   assert.equal(result(5), -5000);
   assert.equal(result(6), "#N/A: unknown market NOPE");
+  assert.deepEqual([result(7), result(7, 1), result(7, 2)], [0.38, 0.63, "live"]);
 
   // risk tab: first position, its funding and shocks, then the driver block
   assert.equal(at("Risk", 6, 0), wallet);
