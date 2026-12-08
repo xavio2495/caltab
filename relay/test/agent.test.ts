@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { relay } from "../src/server.ts";
+
+const venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta.url), "utf8"));
+const get = async (path: string) => (path.includes("snapshot") ? venue : { markets: [{ symbol: "SOL", mark_price: 60 }, { symbol: "GOLD", mark_price: 3000 }] });
+const owner = "o".repeat(32);
+const agentToken = "a".repeat(32);
+const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
+const order = (change: object = {}) => ({ market: "SOL", side: "buy", units: 1, limitPrice: 60, notBefore: Date.now() + 60_000, notAfter: Date.now() + 900_000, reduceOnly: false, ...change });
+
+function serve(limits: object = {}) {
+  const server = relay(owner, get, { agent: { token: agentToken, wallet, maxNotionalUsd: 200, draftsPerDay: 3, markets: ["SOL"], ...limits } }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const call = (token: string) => async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}` }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  return { server, agent: call(agentToken), user: call(owner) };
+}
+
+test("an agent drafts only new sign-at-time rows for its one wallet, inside its limits", async () => {
+  const { server, agent, user } = serve();
+  const made = await agent("PUT", "/v1/rows/000000000001", order());
+  assert.equal(made.status, 200);
+  assert.deepEqual([made.body.status, made.body.source, made.body.wallet, made.body.units], ["pending", "agent", wallet, 1]);
+  assert.equal(server.rows.get("000000000001")!.mode, "sign");
+  for (const [change, status, why] of [
+    [{ wallet: "11111111111111111111111111111112" }, 400, /may not set wallet/],
+    [{ mode: "presigned" }, 400, /may not set mode/],
+    [{ maxUnits: 99 }, 400, /may not set maxUnits/],
+    [{ market: "GOLD", units: 0.01, limitPrice: 3000 }, 403, /may not trade GOLD/],
+    [{ units: 4 }, 403, /over the agent limit/],
+    [{ units: "1" }, 400, /number/],
+    [{ limitPrice: 90 }, 400, /from the mark/],
+  ] as const) {
+    const refused = await agent("PUT", "/v1/rows/000000000002", order(change));
+    assert.equal(refused.status, status, JSON.stringify(change));
+    assert.match(refused.body.error, why);
+  }
+  assert.equal((await agent("PUT", "/v1/rows/000000000001", order())).status, 409);
+  // the daily allowance does not come back when a draft is removed
+  assert.equal((await agent("PUT", "/v1/rows/000000000002", order())).status, 200);
+  assert.deepEqual((await agent("DELETE", "/v1/rows/000000000002")).body, { deleted: true });
+  assert.equal((await agent("PUT", "/v1/rows/000000000003", order())).status, 200);
+  assert.equal((await agent("PUT", "/v1/rows/000000000004", order())).status, 429);
+
+  // the owner's rows are out of reach, and an owner's edit keeps the row marked as a draft
+  await user("PUT", "/v1/rows/0000000000aa", { ...order(), wallet, mode: "sign" });
+  assert.equal((await agent("DELETE", "/v1/rows/0000000000aa")).status, 403);
+  assert.equal((await user("PUT", "/v1/rows/000000000001", { ...order({ units: 0.5 }), wallet, mode: "sign" })).body.source, "agent");
+  server.close();
+});
+
+test("the agent token reaches nothing else", async () => {
+  const { server, agent, user } = serve();
+  for (const [method, path] of [["GET", "/v1/ics"], ["POST", "/v1/watches/000000000001/fired"], ["POST", "/v1/rows/000000000001"], ["PUT", "/v1/state"], ["GET", "/v1/anything"]])
+    assert.equal((await agent(method, path, method === "GET" ? undefined : {})).status, 403, `${method} ${path}`);
+  assert.equal((await agent("GET", "/v1/rows")).status, 200);
+  assert.equal((await user("GET", "/v1/ics")).status, 200);
+  server.close();
+  assert.throws(() => relay(owner, get, { agent: { token: owner, wallet } }), /differ/);
+  assert.throws(() => relay(owner, get, { agent: { token: agentToken, wallet: "" } }));
+});
+
+test("watches: who may change them, the cooldown, and drafts that stay inside the limits", async () => {
+  const { server, agent, user } = serve();
+  const watch = (change: object = {}) => ({ market: "SOL", condition: "price_below", value: 55, cooldownMinutes: 60, paused: false, ...change });
+  const draft = { kind: "draft", order: { side: "buy", units: 1, limitPrice: 60, windowMinutes: 5, reduceOnly: false } };
+  assert.equal((await user("PUT", "/v1/watches/00000000000a", watch())).body.source, "sheet");
+  assert.equal((await agent("PUT", "/v1/watches/00000000000b", watch({ action: draft }))).body.source, "mcp");
+  assert.equal((await agent("PUT", "/v1/watches/00000000000a", watch({ paused: true }))).status, 403);
+  assert.equal((await agent("DELETE", "/v1/watches/00000000000a")).status, 403);
+  for (const change of [{ condition: "x" }, { value: "55" }, { cooldownMinutes: 0 }, { condition: "liq_below" }, { action: { kind: "agent", brief: "go" } }, { action: { kind: "draft", order: { ...draft.order, windowMinutes: 1 } } }, { extra: 1 }])
+    assert.equal((await user("PUT", "/v1/watches/00000000000c", watch(change))).status, 400, JSON.stringify(change));
+
+  const fire = (id: string) => user("POST", `/v1/watches/${id}/fired`, { at: Date.now(), value: 54 });
+  const fired = await fire("00000000000b");
+  assert.equal(fired.status, 200);
+  const row = server.rows.get(fired.body.rowId)!;
+  assert.deepEqual([row.source, row.wallet, row.mode, row.status], ["agent", wallet, "sign", "pending"]);
+  assert.equal((await fire("00000000000b")).status, 409);
+  assert.equal((await fire("00000000000a")).body.rowId, null);
+  assert.equal((await user("GET", "/v1/watches/fired?since=0")).body.fired.length, 2);
+
+  // an agent's watch cannot draft past the agent's limit
+  await agent("PUT", "/v1/watches/00000000000d", watch({ action: { ...draft, order: { ...draft.order, units: 50 } } }));
+  const over = await fire("00000000000d");
+  assert.equal(over.body.rowId, null);
+  assert.match(over.body.draftError, /over the agent limit/);
+  server.close();
+});
+
+test("the agent sees links and may delete only for what it drafted and the owner left alone", async () => {
+  const { server, agent, user } = serve({ draftsPerDay: 10 });
+  const put = (id: string, change: object = {}) => user("PUT", `/v1/rows/${id}`, { ...order(change), wallet, mode: "sign" });
+  const rowsFor = async (who: typeof agent) => Object.fromEntries(((await who("GET", "/v1/rows")).body.rows as any[]).map((r) => [r.id, r]));
+  const terms = order();
+  await agent("PUT", "/v1/rows/000000000001", terms);
+  await put("0000000000aa"); // the owner's own row
+  await user("PUT", "/v1/watches/00000000000a", { market: "SOL", condition: "price_below", value: 55, wallet, cooldownMinutes: 1, paused: false, action: { kind: "draft", order: { side: "buy", units: 1, limitPrice: 60, windowMinutes: 10, reduceOnly: false } } });
+  const sheetDraft = (await user("POST", "/v1/watches/00000000000a/fired", { at: Date.now(), value: 54 })).body.rowId;
+
+  let seen = await rowsFor(agent);
+  assert.ok(seen["000000000001"].link);
+  assert.equal(seen["0000000000aa"].link, undefined);
+  assert.equal(seen[sheetDraft].link, undefined);
+  assert.equal(seen[sheetDraft].source, "agent"); // the worker still imports it
+  assert.ok((await rowsFor(user))["0000000000aa"].link);
+  assert.equal((await agent("DELETE", `/v1/rows/${sheetDraft}`)).status, 403);
+
+  // the worker putting the same terms back changes nothing; different terms make it the owner's
+  const same = (await rowsFor(user))["000000000001"];
+  await user("PUT", "/v1/rows/000000000001", { market: same.market, side: same.side, units: same.units, limitPrice: same.limitPrice, notBefore: same.notBefore, notAfter: same.notAfter, reduceOnly: same.reduceOnly, wallet, mode: "sign" });
+  assert.ok((await rowsFor(agent))["000000000001"].link);
+  await put("000000000001", { units: 0.5 });
+  seen = await rowsFor(agent);
+  assert.equal(seen["000000000001"].link, undefined);
+  assert.equal((await agent("DELETE", "/v1/rows/000000000001")).status, 403);
+  server.close();
+});
+
+test("an empty market list allows all, and an agent's windows and watches are bounded", async () => {
+  const { server, agent, user } = serve({ markets: [""], maxNotionalUsd: 100_000 });
+  assert.equal((await agent("PUT", "/v1/rows/000000000001", order({ market: "GOLD", units: 0.01, limitPrice: 3000 }))).status, 200);
+  const start = Date.now() + 60_000;
+  const long = await agent("PUT", "/v1/rows/000000000002", order({ notBefore: start, notAfter: start + 8 * 86_400_000 }));
+  assert.equal(long.status, 403);
+  assert.match(long.body.error, /7 days/);
+  const watch = (cooldownMinutes: number) => ({ market: "SOL", condition: "price_below", value: 55, cooldownMinutes, paused: false });
+  assert.equal((await agent("PUT", "/v1/watches/000000000100", watch(14))).status, 400);
+  for (let i = 0; i < 20; i++) assert.equal((await agent("PUT", `/v1/watches/0000000002${String(i).padStart(2, "0")}`, watch(15))).status, 200);
+  assert.equal((await agent("PUT", "/v1/watches/000000000300", watch(15))).status, 429);
+  assert.equal((await agent("PUT", "/v1/watches/000000000200", watch(30))).status, 200); // changing one is fine
+  assert.equal((await user("PUT", "/v1/watches/000000000400", watch(1))).status, 200);
+  server.close();
+});

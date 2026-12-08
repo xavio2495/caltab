@@ -11,6 +11,13 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8787}
       SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
       WATCH_RPC_URL: ${WATCH_RPC_URL:-}
+      SOLANA_WS_URL: ${SOLANA_WS_URL:-}
+      # only for an AI agent's tools (the mcp/ server): a second token and its limits
+      RELAY_AGENT_TOKEN: ${RELAY_AGENT_TOKEN:-}
+      AGENT_WALLET: ${AGENT_WALLET:-}
+      AGENT_MAX_NOTIONAL_USD: ${AGENT_MAX_NOTIONAL_USD:-}
+      AGENT_DRAFTS_PER_DAY: ${AGENT_DRAFTS_PER_DAY:-}
+      AGENT_MARKETS: ${AGENT_MARKETS:-}
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
       VENUE_FILE: ${VENUE_FILE:-}
       ROW_BAND_PCT: ${ROW_BAND_PCT:-}

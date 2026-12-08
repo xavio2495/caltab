@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Order rows: PUT /v1/rows/<id>, GET /v1/rows, DELETE /v1/rows/<id>",
-  "description": "Header: Authorization: Bearer <RELAY_TOKEN>. <id> is 12 lowercase hex characters made by the client. PUT body is $defs/row and is idempotent; it answers $defs/rowState, 400 {\"error\": why the row is refused}, or 409 once the row can no longer change (signed or later). GET answers {\"rows\": [rowState]}. DELETE answers {\"deleted\": true} for a pending, missed or cancelled row, 409 otherwise (signed bytes are cancelled on chain through the row's link). The relay writes the memo receipt itself: caltab:<id>. GET /v1/rows/<id>/audit answers $defs/audit for a filled row, read from the chain at request time.",
+  "description": "Header: Authorization: Bearer <RELAY_TOKEN>. <id> is 12 lowercase hex characters made by the client. PUT body is $defs/row and is idempotent; it answers $defs/rowState, 400 {\"error\": why the row is refused}, or 409 once the row can no longer change (signed or later). GET answers {\"rows\": [rowState]}; to the agent token, rows it did not draft come without link. DELETE answers {\"deleted\": true} for a pending, missed or cancelled row, 409 otherwise (signed bytes are cancelled on chain through the row's link). The relay writes the memo receipt itself: caltab:<id>. GET /v1/rows/<id>/audit answers $defs/audit for a filled row, read from the chain at request time.",
   "$defs": {
     "audit": {
       "type": "object",
@@ -39,6 +39,7 @@
         "id": { "type": "string" },
         "status": { "enum": ["pending", "signed", "sent", "filled", "missed", "cancelled"] },
         "link": { "type": "string", "description": "Absolute review and sign URL" },
+        "source": { "const": "agent", "description": "Made by an AI agent or a watch. Such rows also carry wallet, market, side, units, limitPrice, notBefore, notAfter and reduceOnly, because no sheet holds them yet" },
         "ran": { "const": true, "description": "Present only when the order ran on chain but no fill was read: show that, not just the status" },
         "account": { "type": "string", "description": "With ran: the account only a run of this order creates" },
         "fill": {
