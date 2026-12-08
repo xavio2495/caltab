@@ -1,8 +1,10 @@
 // Hosted mode: one worker serving many owners. The relay lists their connections; each is served only
 // while it carries its one-time code, and nothing is written to it before the code matches.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, constants, privateDecrypt } from "node:crypto";
 import { calendar, type Calendar } from "./calendar.ts";
 import { api, oneTick, sheets, type Sheets } from "./google.ts";
+import { idScope } from "./intents.ts";
 import { client, type Call } from "./notion.ts";
 import { notionSurface, setupNotion } from "./notion-surface.ts";
 import type { Relay } from "./orders-core.ts";
@@ -29,6 +31,9 @@ const LONGEST_WAIT_MS = 30 * 60_000;
 const OPEN = ["pending", "signed", "sent"];
 
 class NotProven extends Error {}
+
+const serving = new AsyncLocalStorage<string>();
+idScope.get = () => serving.getStore() ?? "";
 
 export type Deps = {
   /** lists every owner's connections: asked with no tenant */
@@ -158,7 +163,7 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
       for (let next = due.shift(); next && Date.now() - started < budgetMs; next = due.shift()) {
         const [tenant, list] = next;
         busy.add(tenant);
-        const work = serveTenant(tenant, list)
+        const work = serving.run(tenant, () => serveTenant(tenant, list))
           .catch(() => console.error("a tenant's refresh failed"))
           .finally(() => busy.delete(tenant));
         // a stuck one gives up its lane, and stays busy until it ends

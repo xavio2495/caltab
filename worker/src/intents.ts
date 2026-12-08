@@ -15,7 +15,10 @@ export const orderRow = (id: string, o: Order, source: string): Cell[] => [
   "", "", "", "", "", "", "", "", "", source,
 ];
 
-export const intentId = (...parts: (string | number)[]) => createHash("sha256").update(parts.join("\n")).digest("hex").slice(0, 12);
+/** Set by the hosted worker: row ids are one space on the relay, and two owners can type the same words. */
+export const idScope = { get: (): string => "" };
+export const intentId = (...parts: (string | number)[]) =>
+  createHash("sha256").update([...(idScope.get() ? [idScope.get()] : []), ...parts].join("\n")).digest("hex").slice(0, 12);
 
 export async function intents(s: Sheets, relay: Relay, wallet: string, network: string, state: any, now: number) {
   const tabs = (await s.meta()).sheets.map((x: any) => x.properties.title);

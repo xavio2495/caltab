@@ -37,11 +37,11 @@ async function cost(wrap: (s: Sheets) => Sheets) {
   return { ...w.count, cells: [...w.m.cells] };
 }
 
-test("an idle sheet is read far less, and ends up exactly the same", async () => {
+test("an idle sheet is read less, and ends up exactly the same", async () => {
   const plain = await cost((s) => s);
   const early = await cost((s) => snapshot(oneTick(s)));
   console.log(`idle tick: ${plain.reads} reads without, ${early.reads} with; ${early.writes} writes`);
-  assert.ok(early.reads <= 8 && early.reads < plain.reads / 2, `${early.reads} of ${plain.reads}`);
+  assert.ok(early.reads <= 8 && early.reads < plain.reads, `${early.reads} of ${plain.reads}`);
   assert.deepEqual(early.cells, plain.cells);
 });
 
@@ -55,4 +55,29 @@ test("a range is read again after the tick writes into it, and typed rows are ne
   // typed between the early read and the use
   await w.m.sheets.set([["Orders!B3", [["BTC"]]]]);
   assert.equal((await s.get(["Orders!A2:T101"]))[0][1][1], "BTC");
+});
+
+test("what a person types after the early read is never written over, and an unticked box is not acted on", async () => {
+  const w = await sheet();
+  // the early read happens, then the person types a watch and a recurring line
+  const s = snapshot(w.counted);
+  await s.get(["Settings!B1"]);
+  await w.m.sheets.set([["Watches!B2:D2", [["SOL", "price_above", 100]]], ["Recurring!B2", [["SOL"]]]]);
+  const [watches, lines] = await s.get(["Watches!A2:H51", "Recurring!A2:O51"]);
+  assert.deepEqual([watches[0][1], lines[0][1]], ["SOL", "SOL"]);
+
+  const ticked = await sheet();
+  await ticked.m.sheets.set([["Drivers!P2", [[true]]]]);
+  const t = snapshot(ticked.counted);
+  await t.get(["Settings!B1"]);
+  await ticked.m.sheets.set([["Drivers!P2", [[false]]]]);
+  assert.equal((await t.get(["Drivers!P2:P51"]))[0][0][0], false);
+});
+
+test("a write that fails still drops what it may have changed", async () => {
+  const w = await sheet();
+  const s = snapshot({ ...w.counted, set: async (d) => { await w.m.sheets.set(d); throw new Error("timed out"); } });
+  await s.get(["Drivers!H2:J51"]);
+  await assert.rejects(s.set([["Drivers!H2", [[5]]]]));
+  assert.equal((await s.get(["Drivers!H2:J51"]))[0][0][0], 5);
 });

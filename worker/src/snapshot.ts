@@ -6,20 +6,21 @@ import type { Cell, Sheets, Write } from "./google.ts";
 /** Read only to be used: nothing typed is written back over from them. */
 const INPUTS = [
   "_caltab!AF1", L.version, L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template,
-  L.stored, L.history, L.place, L.reverify, L.audit, L.oddsIds, L.alerts, L.watchState, L.known, "Policy!A1:B1",
+  L.stored, L.history, L.audit, L.alerts, L.watchState, L.known, "Policy!A1:B1",
 ];
 /**
- * Rows a person types into and a step writes back, or formulas that follow this tick's own marks:
- * taken from the early read only while empty, when there is nothing to lose or to go stale.
+ * Ticks, ids and sentences a person types that a step acts on, and formulas that follow this tick's
+ * own marks: taken from the early read only while empty or unticked, so the step then does nothing.
+ * Never a range that is written back or searched for a free row (watches, recurring): always fresh.
  */
-const IF_EMPTY = [L.recurring, L.intents, L.watches, L.model];
+const IF_EMPTY = [L.place, L.reverify, L.oddsIds, L.intents, L.model];
 /**
  * The order rows, read beside a step's own rows: used from the early read only when that step has
- * none (no recurring line, no intent, no hedge ticked) and so does not look at them.
+ * none (no intent, no hedge ticked) and so does not look at them.
  */
 const unused = (range: string, asked: string[], have: Map<string, Cell[][]>) =>
-  (range === L.orderStatus && [L.recurring, L.intents].some((r) => asked.includes(r) && have.has(r))) ||
-  (range === L.orders && asked.includes(L.place) && have.has(L.place) && !have.get(L.place)!.some((r) => r[0] === true));
+  (range === L.orderStatus && asked.includes(L.intents) && have.has(L.intents)) ||
+  (range === L.orders && asked.includes(L.place) && have.has(L.place));
 
 const column = (letters: string) => [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
 function box(range: string) {
@@ -58,15 +59,22 @@ export function snapshot(s: Sheets): Sheets {
       return ranges.map((r) => (kept(r) ? have.get(r)! : fresh[missing.indexOf(r)]));
     },
     async set(data, input) {
-      await s.set(data, input);
       const boxes = data.map(written);
       // a cell of the user's own may feed any formula, so everything is read again after it
       const mine = boxes.every((b) => TABS.includes(b.tab));
-      await forget((range) => !mine || boxes.some((b) => overlap(box(range), b)));
+      // also when the call fails: it may have been applied all the same
+      try {
+        await s.set(data, input);
+      } finally {
+        await forget((range) => !mine || boxes.some((b) => overlap(box(range), b)));
+      }
     },
     async clear(ranges) {
-      await s.clear(ranges);
-      await forget(() => true);
+      try {
+        await s.clear(ranges);
+      } finally {
+        await forget(() => true);
+      }
     },
     async update(requests) {
       const done = await s.update(requests);

@@ -36,6 +36,10 @@ export class ApiError extends Error {
   }
 }
 
+/** What to log of a caught error. A hosted worker's logs carry no upstream text, which can quote cells. */
+export const reason = (e: unknown) =>
+  (globalThis as any).process?.env.WORKER_SERVICE_TOKEN ? String((e as { status?: number }).status ?? "failed") : (e as Error).message;
+
 export async function api(method: string, url: string, body?: unknown): Promise<any> {
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(url, {

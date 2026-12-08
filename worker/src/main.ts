@@ -5,7 +5,7 @@ import { csv, TEMPLATES } from "../template/gallery.ts";
 import { paste } from "../template/template.ts";
 import { calendar } from "./calendar.ts";
 import { fleet, realDeps } from "./fleet.ts";
-import { oneTick, sheets } from "./google.ts";
+import { oneTick, sheets, reason } from "./google.ts";
 import { client, notion } from "./notion.ts";
 import { notionSurface, setupNotion } from "./notion-surface.ts";
 import { runSurface } from "./runner.ts";
@@ -42,7 +42,7 @@ async function serve(run: () => Promise<void>) {
       await run();
       res.writeHead(204).end();
     } catch (e) {
-      console.error((e as Error).message);
+      console.error(reason(e));
       res.writeHead(502).end();
     } finally {
       running = false;
