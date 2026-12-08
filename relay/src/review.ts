@@ -26,6 +26,7 @@ export async function page(row: Row, view: View | null, problems: string[], wall
     ["Not after", utc(row.notAfter), view && utc(view.notAfter)],
     ["Wallet", row.wallet, view?.wallet],
   ];
+  if (view?.builder) lines.push(["Builder fee goes to", "Caltab builder code", view.builder]);
   const wallet = walletUrl && !problems.length ? walletUrl : null;
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Caltab order ${esc(row.id)}</title>

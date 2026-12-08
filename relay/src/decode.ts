@@ -1,5 +1,5 @@
 // Reads a transaction's bytes back into an order, without using the code that built them.
-import { getPlaceMarketOrderDecoder, getPhoenixTraderAddress, OrderFlags, Side } from "@ellipsis-labs/rise";
+import { flight, getPlaceMarketOrderDecoder, getPhoenixTraderAddress, OrderFlags, Side } from "@ellipsis-labs/rise";
 import { MEMO_PROGRAM_ADDRESS } from "@solana-program/memo";
 import {
   decompileTransactionMessage,
@@ -28,7 +28,7 @@ export async function describe(tx: Transaction, venue: Venue) {
     const data = ixs.shift()!.data ?? new Uint8Array();
     if (data.length !== 4 || data[0] !== 4 || data[1] || data[2] || data[3]) throw new Error("a system instruction that is not a nonce advance");
   }
-  const programs = [LIGHTHOUSE_PROGRAM_ADDRESS, LIGHTHOUSE_PROGRAM_ADDRESS, venue.exchange.programId, MEMO_PROGRAM_ADDRESS];
+  const programs = [LIGHTHOUSE_PROGRAM_ADDRESS, LIGHTHOUSE_PROGRAM_ADDRESS, venue.builder ? flight.FLIGHT_PROGRAM_ADDRESS : venue.exchange.programId, MEMO_PROGRAM_ADDRESS];
   if (ixs.map((i) => i.programAddress).join() !== programs.join()) throw new Error("unexpected instructions");
 
   const clock = (i: number, operator: IntegerOperator) => {
@@ -36,9 +36,18 @@ export async function describe(tx: Transaction, venue: Venue) {
     if (assertion.__kind !== "UnixTimestamp" || assertion.operator !== operator) throw new Error("unexpected time check");
     return Number(assertion.value);
   };
-  const order = ixs[2];
-  const accounts = order.accounts!.map((a) => a.address as string);
-  const packet = getPlaceMarketOrderDecoder().decode(order.data as Uint8Array);
+  let accounts = ixs[2].accounts!.map((a) => a.address as string);
+  let data = ixs[2].data as Uint8Array;
+  if (venue.builder) {
+    // Flight's proxy: its own 8-byte tag and 6 accounts, then the venue order unchanged
+    const tag = [0x18, 0x9a, 0x38, 0x68, 0x6a, 0x08, 0x23, 0x07];
+    const collector = await getPhoenixTraderAddress(venue.builder as never, 0, 0, venue.exchange.programId as never);
+    if (tag.some((b, i) => data[i] !== b)) throw new Error("not a plain builder-routed order");
+    if (accounts[1] !== venue.exchange.programId || accounts[2] !== venue.builder || accounts[3] !== collector) throw new Error("wrong builder");
+    accounts = accounts.slice(6);
+    data = data.subarray(8);
+  }
+  const packet = getPlaceMarketOrderDecoder().decode(data);
   const market = venue.markets.find((m) => accounts.includes(m.marketPubkey));
   if (!market) throw new Error("unknown market account");
   const trader = await getPhoenixTraderAddress(wallet as never, 0, 0, venue.exchange.programId as never);
@@ -56,6 +65,7 @@ export async function describe(tx: Transaction, venue: Venue) {
     reduceOnly: packet.orderFlags === OrderFlags.ReduceOnly,
     notBefore: clock(0, IntegerOperator.GreaterThanOrEqual),
     notAfter: clock(1, IntegerOperator.LessThanOrEqual),
+    builder: venue.builder ?? null,
     memo: new TextDecoder().decode(ixs[3].data as Uint8Array),
   };
 }

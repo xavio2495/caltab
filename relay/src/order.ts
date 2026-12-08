@@ -2,6 +2,7 @@
 import {
   buildMarketOrderPacketFromMarketParams,
   buildPlaceMarketOrderIx,
+  flight,
   getPhoenixTraderAddress,
   OrderFlags,
   resolvePhoenixInstructionAddresses,
@@ -41,6 +42,8 @@ export type Venue = {
     globalTraderIndex: string[];
     activeTraderBuffer: string[];
   };
+  // Flight builder authority: orders are routed through Flight, which charges the builder fee.
+  builder?: string;
   markets: {
     symbol: string;
     marketPubkey: string;
@@ -92,7 +95,7 @@ export async function orderInstruction(row: Row, venue: Venue): Promise<Instruct
     },
     market,
   );
-  return buildPlaceMarketOrderIx({
+  const order = buildPlaceMarketOrderIx({
     ...resolvePhoenixInstructionAddresses(),
     programAddress,
     ...(x.logAuthority && { logAuthority: address(x.logAuthority) }),
@@ -106,6 +109,15 @@ export async function orderInstruction(row: Row, venue: Venue): Promise<Instruct
     globalTraderIndex: x.globalTraderIndex,
     orderPacket,
   } as never) as unknown as Instruction;
+  if (!venue.builder) return order;
+  const builder = address(venue.builder);
+  return flight.wrapInstructionWithFlight({
+    phoenixInstruction: order as never,
+    signer: row.wallet as never,
+    phoenixProgramAddress: programAddress as never,
+    flight: { builderAuthority: builder as never },
+    resolveFeeCollectorTraderAddress: (pda: number, sub: number) => getPhoenixTraderAddress(builder as never, pda, sub, programAddress as never),
+  } as never) as unknown as Promise<Instruction>;
 }
 
 // The unsigned transaction for a row. Same inputs give the same bytes.

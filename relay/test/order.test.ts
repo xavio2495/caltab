@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { getTransferSolInstruction } from "@solana-program/system";
 import {
+  AccountRole,
   address,
   appendTransactionMessageInstruction,
   compileTransaction,
@@ -12,6 +13,7 @@ import {
   generateKeyPairSigner,
   partiallySignTransaction,
 } from "@solana/kit";
+import { describe as describeTx, differences } from "../src/decode.ts";
 import { buildTransaction, invalid, matchesRow, orderInstruction, signedForRow, wire, type Row, type Venue } from "../src/order.ts";
 
 const venue: Venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta.url), "utf8"));
@@ -117,4 +119,29 @@ test("row rules", () => {
     [{ notBefore: row.notBefore - 1000, notAfter: row.notBefore - 100 }, /over/],
   ];
   for (const [change, why] of bad) assert.match(invalid({ ...row, ...change }, venue, ctx) ?? "", why, JSON.stringify(change));
+});
+
+test("a builder code routes the order through Flight, and only that exact code passes", async () => {
+  const builder = (await generateKeyPairSigner()).address;
+  const routed = { ...venue, builder };
+  const tx = await buildTransaction(row, routed, durable);
+  const view = await describeTx(tx, routed);
+  assert.equal(view.builder, builder);
+  assert.deepEqual(differences(view, row, 0.01), []);
+  assert.ok(await matchesRow(wire(tx), row, routed, durable));
+  assert.equal(await matchesRow(wire(tx), row, venue, durable), false);
+  await assert.rejects(describeTx(tx, venue), /unexpected instructions/);
+  await assert.rejects(describeTx(tx, { ...venue, builder: (await generateKeyPairSigner()).address }), /wrong builder/);
+  await assert.rejects(describeTx(await buildTransaction(row, venue, durable), routed), /unexpected instructions/);
+});
+
+test("an added SPL transfer or approval is refused", async () => {
+  const compiled = getCompiledTransactionMessageDecoder().decode((await buildTransaction(row, venue, blockhash)).messageBytes);
+  const token = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+  for (const tag of [3, 4]) { // Transfer, Approve
+    const ix = { programAddress: token, accounts: [{ address: address(wallet), role: AccountRole.WRITABLE }], data: new Uint8Array([tag, 1, 0, 0, 0, 0, 0, 0, 0]) };
+    const bad = compileTransaction(appendTransactionMessageInstruction(ix, decompileTransactionMessage(compiled, { lastValidBlockHeight: 1n })));
+    assert.equal(await matchesRow(wire(bad), row, venue, blockhash), false);
+    await assert.rejects(describeTx(bad, venue), /unexpected instructions/);
+  }
 });

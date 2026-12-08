@@ -2,7 +2,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
-import { createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
+import { address, createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
 import { fetchMaybeNonce, getNonceSize } from "@solana-program/system";
 import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./order.ts";
 import { describe, differences, page, STYLE } from "./review.ts";
@@ -27,12 +27,15 @@ export function relay(
     bandPct = 2,
     // The venue orders are signed for. Without one, rows can be reviewed but not signed.
     testVenue = null as Venue | null,
+    // Phoenix builder code, for Phoenix orders only; the test venue never carries it.
+    builder = "",
     blockhash = null as null | (() => Promise<{ blockhash: string; lastValidBlockHeight: bigint }>),
     rpc = null as null | Rpc<SolanaRpcApi>,
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
   const want = sha(`Bearer ${token}`);
+  if (builder) address(builder); // refuse to start with a malformed code
   const rows = rowStore(db, token, publicUrl, bandPct);
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
@@ -47,9 +50,9 @@ export function relay(
   };
 
   const venue = async (): Promise<Venue> => {
-    if (testVenue) return testVenue;
+    if (testVenue) return { ...testVenue, builder: undefined };
     const snapshot = await cached("/v1/exchange/snapshot", 60_000);
-    return { exchange: snapshot.exchange, markets: Object.values(snapshot.markets) as Venue["markets"] };
+    return { exchange: snapshot.exchange, builder: builder || undefined, markets: Object.values(snapshot.markets) as Venue["markets"] };
   };
 
   // Builds the row's transaction and reads it back.
@@ -283,6 +286,7 @@ if (import.meta.main) {
   const venue: Venue | null = process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null;
   const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {
     testVenue: venue,
+    builder: process.env.PHOENIX_BUILDER_CODE || "",
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
     rpc,
     db: `${dir}/rows.db`,
