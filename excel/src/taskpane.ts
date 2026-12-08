@@ -26,7 +26,7 @@ const status = (text: string) => (document.getElementById("status")!.textContent
 async function show(work: () => Promise<unknown>) {
   try {
     await work();
-    status(`Updated ${new Date().toISOString().slice(11, 19)} UTC`);
+    status([`Updated ${new Date().toISOString().slice(11, 19)} UTC`, live.notice()].filter(Boolean).join(". "));
   } catch (e) {
     status((e as Error).message);
   }

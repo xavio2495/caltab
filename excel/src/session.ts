@@ -10,11 +10,11 @@ import type { Market, Snapshot } from "./functions.ts";
 // writing it every refresh would wipe the undo history.
 const UNREAD = new Set([L.meta, L.markets, L.positions, L.accounts]);
 
-// Tabs the shared tick writes to that "Create tabs" does not make, so any here may be the user's own.
-const NOT_MADE_HERE = ["Odds", "Intents", "Watches", "Alerts", "Policy"];
+// Tabs the shared tick writes to only where they exist, so any of these may be the user's own.
+const OPTIONAL = ["Recurring", "ModelCells", "Odds", "Intents", "Watches", "Alerts", "Policy"];
 
 /** The workbook without those of them that lack our headings: the tick then neither reads nor writes them. */
-function ours(sheets: Sheets): Sheets {
+function ours(sheets: Sheets, skipped: Set<string>): Sheets {
   return {
     ...sheets,
     async meta(fields) {
@@ -22,11 +22,14 @@ function ours(sheets: Sheets): Sheets {
       const kept = [];
       for (const tab of all.sheets) {
         // Excel tab names ignore case
-        const name = NOT_MADE_HERE.find((t) => t.toLowerCase() === tab.properties.title.toLowerCase());
+        const name = OPTIONAL.find((t) => t.toLowerCase() === tab.properties.title.toLowerCase());
         if (name) {
           const [range, [want]] = CONTENT.find(([r]) => r.startsWith(`${name}!A1`))!;
           const [got] = await sheets.get([range]);
-          if (want.some((heading, i) => got[0]?.[i] !== heading)) continue;
+          if (want.some((heading, i) => got[0]?.[i] !== heading)) {
+            skipped.add(tab.properties.title);
+            continue;
+          }
         }
         kept.push(tab);
       }
@@ -43,6 +46,7 @@ export function session(sheets: Sheets, relay: () => Relay, bound: () => boolean
   // prediction markets the formulas ask for, with how many cells ask
   const watched = new Map<string, number>();
   const markets = new Map<string, Market>();
+  const skipped = new Set<string>();
   // nothing is read from or written to a workbook the user has not connected
   const connected = () => {
     if (!bound()) throw new Error('press "Connect this workbook" to sync this file');
@@ -71,11 +75,13 @@ export function session(sheets: Sheets, relay: () => Relay, bound: () => boolean
     };
     // Excel is testnet only
     await sheets.set([["Settings!B3", [["testnet"]]]]);
-    const quiet: Sheets = { ...ours(sheets), set: (data, input) => sheets.set(data.filter(([range]) => !UNREAD.has(range)), input) };
+    skipped.clear();
+    const checked = ours(sheets, skipped);
+    const quiet: Sheets = { ...checked, set: (data, input) => sheets.set(data.filter(([range]) => !UNREAD.has(range)), input) };
     await tick(quiet, capture, null, false, "", null, "excel");
     const [names, hedges] = await sheets.get(["Drivers!A2:A51", "Drivers!K2:O51"]);
     // the model's drivers too; one of the same name in Drivers wins
-    const tabs = (await sheets.meta()).sheets.map((s: any) => s.properties.title);
+    const tabs = (await checked.meta()).sheets.map((s: any) => s.properties.title);
     const [model] = tabs.includes("ModelCells") ? await sheets.get(["ModelCells!A2:M201"]) : [[]];
     const byDriver = new Map<string, Cell[]>(model.filter((r) => r[0] && r[1] === "driver").map((r) => [String(r[0]).trim(), r.slice(8, 13)]));
     names.forEach((r, i) => r[0] && byDriver.set(String(r[0]).trim(), hedges[i]));
@@ -89,6 +95,8 @@ export function session(sheets: Sheets, relay: () => Relay, bound: () => boolean
 
   return {
     get: () => snapshot,
+    /** What the last refresh left alone, for the pane to say; empty when nothing was. */
+    notice: () => (skipped.size ? `Left alone, headings differ from Caltab's: ${[...skipped].join(", ")}` : ""),
     market: (id: string) => markets.get(id),
     /** Reads a market now and on every readMarkets until the returned function is called. */
     watch(id: string) {
