@@ -1,0 +1,63 @@
+// One owner's worker is woken every minute but need not do everything every minute: a full refresh
+// every five when nothing is open, and at once when one cheap look shows that the owner typed.
+import { createHash } from "node:crypto";
+import { LAYOUT as L } from "../template/template.ts";
+import { api, type Sheets } from "./google.ts";
+import type { Call } from "./notion.ts";
+import type { Relay } from "./orders-core.ts";
+
+const ACTIVE_MS = 60_000;
+const IDLE_MS = 5 * 60_000;
+// a little early, so a wake-up that comes seconds before its time is not skipped
+const EARLY_MS = 5_000;
+
+/** `typed` changes when the owner enters something; `busy` is asked only after a full refresh. */
+export function paced(full: () => Promise<unknown>, typed: () => Promise<string>, busy: () => Promise<boolean>, now = Date.now) {
+  let due = 0;
+  let seen = "";
+  return async () => {
+    const at = now();
+    // a look that fails is answered by doing the work
+    const before = await typed().catch(() => null);
+    if (at < due && before === seen) return false;
+    due = 0; // so a refresh that fails is tried again next minute
+    await full();
+    const after = await typed().catch(() => null);
+    seen = after ?? "";
+    // changed while we worked, by the owner or by our own ids and ticks: look again next minute
+    const soon = before !== after || (await busy().catch(() => true));
+    due = at + (soon ? ACTIVE_MS : IDLE_MS) - EARLY_MS;
+    return true;
+  };
+}
+
+/** Open orders, and watches that are waiting for their level, are looked after every minute. */
+export const open = async (relay: Relay) => {
+  const [{ rows }, { watches }] = await Promise.all([relay("/v1/rows"), relay("/v1/watches").catch(() => ({ watches: [] }))]);
+  return rows.some((r: any) => ["pending", "signed", "sent"].includes(r.status)) || watches.some((w: any) => !w.paused);
+};
+
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+// what a person types, not what the worker writes beside it
+const TYPED = [
+  "Settings!B1:B6", L.drivers, L.place, "Orders!B2:J101", "Intents!A2:A51", "Intents!D2:D51", "Recurring!B2:L51",
+  "Watches!B2:H51", L.oddsIds, L.reverify, L.model,
+];
+
+/** One read. As formulas, so a live price inside a typed cell does not look like typing. */
+export const sheetTyped = async (s: Sheets) => hash(await s.get(TYPED, "FORMULA"));
+
+/** The latest change to the calendar in the last hour; an event just made or moved moves it. */
+export const calendarTyped = async (calendarId: string, call = api) => {
+  const since = new Date(Date.now() - 3_600_000).toISOString();
+  const { items } = await call("GET", `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?updatedMin=${encodeURIComponent(since)}&showDeleted=true&maxResults=250`);
+  return items.reduce((latest: string, e: any) => (e.updated > latest ? e.updated : latest), "");
+};
+
+/** One search: the page or database the owner edited last. The worker's own writes do not count. */
+export const notionTyped = async (call: Call, owner: string) => {
+  const { results } = await call("POST", "/search", { sort: { direction: "descending", timestamp: "last_edited_time" }, page_size: 100 });
+  const last = results.find((x: any) => x.last_edited_by?.id === owner);
+  return last ? `${last.id} ${last.last_edited_time}` : "";
+};

@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { csv, TEMPLATES } from "../template/gallery.ts";
 import { paste } from "../template/template.ts";
+import { calendarTyped, notionTyped, open, paced, sheetTyped } from "./cadence.ts";
 import { calendar } from "./calendar.ts";
 import { fleet, realDeps } from "./fleet.ts";
 import { oneTick, sheets, reason } from "./google.ts";
@@ -30,8 +31,8 @@ if (process.argv[2] === "functions") {
 }
 
 /** Serves POST /tick, one at a time, or runs `once`. Run with one instance only. */
-async function serve(run: () => Promise<void>) {
-  if (process.argv[2] === "once") return run();
+async function serve(run: () => Promise<unknown>) {
+  if (process.argv[2] === "once") return void (await run());
   // Ticks must not overlap: two at once would flip the same driver cell.
   let running = false;
   createServer(async (req, res) => {
@@ -72,10 +73,15 @@ if (hosted) {
   const page = need("NOTION_PAGE_ID");
   const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, page, undefined, process.env.CALTAB_OWNER_EMAIL) : null;
   let surface: ReturnType<typeof notionSurface> | null = null;
-  await serve(async () => {
-    surface ??= notionSurface(call, await setupNotion(call, page, secret), owner, secret);
-    await runSurface(surface, relay, cal, Date.now());
-  });
+  const calendarId = process.env.CALTAB_CALENDAR_ID;
+  await serve(paced(
+    async () => {
+      surface ??= notionSurface(call, await setupNotion(call, page, secret), owner, secret);
+      await runSurface(surface, relay, cal, Date.now());
+    },
+    async () => (await Promise.all([notionTyped(call, owner), calendarId ? calendarTyped(calendarId) : ""])).join("|"),
+    () => open(relay),
+  ));
 } else if (process.argv[2] === "setup") {
   await setup(sheet);
   console.log(`Named functions (Data > Named functions > Add new function), once per template:\n\n${paste()}`);
@@ -87,10 +93,20 @@ if (hosted) {
   // set HIDE_ROW_LINKS=1 for a sheet that others can view
   const hide = process.env.HIDE_ROW_LINKS === "1";
   const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, need("CALTAB_SHEET_ID"), undefined, process.env.CALTAB_OWNER_EMAIL) : null;
-  await serve(async () => {
-    // a sheet just shared, or left by an older worker, is set up first
-    const once = oneTick(sheet);
-    await ensure(once);
-    await tick(once, relay, cal, hide, sheetUrl, pages);
-  });
+  const calendarId = process.env.CALTAB_CALENDAR_ID;
+  await serve(paced(
+    async () => {
+      // a sheet just shared, or left by an older worker, is set up first
+      const once = oneTick(sheet);
+      await ensure(once);
+      await tick(once, relay, cal, hide, sheetUrl, pages);
+    },
+    async () =>
+      (await Promise.all([
+        sheetTyped(sheet),
+        calendarId ? calendarTyped(calendarId) : "",
+        pages ? pages.pages().then((all) => all.find((p) => p.last_edited_by?.id === pages.owner)?.last_edited_time ?? "") : "",
+      ])).join("|"),
+    () => open(relay),
+  ));
 }
