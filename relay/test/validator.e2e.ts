@@ -11,6 +11,7 @@ import {
 } from "@solana-program/system";
 import {
   address,
+  type Address,
   appendTransactionMessageInstructions,
   createSolanaRpc,
   createTransactionMessage,
@@ -32,7 +33,7 @@ import { buildTransaction, signedForRow, wire, type Row } from "../src/order.ts"
 import { describe, differences } from "../src/review.ts";
 import { sendIfSimulates } from "../src/send.ts";
 import { relay } from "../src/server.ts";
-import { plan, type Step } from "../src/steps.ts";
+import { nonceAddress, plan, stepTransaction, type Step } from "../src/steps.ts";
 import { onceAddress } from "../src/once.ts";
 import { run, tick } from "../src/watch.ts";
 import { rowStore } from "../src/rows.ts";
@@ -77,16 +78,26 @@ async function sendNow(instructions: Instruction[]) {
 
 const chainTime = async () => (await rpc.getBlockTime(await rpc.getSlot({ commitment: "confirmed" }).send()).send()) as bigint;
 
-async function createNonce() {
-  const nonceAccount = await generateKeyPairSigner();
+// With a row id, the account the signing page would create; otherwise a fresh one.
+async function createNonce(rowId?: string) {
   const space = BigInt(getNonceSize());
   const rent = await rpc.getMinimumBalanceForRentExemption(space).send();
-  await sendNow([
-    getCreateAccountInstruction({ payer: owner, newAccount: nonceAccount, lamports: rent, space, programAddress: SYSTEM_PROGRAM_ADDRESS }),
-    getInitializeNonceAccountInstruction({ nonceAccount: nonceAccount.address, nonceAuthority: owner.address }),
-  ]);
-  const read = async () => (await fetchNonce(rpc, nonceAccount.address, { commitment: "confirmed" })).data.blockhash as string;
-  return { nonceAccount: nonceAccount.address, nonce: await read(), read, rent };
+  let account: Address;
+  if (rowId) {
+    account = await nonceAddress(owner.address, rowId);
+    const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+    const setup = await stepTransaction({ step: "setup", row: { id: rowId, wallet: owner.address } as Row, venue: null as never, nonceAccount: account, lamports: String(rent), blockhash: latest.blockhash, lastValidBlockHeight: String(latest.lastValidBlockHeight) });
+    assert.equal((await send((await partiallySignTransaction([owner.keyPair], setup)) as Transaction)).err, null);
+  } else {
+    const fresh = await generateKeyPairSigner();
+    account = fresh.address;
+    await sendNow([
+      getCreateAccountInstruction({ payer: owner, newAccount: fresh, lamports: rent, space, programAddress: SYSTEM_PROGRAM_ADDRESS }),
+      getInitializeNonceAccountInstruction({ nonceAccount: account, nonceAuthority: owner.address }),
+    ]);
+  }
+  const read = async () => (await fetchNonce(rpc, account, { commitment: "confirmed" })).data.blockhash as string;
+  return { nonceAccount: account, nonce: await read(), read, rent };
 }
 
 // One nonce account per order, and the signed bytes for a window given relative to the chain clock.
@@ -225,10 +236,11 @@ test("the relay stores a signed row, sends it in its window, records the fill, a
     const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
     const row: Row = { id, wallet: owner.address, market: "SOL", side: "buy", units: "0.5", limit: "59.5", notBefore: start, notAfter: start + 600, reduceOnly: false };
     if (mode === "sign") return { row, nonceAccount: undefined };
-    const { nonceAccount, nonce } = await createNonce();
+    const { nonceAccount, nonce } = await createNonce(id);
     const transaction = wire(await partiallySignTransaction([owner.keyPair], await buildTransaction(row, venue, { nonceAccount, nonce })));
     const post = (body: object) => fetch(`${base}/signed/${id}?k=${k}`, { method: "POST", body: JSON.stringify(body) });
-    assert.equal((await post({ transaction, nonceAccount, nonce: "11111111111111111111111111111111" })).status, 400);
+    assert.equal((await post({ transaction, nonceAccount, nonce: "11111111111111111111111111111111" })).status, 409);
+    assert.equal((await post({ transaction, nonceAccount: owner.address, nonce })).status, 400);
     assert.equal((await post({ transaction, nonceAccount, nonce })).status, 200);
     return { row, nonceAccount };
   }

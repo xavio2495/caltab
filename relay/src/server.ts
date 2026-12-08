@@ -116,6 +116,12 @@ export function relay(
     const { transaction, nonceAccount, nonce } = (await json(req)) ?? {};
     if (!testVenue) throw new RowError(409, "no testnet venue");
     if (![transaction, nonceAccount, nonce].every((v) => typeof v === "string")) throw new RowError(400, "transaction, nonceAccount and nonce are required");
+    // only the row's own nonce account at its current value, or the deposit and the cancel pages lose track of it
+    if (nonceAccount !== (await nonceAddress(row.wallet, row.id))) throw new RowError(400, "not this row's nonce account");
+    if (rpc) {
+      const held = await fetchMaybeNonce(rpc, nonceAccount as Address, { commitment: "confirmed" });
+      if (!held.exists || held.data.blockhash !== nonce) throw new RowError(409, "the nonce account does not hold this nonce");
+    }
     const lifetime = { nonceAccount: nonceAccount as Address, nonce };
     const good = await signedForRow(transaction, row, testVenue, lifetime).catch(() => false);
     if (!good) throw new RowError(400, "not this row's order signed by its wallet");
