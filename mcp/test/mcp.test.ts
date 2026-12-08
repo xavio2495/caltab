@@ -255,3 +255,13 @@ test("back in one-owner mode, a stranger's hosted token is worth nothing", async
   single.closeAllConnections();
   single.close();
 });
+
+test("a refresh token is good once", async () => {
+  const clientId = ((await (await register([redirect])).json()) as any).client_id;
+  const first = (await (await exchange(clientId, await codeFor(clientId))).json()) as any;
+  const refresh = (token: string) => fetch(`${base}/token`, form({ client_id: clientId, grant_type: "refresh_token", refresh_token: token }));
+  const second = (await (await refresh(first.refresh_token)).json()) as any;
+  assert.ok(second.refresh_token && second.refresh_token !== first.refresh_token);
+  assert.equal((await refresh(first.refresh_token)).status, 400);
+  assert.equal((await refresh(second.refresh_token)).status, 200);
+});

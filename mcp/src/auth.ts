@@ -56,7 +56,7 @@ export function ownerAuth(o: Owner, show: (res: any, consent: Consent) => void) 
   // Hosted tokens name their wallet. Should this server go back to one owner with the same secret, a
   // stranger's must not reach the owner's relay; tokens from before they named one are the owner's.
   const welcome = (t: any) => Boolean(o.current ? t.sub : !t.sub || owners.has(t.sub));
-  const used = new Set<string>(); // shortcut: one instance only; codes live 60 s, sign-in nonces 5 min
+  const used = new Set<string>(); // shortcut: one instance and its lifetime only; after a restart a used refresh token works once more
 
   // what the wallet signs; every line comes from the sealed ticket, except the address
   const message = (t: any, address: string) => `${new URL(o.publicUrl).host} wants you to sign in with your Solana account:
@@ -75,7 +75,7 @@ Expiration Time: ${new Date((t.issued + 300) * 1000).toISOString()}`;
     access_token: seal("access", { clientId, ...who }, 3600),
     token_type: "bearer",
     expires_in: 3600,
-    refresh_token: seal("refresh", { clientId, ...who }, 30 * 86_400),
+    refresh_token: seal("refresh", { clientId, ...who, jti: randomBytes(12).toString("hex") }, 30 * 86_400),
   });
 
   const provider: OAuthServerProvider = {
@@ -118,6 +118,10 @@ Expiration Time: ${new Date((t.issued + 300) * 1000).toISOString()}`;
       const r = unseal("refresh", token);
       if (r?.clientId !== client.client_id || !welcome(r)) throw new InvalidGrantError("unknown refresh token");
       if (o.current && (await o.current(r.sub)) !== r.v) throw new InvalidGrantError("this sign-in was revoked");
+      // each is good once; marked after the await above, so two at once cannot both pass
+      const one = r.jti ?? token;
+      if (used.has(one)) throw new InvalidGrantError("this refresh token was already used");
+      used.add(one);
       return tokens(client.client_id, { sub: r.sub, v: r.v });
     },
     async verifyAccessToken(token) {
