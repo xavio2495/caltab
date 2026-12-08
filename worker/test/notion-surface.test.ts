@@ -316,3 +316,9 @@ test("the Notion row says what is actually shared, and stays the owner's", async
   // read again after our own write: still taken as the owner's
   assert.equal((await hosted.settings()).shareValues, true);
 });
+
+test("a time watch with no date is no time, so the relay refuses it instead of firing at once", async () => {
+  const w = await start();
+  w.type("Watches", { Name: words("t"), Condition: { select: { name: "time" } }, "Cooldown minutes": { number: 5 } });
+  assert.ok(Number.isNaN(((await w.surface.watches())[0] as any).value));
+});
