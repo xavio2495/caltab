@@ -198,7 +198,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   await share(relay, surface, state.asOf, shareValues, results);
 
   await placeHedges(s, state.markets, Date.now());
-  await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());
+  const nextLine = await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());
   await intents(s, relay, wallets[0] ?? "", network, state, Date.now());
   if (cal) await titles(s, relay, cal, wallets[0] ?? "", network, state, Date.now());
   // Notion being down must not hold up the orders already in the sheet
@@ -209,4 +209,5 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   await audit(s, relay, state.markets);
   await odds(s, relay);
   await watches(s, relay, cal, state, positions, sheetUrl, Date.now());
+  return nextLine;
 }

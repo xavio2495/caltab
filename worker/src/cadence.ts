@@ -12,9 +12,14 @@ const IDLE_MS = 5 * 60_000;
 const EARLY_MS = 5_000;
 // an order waiting for a signature matters from this long before its window
 const SOON_MS = 30 * 60_000;
+// a recurring line about to make its order
+const DUE_MS = 10 * 60_000;
 
-/** `typed` changes when the owner enters something; `busy` is asked only after a full refresh. */
-export function paced(full: () => Promise<unknown>, typed: () => Promise<string>, busy: () => Promise<boolean>, now = Date.now) {
+/**
+ * `full` answers with when a recurring line next makes an order, if one will. `typed` changes when
+ * there is something new to act on; `busy` is asked only after a full refresh.
+ */
+export function paced(full: () => Promise<number | void>, typed: () => Promise<string>, busy: () => Promise<boolean>, now = Date.now) {
   let due = 0;
   let seen = "";
   return async () => {
@@ -23,26 +28,29 @@ export function paced(full: () => Promise<unknown>, typed: () => Promise<string>
     const before = await typed().catch(() => null);
     if (at < due && before === seen) return false;
     due = 0; // so a refresh that fails is tried again next minute
-    await full();
+    const next = await full();
     const after = await typed().catch(() => null);
     seen = after ?? "";
     // changed while we worked, by the owner or by our own ids and ticks: look again next minute
-    const soon = before !== after || (await busy().catch(() => true));
+    const soon = before !== after || (typeof next === "number" && next - at <= DUE_MS) || (await busy().catch(() => true));
     due = at + (soon ? ACTIVE_MS : IDLE_MS) - EARLY_MS;
     return true;
   };
 }
 
 /**
- * Looked after every minute: orders signed or on their way, orders to sign whose window is open or
- * near, and watches waiting for their level.
+ * Looked after every minute: orders on their way, orders waiting to be signed or sent whose window is
+ * open or near, and watches waiting for their level.
  */
 export const open = async (relay: Relay, now = Date.now()) => {
   const [{ rows }, { watches }] = await Promise.all([relay("/v1/rows"), relay("/v1/watches").catch(() => ({ watches: [] }))]);
   // a row without its window is taken as near
   const near = (r: any) => !(r.notBefore - now > SOON_MS);
-  return rows.some((r: any) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && near(r))) || watches.some((w: any) => !w.paused);
+  return rows.some((r: any) => r.status === "sent" || ((r.status === "pending" || r.status === "signed") && near(r))) || watches.some((w: any) => !w.paused);
 };
+
+/** Orders the relay made or moved on by itself (an AI draft, a fired watch, a tap, a fill). */
+export const rowsNow = async (relay: Relay) => JSON.stringify((await relay("/v1/rows")).rows.map((r: any) => [r.id, r.status]));
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 

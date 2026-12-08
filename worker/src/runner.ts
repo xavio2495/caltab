@@ -9,7 +9,7 @@ import { key } from "./formula.ts";
 import { parseIntent, understand, type Hedge, type Order, type Parsed } from "./intent.ts";
 import { intentId } from "./intents.ts";
 import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States } from "./orders-core.ts";
-import { limitPast, line, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
+import { limitPast, line, nextRun, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
 import { share } from "./share.ts";
 import { MemoryRejected, type Answer, type AuditLine, type ModelCell, type ModelValue, type OrderView, type Published, type RecurringLine, type Settings, type Surface, type WatchSpec } from "./surface.ts";
 import { repeating } from "./titles.ts";
@@ -154,6 +154,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
 
   // recurring lines: one ordinary order per period, never one made twice or caught up on
   const typed = settings && here ? await attempt<RecurringLine[] | null>(() => surface.lines(), null) : null;
+  let soonest: number | undefined;
   for (const spec of [...(typed ?? []), ...fromEvents]) {
     const say = async (text: string) => (typed?.some((x) => x.id === spec.id) ? surface.note(spec.id, text) : undefined);
     if (!spec.on) continue;
@@ -165,6 +166,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     const at = occurrence(l.day, l.at, l.window, now);
     const day = Math.floor(at / 86_400_000);
     const [handled, last] = memory.periods[spec.id] ?? [0, ""];
+    soonest = Math.min(soonest ?? Infinity, nextRun(l.day, l.at, l.window, l.before, handled, now));
     if (handled >= day || now < at - l.before * 60_000) continue;
     const open = states.get(last);
     if (open && ["pending", "signed", "sent"].includes(open.status) && !(fields(open)?.notAfter! <= now)) {
@@ -252,7 +254,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   if (typed && (written || !cal)) memory.periods = Object.fromEntries(Object.entries(memory.periods).filter(([id]) => lineIds.has(id)));
   await surface.remember(JSON.stringify(memory));
 
-  if (!cal) return;
+  if (!cal) return soonest;
   const held = Object.fromEntries([...states].flatMap(([id, row]) => (fields(row) ? [[id, row]] : [])));
   const actions = actionsFor(states, held);
   // an order written as a calendar event lives on that event, not on a second one
@@ -264,6 +266,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
     if (change) await cal.change(event!.id, change);
   }
+  return soonest;
 }
 
 type World = { relay: Relay; states: States; wallet: string; world: Parameters<typeof understand>[1]; position: (market: string) => Promise<number>; markets: string[]; now: number };
