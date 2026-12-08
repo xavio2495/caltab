@@ -12,7 +12,8 @@
     "start": "node --dns-result-order=ipv4first src/server.ts",
     "test": "node --test test/*.test.ts",
     "test:validator": "scripts/validator-test.sh",
-    "test:rise": "scripts/rise-test.sh"
+    "test:rise": "scripts/rise-test.sh",
+    "test:duty": "scripts/duty-test.sh"
   },
   "dependencies": {
     "@ellipsis-labs/rise": "^0.14.1",
