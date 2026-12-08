@@ -1,0 +1,39 @@
+{
+ "predict": {
+  "address": "2gCmtCWUXy6oV4TD1yDZMezE2uHwYePbc1V2T2xdWRoF",
+  "owner": "GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y",
+  "data": "277VNwDjxpri4HocfM74ma5zdRzuiz5+tXXZeWs6L9cxKoLIH85wn2MGYcQOGgAAxvp6877brTo9ZfNqq8l0MbG75MLS9uDkfKYCA0UvXWEKbLIWXGlfeen5+VT3SBL3UrLFxznZJT6sXr9OCa20LpBDg4hYFliO6h0Rblgoas83bD/NBJTKd7nRmOhrgMWmN3SRvtp2a7OtY8Hx0P6PuReC5nu20rbLKPIFWdfBAYXTGBZrAAAAAICvF20AAAAALflXn7UsQAEAAAAAAAAAACImJ25rPvkTCAAAAAAAAAD69P////8/Qg8AAAAAAAAA0xgWawAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQg8AAAAAAAAAAAD+V2lsbCBhbiA4LjArIG1hZ25pdHVkZSBlYXJ0aHF1YWtlIGhpdCBhbnl3aGVyZSBpbiAyMDI3PwAAAAAAAAAAAHAXAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABGLgcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+ },
+ "jupiter": {
+  "market": {
+   "provider": "polymarket",
+   "marketId": "POLY-1339768",
+   "eventId": "POLY-89502",
+   "status": "open",
+   "result": null,
+   "title": "\u2193 40,000",
+   "openTime": 1770302885,
+   "closeTime": 1798779600,
+   "pricing": {
+    "buyYesPriceUsd": 445000,
+    "sellYesPriceUsd": 444000,
+    "sellNoPriceUsd": 555000,
+    "buyNoPriceUsd": 556000,
+    "volume": 6411096
+   }
+  },
+  "event": {
+   "eventId": "POLY-89502",
+   "metadata": {
+    "slug": "what-price-will-bitcoin-hit-before-2027",
+    "title": "What price will Bitcoin hit in 2026?",
+    "isLive": false,
+    "series": "polymarket",
+    "eventId": "POLY-89502",
+    "imageUrl": "https://polymarket-upload.s3.us-east-2.amazonaws.com/BTC+fullsize.png",
+    "subtitle": "",
+    "closeTime": "2027-01-01T05:00:00Z"
+   }
+  }
+ }
+}

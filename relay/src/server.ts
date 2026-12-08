@@ -1,4 +1,4 @@
-// Relay API. It holds no key and calls only Phoenix.
+// Relay API. It holds no key; orders are Phoenix's format, odds are read only.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
@@ -9,6 +9,7 @@ import { describe, differences, page, STYLE } from "./review.ts";
 import { sendIfSimulates } from "./send.ts";
 import { nonceAddress, stepTransaction } from "./steps.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
+import { pmReader } from "./pm.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { run } from "./watch.ts";
 import { account, markets } from "./state.ts";
@@ -36,6 +37,7 @@ export function relay(
     addinOrigin = "",
     blockhash = null as null | (() => Promise<{ blockhash: string; lastValidBlockHeight: bigint }>),
     rpc = null as null | Rpc<SolanaRpcApi>,
+    odds = pmReader(),
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
@@ -214,6 +216,8 @@ export function relay(
       const { symbol, slot, bids, asks } = await cached(`/v1/view/orderbook/${book[1]}`, 2_000);
       return { asOf: Date.now(), market: symbol, slot, bids, asks };
     }
+    const pm = url.pathname.match(/^\/v1\/pm\/([A-Za-z0-9_-]{1,64})$/);
+    if (pm) return odds(pm[1]);
     throw new RowError(404, "not found");
   }
 
