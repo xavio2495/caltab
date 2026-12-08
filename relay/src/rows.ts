@@ -5,7 +5,10 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed };
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string };
+
+// how long an offered transaction can still land: a little over a blockhash's life
+const OFFER_MS = 150_000;
 export type Fill = { price: number; units: number; fee: number; signature: string; time: number; url?: string };
 
 export class RowError extends Error {
@@ -34,6 +37,8 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     status: status(r),
     link: `${publicUrl}/r/${r.id}?k=${key(r.id)}`,
     fill: r.fill,
+    // it ran on chain but its fill was not read: not the same as never sent
+    ...(r.ran && r.status !== "filled" && { ran: true, account: r.account }),
   });
 
   return {
@@ -58,6 +63,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     put(id: string, body: any, venue: Venue, mark: (market: string) => number) {
       const old = load(id);
       if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
+      if (old?.ran) throw new RowError(409, "this order has already run on chain; make a new row");
       if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
       const extra = Object.keys(body).find((k) => !FIELDS.includes(k));
       if (extra) throw new RowError(400, `unknown field ${extra}`);
@@ -81,7 +87,14 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         notAfter: Math.floor(notAfter / 1000),
         status: "pending",
         fill: null,
+        v: (old?.v ?? 0) + 1,
       };
+      // an offered transaction carries the old terms, so they stay until it can no longer land
+      if (old && (old.offeredUntil ?? 0) > Date.now()) {
+        const same = (["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const).every((k) => old[k] === row[k]);
+        if (!same) throw new RowError(409, "this order was just offered to a wallet; change it in a few minutes");
+        return view(old);
+      }
       const why = invalid(row, venue, { mark: mark(market), now: Math.floor(Date.now() / 1000), cap: maxUnits, bandPct });
       if (why) throw new RowError(400, why);
       db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));
@@ -89,6 +102,22 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     },
 
     get: (id: string) => load(id),
+
+    // False if the row changed, or stopped waiting, while its transaction was being built.
+    offered(id: string, version: number | undefined) {
+      const row = load(id);
+      if (!row || row.ran || row.v !== version || row.status !== "pending") return false;
+      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, offeredUntil: Date.now() + OFFER_MS }), id);
+      return true;
+    },
+
+    // A transaction for this row has run: record its fill if found, and never let the row be armed again.
+    ran(id: string, fill: Fill | null, account: string) {
+      const row = load(id);
+      if (!row) return;
+      const change = fill && ["pending", "missed"].includes(row.status) ? { status: "filled", fill } : {};
+      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, ...change, ran: true, account }), id);
+    },
 
     // Testnet positions: the net of a wallet's fills, at average entry.
     positions(wallet: string) {
@@ -116,10 +145,10 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         .map((x) => JSON.parse(x.body) as Stored)
         .filter((r) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && r.mode === "sign")),
 
-    // Applies a change only if the row has not moved on in the meantime.
-    save(id: string, from: string, change: Partial<Stored>) {
+    // Applies a change only if the row has not moved on, or been rewritten, since it was read.
+    save(id: string, from: string, change: Partial<Stored>, version?: number) {
       const row = load(id);
-      if (!row || row.status !== from) return false;
+      if (!row || row.status !== from || (version !== undefined && row.v !== version)) return false;
       db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, ...change }), id);
       return true;
     },
@@ -128,6 +157,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       const row = load(id);
       if (!row) throw new RowError(404, "no such row");
       if (!["pending", "missed", "cancelled"].includes(row.status)) throw new RowError(409, `row is ${row.status}`);
+      if ((row.offeredUntil ?? 0) > Date.now()) throw new RowError(409, "this order was just offered to a wallet; remove it in a few minutes");
       db.prepare("DELETE FROM rows WHERE id = ?").run(id);
       return { deleted: true };
     },

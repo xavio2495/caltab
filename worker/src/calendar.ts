@@ -6,7 +6,7 @@ export type Action = { id: string; status: string; link: string; receipt?: strin
 
 /** Shorter windows are too tight for a calendar reminder. */
 const MIN_WINDOW_MS = 15 * 60_000;
-const PREFIX: Record<string, string> = { filled: "[FILLED] ", missed: "[MISSED] ", cancelled: "[CANCELLED] " };
+const PREFIX: Record<string, string> = { filled: "[FILLED] ", missed: "[MISSED] ", cancelled: "[CANCELLED] ", "ran on chain, fill not read": "[DONE] " };
 
 export type Calendar = ReturnType<typeof calendar>;
 
@@ -44,7 +44,7 @@ const eventFor = (a: Action) => ({
   id: eventId(a.id),
   status: "confirmed",
   summary: `${PREFIX[a.status] ?? ""}Caltab action ${a.id.slice(0, 4)} due`,
-  // links only: the explorer page of a fill is added once there is one
+  // links only: the explorer page of the run is added once there is one
   description: a.receipt ? `${a.link}\n${a.receipt}` : a.link,
   start: { dateTime: new Date(a.notBefore).toISOString() },
   end: { dateTime: new Date(a.notAfter).toISOString() },

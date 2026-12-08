@@ -36,7 +36,7 @@ test("only allowed programs, one signer, for both lifetimes", async () => {
     const compiled = getCompiledTransactionMessageDecoder().decode(tx.messageBytes);
     const programs = decompileTransactionMessage(compiled).instructions.map((i) => i.programAddress as string);
     assert.deepEqual(programs.filter((p) => !ALLOWED.includes(p)), []);
-    assert.equal(programs.length, lifetime === durable ? 5 : 4);
+    assert.equal(programs.length, 5); // nonce advance, or the run-once account
     assert.deepEqual(Object.keys(tx.signatures), [wallet]);
     assert.ok(await matchesRow(wire(tx), row, venue, lifetime));
   }
@@ -144,4 +144,24 @@ test("an added SPL transfer or approval is refused", async () => {
     assert.equal(await matchesRow(wire(bad), row, venue, blockhash), false);
     await assert.rejects(describeTx(bad, venue), /unexpected instructions/);
   }
+});
+
+test("a sign-at-time transaction carries this row's run-once account, and no other", async () => {
+  const view = await describeTx(await buildTransaction(row, venue, blockhash), venue);
+  assert.deepEqual(differences(view, row, 0.01), []);
+  const compiled = getCompiledTransactionMessageDecoder().decode((await buildTransaction({ ...row, id: "r2" }, venue, blockhash)).messageBytes);
+  const message = decompileTransactionMessage(compiled, { lastValidBlockHeight: 1n }) as any;
+  const mine = decompileTransactionMessage(getCompiledTransactionMessageDecoder().decode((await buildTransaction(row, venue, blockhash)).messageBytes), { lastValidBlockHeight: 1n }) as any;
+  const swapped = { ...mine, instructions: mine.instructions.map((ix: any, i: number) => (i === 2 ? message.instructions[2] : ix)) };
+  await assert.rejects(describeTx(compileTransaction(swapped), venue), /run-once/);
+  const without = { ...mine, instructions: mine.instructions.filter((_: unknown, i: number) => i !== 2) };
+  await assert.rejects(describeTx(compileTransaction(without), venue), /unexpected instructions/);
+});
+
+test("the time checks run on Lighthouse's own address, and trailing order bytes are refused", async () => {
+  const compiled = getCompiledTransactionMessageDecoder().decode((await buildTransaction(row, venue, durable)).messageBytes);
+  const message = decompileTransactionMessage(compiled) as any;
+  assert.deepEqual([message.instructions[1].programAddress, message.instructions[2].programAddress], Array(2).fill("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"));
+  const padded = { ...message, instructions: message.instructions.map((ix: any, i: number) => (i === 3 ? { ...ix, data: new Uint8Array([...ix.data, 0]) } : ix)) };
+  await assert.rejects(describeTx(compileTransaction(padded), venue), /unexpected bytes/);
 });

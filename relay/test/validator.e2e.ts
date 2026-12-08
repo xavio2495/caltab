@@ -11,6 +11,7 @@ import {
 } from "@solana-program/system";
 import {
   address,
+  type Address,
   appendTransactionMessageInstructions,
   createSolanaRpc,
   createTransactionMessage,
@@ -32,7 +33,8 @@ import { buildTransaction, signedForRow, wire, type Row } from "../src/order.ts"
 import { describe, differences } from "../src/review.ts";
 import { sendIfSimulates } from "../src/send.ts";
 import { relay } from "../src/server.ts";
-import { plan, type Step } from "../src/steps.ts";
+import { nonceAddress, plan, stepTransaction, type Step } from "../src/steps.ts";
+import { onceAddress } from "../src/once.ts";
 import { run, tick } from "../src/watch.ts";
 import { rowStore } from "../src/rows.ts";
 import { createMarketInstructions, MARKET_SIZE, setPriceInstruction, testVenue } from "../src/testvenue.ts";
@@ -76,16 +78,26 @@ async function sendNow(instructions: Instruction[]) {
 
 const chainTime = async () => (await rpc.getBlockTime(await rpc.getSlot({ commitment: "confirmed" }).send()).send()) as bigint;
 
-async function createNonce() {
-  const nonceAccount = await generateKeyPairSigner();
+// With a row id, the account the signing page would create; otherwise a fresh one.
+async function createNonce(rowId?: string) {
   const space = BigInt(getNonceSize());
   const rent = await rpc.getMinimumBalanceForRentExemption(space).send();
-  await sendNow([
-    getCreateAccountInstruction({ payer: owner, newAccount: nonceAccount, lamports: rent, space, programAddress: SYSTEM_PROGRAM_ADDRESS }),
-    getInitializeNonceAccountInstruction({ nonceAccount: nonceAccount.address, nonceAuthority: owner.address }),
-  ]);
-  const read = async () => (await fetchNonce(rpc, nonceAccount.address, { commitment: "confirmed" })).data.blockhash as string;
-  return { nonceAccount: nonceAccount.address, nonce: await read(), read, rent };
+  let account: Address;
+  if (rowId) {
+    account = await nonceAddress(owner.address, rowId);
+    const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+    const setup = await stepTransaction({ step: "setup", row: { id: rowId, wallet: owner.address } as Row, venue: null as never, nonceAccount: account, lamports: String(rent), blockhash: latest.blockhash, lastValidBlockHeight: String(latest.lastValidBlockHeight) });
+    assert.equal((await send((await partiallySignTransaction([owner.keyPair], setup)) as Transaction)).err, null);
+  } else {
+    const fresh = await generateKeyPairSigner();
+    account = fresh.address;
+    await sendNow([
+      getCreateAccountInstruction({ payer: owner, newAccount: fresh, lamports: rent, space, programAddress: SYSTEM_PROGRAM_ADDRESS }),
+      getInitializeNonceAccountInstruction({ nonceAccount: account, nonceAuthority: owner.address }),
+    ]);
+  }
+  const read = async () => (await fetchNonce(rpc, account, { commitment: "confirmed" })).data.blockhash as string;
+  return { nonceAccount: account, nonce: await read(), read, rent };
 }
 
 // One nonce account per order, and the signed bytes for a window given relative to the chain clock.
@@ -224,15 +236,18 @@ test("the relay stores a signed row, sends it in its window, records the fill, a
     const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
     const row: Row = { id, wallet: owner.address, market: "SOL", side: "buy", units: "0.5", limit: "59.5", notBefore: start, notAfter: start + 600, reduceOnly: false };
     if (mode === "sign") return { row, nonceAccount: undefined };
-    const { nonceAccount, nonce } = await createNonce();
+    const { nonceAccount, nonce } = await createNonce(id);
     const transaction = wire(await partiallySignTransaction([owner.keyPair], await buildTransaction(row, venue, { nonceAccount, nonce })));
     const post = (body: object) => fetch(`${base}/signed/${id}?k=${k}`, { method: "POST", body: JSON.stringify(body) });
-    assert.equal((await post({ transaction, nonceAccount, nonce: "11111111111111111111111111111111" })).status, 400);
+    assert.equal((await post({ transaction, nonceAccount, nonce: "11111111111111111111111111111111" })).status, 409);
+    assert.equal((await post({ transaction, nonceAccount: owner.address, nonce })).status, 400);
     assert.equal((await post({ transaction, nonceAccount, nonce })).status, 200);
     return { row, nonceAccount };
   }
   const state = async (id: string) => ((await (await fetch(`${base}/v1/rows`, { headers: auth })).json()) as any).rows.find((r: any) => r.id === id);
-  const settle = (id: string, status: string) => until(status, async () => (await tick(server.rows, rpc, venue), (await state(id)).status === status && (await state(id))));
+  // a cancel needs the nonce to look moved for a minute, so those passes move the clock along
+  let ahead = 0;
+  const settle = (id: string, status: string) => until(status, async () => (await tick(server.rows, rpc, venue, Math.floor(Date.now() / 1000) + (status === "cancelled" ? (ahead += 31) : 0)), (await state(id)).status === status && (await state(id))));
 
   const first = await signedRow("aaaaaaaaaaaa");
   await tick(server.rows, rpc, venue, first.row.notBefore - 1);
@@ -302,7 +317,8 @@ test("the signing page's three steps work against the relay", async () => {
   await signStep("setup");
   await signStep("order");
   await signStep("cancel");
-  await until("cancelled", async () => (await tick(server.rows, rpc, venue, start + 1), server.rows.list().find((r) => r.id === id)!.status === "cancelled"));
+  let later = start;
+  await until("cancelled", async () => (await tick(server.rows, rpc, venue, (later += 31)), server.rows.list().find((r) => r.id === id)!.status === "cancelled"));
   const balance = async () => (await rpc.getBalance(owner.address, { commitment: "confirmed" }).send()).value;
   const before = await balance();
   await signStep("reclaim");
@@ -377,4 +393,31 @@ test("the websocket brings a wallet-sent fill into the row within two seconds of
   stop();
   console.log(`row filled ${took.join(", ")} ms after confirmation`);
   assert.ok(Math.max(...took) < 2000);
+});
+
+test("a sign-at-time row can only run once, and its deposit comes back after the window", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const market = await generateKeyPairSigner();
+  await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+  const now = Number(await chainTime());
+  const row: Row = { id: "0a0a0a0a0a0a", wallet: owner.address, market: "SOL", side: "buy", units: "0.5", limit: "59.5", notBefore: now - 30, notAfter: now + 600, reduceOnly: false };
+  const offer = async () => {
+    const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+    return (await partiallySignTransaction([owner.keyPair], await buildTransaction(row, venue, latest))) as Transaction;
+  };
+  const first = await offer();
+  await sleep(1500); // a later blockhash, as a second scan gets
+  const second = await offer();
+  assert.notEqual(getSignatureFromTransaction(first), getSignatureFromTransaction(second));
+  assert.equal((await send(first)).err, null);
+  assert.ok((await send(second, true)).err, "the second offer must fail on chain");
+  // the refund, as the signing page builds it
+  const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+  const account = await onceAddress(owner.address, row.id);
+  const refund: Step = { step: "refund", row, venue, nonceAccount: account, lamports: "1000000", blockhash: latest.blockhash, lastValidBlockHeight: String(latest.lastValidBlockHeight) };
+  const { bytes, problems } = await plan(refund);
+  assert.deepEqual(problems, []);
+  assert.equal((await send((await partiallySignTransaction([owner.keyPair], { messageBytes: bytes as never, signatures: { [owner.address]: null } })) as Transaction)).err, null);
+  assert.equal((await rpc.getBalance(account, { commitment: "confirmed" }).send()).value, 0n);
 });

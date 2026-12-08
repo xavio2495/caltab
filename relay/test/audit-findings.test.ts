@@ -73,9 +73,23 @@ function durable(base64: string) {
   return first.programAddress === SYSTEM_PROGRAM_ADDRESS && first.data?.[0] === 4 ? `${first.accounts![0].address} ${compiled.lifetimeToken}` : null;
 }
 
-// Two transactions for one row are only safe if the network lets at most one of them run.
+/** The account a served transaction must create, so that it fails once any other has run; or null. */
+function creates(base64: string) {
+  const { messageBytes } = getTransactionDecoder().decode(getBase64Encoder().encode(base64));
+  const compiled = getCompiledTransactionMessageDecoder().decode(messageBytes) as any;
+  const ix = decompileTransactionMessage(compiled, { lastValidBlockHeight: 0n }).instructions.find(
+    (i) => i.programAddress === SYSTEM_PROGRAM_ADDRESS && i.data?.[0] === 3, // CreateAccountWithSeed
+  );
+  return ix ? (ix.accounts![1].address as string) : null;
+}
+
+// Two transactions for one row are only safe if the network lets at most one of them run:
+// the same durable nonce, or both creating the same account.
 const atMostOneRuns = (first: string, second: string) =>
-  assert.ok(durable(first) !== null && durable(first) === durable(second), "two transactions for one row, and both can execute");
+  assert.ok(
+    (durable(first) !== null && durable(first) === durable(second)) || (creates(first) !== null && creates(first) === creates(second)),
+    "two transactions for one row, and both can execute",
+  );
 
 test("M1: a second request does not get a second transaction that can also execute", async () => {
   const { server, call, put, key } = serve();
@@ -128,7 +142,8 @@ async function presigned(chain: { landed: boolean; statusLag: number }) {
     simulateTransaction: () => sends(() => ({ value: { err: "BlockhashNotFound" } })),
   };
   const passes = async (n: number) => {
-    for (let i = 0; i < n; i++) await tick(rows, rpc, venue);
+    // half a minute of chain time between passes
+    for (let i = 0; i < n; i++) await tick(rows, rpc, venue, Math.floor(Date.now() / 1000) + i * 30);
     return rows.get(ID)!.status;
   };
   return { passes };

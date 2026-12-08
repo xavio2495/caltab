@@ -39,6 +39,8 @@
         "id": { "type": "string" },
         "status": { "enum": ["pending", "signed", "sent", "filled", "missed", "cancelled"] },
         "link": { "type": "string", "description": "Absolute review and sign URL" },
+        "ran": { "const": true, "description": "Present only when the order ran on chain but no fill was read: show that, not just the status" },
+        "account": { "type": "string", "description": "With ran: the account only a run of this order creates" },
         "fill": {
           "anyOf": [
             { "type": "null" },
