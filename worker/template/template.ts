@@ -10,7 +10,7 @@ export const LAYOUT = {
   place: "Drivers!P2:P51",
   orders: "Orders!A2:J101",
   orderIds: "Orders!A2:A101",
-  orderStatus: "Orders!A2:Q101",
+  orderStatus: "Orders!A2:R101",
   orderStates: "Orders!K2:R101",
   estimates: "Orders!S2:S101",
   known: "_caltab!AH1",

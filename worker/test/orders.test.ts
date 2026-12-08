@@ -112,3 +112,22 @@ test("the fill estimate rounds against the row, never for it", () => {
   assert.equal(at("buy", 99, 24), "");
   assert.equal(at("buy", 102, 100), "");
 });
+
+test("a signed or filled row the relay does not know is never put again, and keeps its event", async () => {
+  for (const status of ["signed", "filled", "cancelled"]) {
+    const m = sheetWith(order);
+    const { cal, events } = calFake();
+    const first = relayFake();
+    await syncOrders(m.sheets, first.relay, cal, wallet);
+    first.rows.get(String(m.cells.get("Orders!A2"))).status = status;
+    await syncOrders(m.sheets, first.relay, cal, wallet);
+
+    const other = relayFake();
+    await syncOrders(m.sheets, other.relay, cal, wallet);
+    await syncOrders(m.sheets, other.relay, cal, wallet);
+    assert.equal(other.rows.size, 0);
+    assert.equal(m.cells.get("Orders!K2"), status);
+    assert.equal(m.cells.get("Orders!L2"), "this relay has no record of this order");
+    assert.equal(events.size, 1);
+  }
+});
