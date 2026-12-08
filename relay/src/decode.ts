@@ -1,5 +1,5 @@
 // Reads a transaction's bytes back into an order, without using the code that built them.
-import { flight, getPlaceMarketOrderDecoder, getPhoenixTraderAddress, OrderFlags, Side } from "@ellipsis-labs/rise";
+import { flight, getPlaceMarketOrderDecoder, getPlaceMarketOrderEncoder, getPhoenixTraderAddress, OrderFlags, Side } from "@ellipsis-labs/rise";
 import { MEMO_PROGRAM_ADDRESS } from "@solana-program/memo";
 import {
   decompileTransactionMessage,
@@ -10,11 +10,11 @@ import {
 import { parseCreateAccountWithSeedInstruction, SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import {
   IntegerOperator,
-  LIGHTHOUSE_PROGRAM_ADDRESS,
   parseAssertSysvarClockInstruction,
 } from "lighthouse-sdk";
 import { ONCE_LAMPORTS, onceAddress, onceSeed } from "./once.ts";
 import type { Row, Venue } from "./order.ts";
+import { LIGHTHOUSE } from "./tx.ts";
 
 // Throws on anything that is not: nonce advance, or after the clock checks the run-once account;
 // two clock checks, one venue order, one memo.
@@ -36,7 +36,7 @@ export async function describe(tx: Transaction, venue: Venue) {
     if (ixs[2]?.programAddress !== SYSTEM_PROGRAM_ADDRESS) throw new Error("unexpected instructions");
     [once] = ixs.splice(2, 1);
   }
-  const programs = [LIGHTHOUSE_PROGRAM_ADDRESS, LIGHTHOUSE_PROGRAM_ADDRESS, venue.builder ? flight.FLIGHT_PROGRAM_ADDRESS : venue.exchange.programId, MEMO_PROGRAM_ADDRESS];
+  const programs = [LIGHTHOUSE, LIGHTHOUSE, venue.builder ? flight.FLIGHT_PROGRAM_ADDRESS : venue.exchange.programId, MEMO_PROGRAM_ADDRESS];
   if (ixs.map((i) => i.programAddress).join() !== programs.join()) throw new Error("unexpected instructions");
 
   const clock = (i: number, operator: IntegerOperator) => {
@@ -56,10 +56,13 @@ export async function describe(tx: Transaction, venue: Venue) {
     data = data.subarray(8);
   }
   const packet = getPlaceMarketOrderDecoder().decode(data);
-  const market = venue.markets.find((m) => accounts.includes(m.marketPubkey));
+  // the packet must be all of the data, and each account in its place
+  const encoded = getPlaceMarketOrderEncoder().encode(packet);
+  if (data.length !== encoded.length || data.some((b, i) => b !== encoded[i])) throw new Error("unexpected bytes in the order");
+  const market = venue.markets.find((m) => accounts[8] === m.marketPubkey);
   if (!market) throw new Error("unknown market account");
   const trader = await getPhoenixTraderAddress(wallet as never, 0, 0, venue.exchange.programId as never);
-  if (!accounts.includes(wallet) || !accounts.includes(trader)) throw new Error("order is not for this wallet's account");
+  if (accounts[3] !== wallet || accounts[4] !== trader) throw new Error("order is not for this wallet's account");
   if (packet.priceInTicks === null || packet.numQuoteLots !== null) throw new Error("order has no price limit");
   if (packet.orderFlags !== OrderFlags.None && packet.orderFlags !== OrderFlags.ReduceOnly) throw new Error("unexpected order flags");
 

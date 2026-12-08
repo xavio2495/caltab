@@ -157,3 +157,11 @@ test("a sign-at-time transaction carries this row's run-once account, and no oth
   const without = { ...mine, instructions: mine.instructions.filter((_: unknown, i: number) => i !== 2) };
   await assert.rejects(describeTx(compileTransaction(without), venue), /unexpected instructions/);
 });
+
+test("the time checks run on Lighthouse's own address, and trailing order bytes are refused", async () => {
+  const compiled = getCompiledTransactionMessageDecoder().decode((await buildTransaction(row, venue, durable)).messageBytes);
+  const message = decompileTransactionMessage(compiled) as any;
+  assert.deepEqual([message.instructions[1].programAddress, message.instructions[2].programAddress], Array(2).fill("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"));
+  const padded = { ...message, instructions: message.instructions.map((ix: any, i: number) => (i === 3 ? { ...ix, data: new Uint8Array([...ix.data, 0]) } : ix)) };
+  await assert.rejects(describeTx(compileTransaction(padded), venue), /unexpected bytes/);
+});

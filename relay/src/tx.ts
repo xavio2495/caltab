@@ -1,6 +1,7 @@
 // One order transaction: (nonce advance,) time window guard, the order, a memo receipt.
 import { getAddMemoInstruction } from "@solana-program/memo";
 import {
+  address,
   appendTransactionMessageInstructions,
   createTransactionMessage,
   setTransactionMessageFeePayerSigner,
@@ -26,14 +27,17 @@ export type Guarded = {
   memo: string;
 };
 
+// The time checks run on Lighthouse. Pinned here, so a changed SDK default cannot move them.
+export const LIGHTHOUSE = address("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95");
+
 // Fails on chain unless notBefore <= clock <= notAfter.
 export const windowGuard = (notBefore: bigint, notAfter: bigint) => [
   getAssertSysvarClockInstruction({
     assertion: { __kind: "UnixTimestamp", value: notBefore, operator: IntegerOperator.GreaterThanOrEqual },
-  }),
+  }, { programAddress: LIGHTHOUSE }),
   getAssertSysvarClockInstruction({
     assertion: { __kind: "UnixTimestamp", value: notAfter, operator: IntegerOperator.LessThanOrEqual },
-  }),
+  }, { programAddress: LIGHTHOUSE }),
 ];
 
 export function guardedMessage(g: Guarded) {

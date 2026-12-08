@@ -1,4 +1,5 @@
 // Moves rows forward from what the chain shows: sends signed bytes inside their window, records fills.
+import { MEMO_PROGRAM_ADDRESS } from "@solana-program/memo";
 import { fetchAllMaybeNonce } from "@solana-program/system";
 import {
   address,
@@ -32,7 +33,7 @@ export async function readFill(rpc: Rpc<SolanaRpcApi>, signature: Signature, row
   const ordered = message.instructions.some(
     (i) => i.programAddress === want.programAddress && same(i.data) && i.accounts!.map((a) => a.address).join() === want.accounts!.map((a) => a.address).join(),
   );
-  const memo = message.instructions.some((i) => new TextDecoder().decode(i.data as Uint8Array) === `caltab:${row.id}`);
+  const memo = message.instructions.some((i) => i.programAddress === MEMO_PROGRAM_ADDRESS && new TextDecoder().decode(i.data as Uint8Array) === `caltab:${row.id}`);
   if (!ordered || !memo) return null;
 
   // only a line the venue itself logged counts
