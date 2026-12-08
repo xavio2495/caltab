@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
-import { parseIntent, resolveIntent, type Order } from "./intent.ts";
+import { parseIntent, understand, type Order } from "./intent.ts";
 import type { Relay } from "./orders.ts";
 import { testnetPositions } from "./recurring.ts";
 
@@ -41,7 +41,7 @@ export async function intents(s: Sheets, relay: Relay, wallet: string, network: 
       if ("ignore" in parsed) readback = "[NEEDS FIX] start with buy, sell, long, short, close or swap";
       else if ("fix" in parsed) readback = `[NEEDS FIX] ${parsed.fix}`;
       else {
-        const got = resolveIntent(parsed, state.markets[parsed.market], parsed.side === "close" ? await position(parsed.market) : 0);
+        const got = await understand(parsed, state, position);
         if ("fix" in got) readback = `[NEEDS FIX] ${got.fix}`;
         else readback = (order = got).readback;
       }

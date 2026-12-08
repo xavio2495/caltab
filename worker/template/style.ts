@@ -50,6 +50,7 @@ const NOTES: Record<string, string> = {
   Audit: "Filled orders re-read from the chain through the relay.",
   Risk: "Funding, shocks and liquidation distance. Shock sizes in row 6 are yours to change.",
   Dashboard: "Charts of what the worker writes.",
+  ModelCells: "Name cells, write formulas with those names, mark drivers and one target. Say \"hedge <driver>\" anywhere.",
 };
 
 type Format = "usd" | "pct" | "rate" | "units" | "time" | "clock" | "int";
@@ -107,6 +108,10 @@ const TABS: Record<string, Tab> = {
   Risk: {
     header: [5, 108], frozen: [0, 1], widths: [220, 120, 80, 80, 80, 80, 80, 90, 80, 90, 90, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80],
     formats: [["D", "units", 6], ["E:I", "usd", 6], ["J", "pct", 6], ["K", "rate", 6], ["L:P", "usd", 6], ["Q:U", "pct", 6], ["B", "usd", 1]],
+  },
+  ModelCells: {
+    header: [0], frozen: [1, 1], widths: [140, 90, 100, 260, 110, 100, 70, 100, 100, 100, 90, 100, 240], formats: [["H", "units"], ["I", "units"], ["J:L", "usd"]],
+    lists: [["B", ["driver", "line", "target", "hedge"]], ["F", ["binary", "continuous"]]], written: ["H:M"],
   },
   Dashboard: { header: [0, 9], widths: [90, 90, 90, 160, 80, 80], formats: [["B", "usd", 1], ["C", "rate", 1]], written: ["A:F"] },
 };
