@@ -8,10 +8,12 @@ import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
 import { odds } from "./odds.ts";
 import { recurring } from "./recurring.ts";
-import { restore, sensitivity } from "./sensitivity.ts";
+import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
 const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds"]);
+// sheet names are not case sensitive
+const managed = new Set([...MANAGED].map((t) => t.toLowerCase()));
 
 /** Fixed-size block, so rows that disappeared are blanked in the same write. */
 function block(rows: unknown[][], height: number, width: number): Cell[][] {
@@ -47,7 +49,7 @@ async function runSensitivities(s: Sheets, rows: Cell[][]) {
       if (!d.hedgeLine) throw new Error('name the hedge line cell, or write "none" if the model has no hedge line');
       if (d.hedgeLine.toLowerCase() === "none") d.hedgeLine = "";
       for (const c of [d.cell, d.target, ...(d.hedgeLine ? [d.hedgeLine] : [])]) {
-        if (!CELL.test(c) || MANAGED.has(c.split("!")[0].replaceAll("'", ""))) throw new Error(`"${c}" is not a model cell like Model!B3`);
+        if (!CELL.test(c) || managed.has(c.split("!")[0].replaceAll("'", "").toLowerCase())) throw new Error(`"${c}" is not a model cell like Model!B3`);
       }
       const { swing, move } = await sensitivity(s, d);
       out = [swing, move, rowHash(model, r)];
@@ -55,6 +57,8 @@ async function runSensitivities(s: Sheets, rows: Cell[][]) {
       out = ["", "", `error: ${(e as Error).message}`];
     }
     await s.set([[`Drivers!H${i + 2}:J${i + 2}`, [out]]]);
+    // a cell could not be put back: touch nothing else until it is
+    if ((await s.get([JOURNAL]))[0][0]?.[0]) break;
   }
 }
 
@@ -88,8 +92,15 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
 }
 
 export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false) {
-  await restore(s);
+  const restored = await restore(s);
   const [walletCell, runCell, rows, from] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom]);
+  // say which drivers an interrupted run had left changed
+  const notes: Write[] = rows.flatMap((r, i) => {
+    const d = driverOf(r);
+    const hit = restored.find((c) => c === d.cell || c === d.hedgeLine);
+    return hit ? [[`Drivers!H${i + 2}:J${i + 2}`, [["", "", `error: put ${hit} back after an interrupted run; run sensitivities`]]] as Write] : [];
+  });
+  if (notes.length) await s.set(notes);
   if (runCell[0]?.[0] === true) await runSensitivities(s, rows);
 
   const wallets = String(walletCell[0]?.[0] ?? "").split(",").map((w) => w.trim()).filter(Boolean);
@@ -117,9 +128,11 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
 
   const writes: Write[] = [
     [L.meta, [[serial(state.asOf)]]],
-    [L.markets, block(markets, 300, 8)],
-    [L.positions, block(positions, 100, 10)],
-    [L.accounts, block(accounts, 100, 5)],
+    [L.markets, block(markets.slice(0, 300), 300, 8)],
+    [L.positions, block(positions.slice(0, 100), 100, 10)],
+    [L.accounts, block(accounts.slice(0, 100), 100, 5)],
+    // what did not fit is said, not dropped quietly
+    ["Settings!C1", [[[markets.length > 300 && "markets cut at 300", positions.length > 100 && "positions cut at 100", accounts.length > 100 && "accounts cut at 100"].filter(Boolean).join("; ")]]],
   ];
   const stored = (await s.get([L.stored]))[0];
   if (rows.some((r) => r[0])) {

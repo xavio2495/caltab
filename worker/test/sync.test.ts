@@ -65,7 +65,7 @@ test("a continuous driver is bumped, read and restored, formula included", async
 
 test("after a crash the journal restores the driver, but not over a user's edit", async () => {
   const m = fake({ "Model!B1": 1, "Model!B2": 99 });
-  m.cells.set("_caltab!AF1", JSON.stringify([{ cell: "Model!B1", original: 0.38, written: [0, 1] }, { cell: "Model!B2", original: 5, written: [0, 1] }]));
+  m.cells.set("_caltab!AF1", JSON.stringify({ cells: [{ cell: "Model!B1", original: 0.38, last: 1 }, { cell: "Model!B2", original: 5, last: 1 }] }));
   await restore(m.sheets);
   assert.equal(m.cells.get("Model!B1"), 0.38);
   assert.equal(m.cells.get("Model!B2"), 99);
@@ -96,4 +96,14 @@ test("several wallets share one position table, each row naming its wallet", asy
   await tick(m.sheets, relay);
   const column = Array.from({ length: 100 }, (_, i) => m.cells.get(`_caltab!J${i + 5}`)).filter(Boolean);
   assert.deepEqual(new Set(column), new Set([wallet, other]));
+});
+
+test("another run's fresh journal is left alone; an old one is undone", async () => {
+  const journal = (at: number) => JSON.stringify({ run: "aaaaaaaaaaaa", at, cells: [{ cell: "Model!B1", original: 0.38, last: 1 }] });
+  const m = fake({ "Model!B1": 1, "_caltab!AF1": journal(Date.now()) });
+  await assert.rejects(restore(m.sheets), /another run/);
+  assert.equal(m.cells.get("Model!B1"), 1);
+  m.cells.set("_caltab!AF1", journal(Date.now() - 3_600_000));
+  assert.deepEqual(await restore(m.sheets), ["Model!B1"]);
+  assert.equal(m.cells.get("Model!B1"), 0.38);
 });

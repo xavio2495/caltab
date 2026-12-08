@@ -25,7 +25,7 @@ async function main(ticks: number) {
   };
   const sheet = sheets(need("CALTAB_SHEET_ID"));
   const relay = relayClient(need("RELAY_URL"), need("RELAY_TOKEN"));
-  const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID) : null;
+  const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, need("CALTAB_SHEET_ID")) : null;
 
   let count: Record<string, number> = {};
   const real = globalThis.fetch;

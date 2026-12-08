@@ -7,7 +7,7 @@ import { ApiError } from "../src/google.ts";
 function fake() {
   const store = new Map<string, any>();
   const calls: string[] = [];
-  const cal = calendar("c@group.calendar.google.com", async (method, url, body: any) => {
+  const cal = calendar("c@group.calendar.google.com", "sheet-1", async (method, url, body: any) => {
     calls.push(method);
     const id = url.split("/events/")[1];
     if (method === "GET") return { items: [...store.values()].filter((e) => e.status !== "cancelled") };

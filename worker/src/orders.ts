@@ -25,6 +25,18 @@ export function fillEstimate(r: Cell[], mark: number | null | undefined, now: nu
   return band < 0 || !rates ? "" : rates[1][band];
 }
 
+/** A link from the relay, or nothing: only https (or this computer) goes into the sheet and calendar. */
+export function safeLink(link: unknown) {
+  try {
+    const url = new URL(String(link));
+    return url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "localhost") ? url.href : "";
+  } catch {
+    return "";
+  }
+}
+
+const checked = (state: any) => ({ ...state, link: safeLink(state.link), fill: state.fill && { ...state.fill, url: safeLink(state.fill.url) } });
+
 /** The relay row for one sheet row, or the reason it cannot be one. */
 export function parse(r: Cell[], wallet: string) {
   const [, market, side, units, limitPrice, from, to, mode, reduceOnly, cap] = r;
@@ -49,7 +61,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   const [rows, stored] = await s.get([L.orderStatus, L.known]);
   // what the relay last accepted from this sheet, by row id; only these are ever deleted
   const known: Record<string, any> = JSON.parse(String(stored[0]?.[0] || "{}"));
-  const states = new Map<string, any>((await relay("/v1/rows")).rows.map((x: any) => [x.id, x]));
+  const states = new Map<string, any>((await relay("/v1/rows")).rows.map((x: any) => [x.id, checked(x)]));
 
   const seen = new Set<string>();
   const ids = Array.from({ length: 100 }, (_, i) => {
@@ -61,6 +73,12 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     seen.add(id);
     return id;
   });
+  // rows are written back by position: if they moved since they were read, leave this tick
+  const moved = async (want: string[]) => {
+    const [now] = await s.get([L.orders]);
+    return rows.some((r, i) => String(now[i]?.[1] ?? "") !== String(r[1] ?? "") || String(now[i]?.[0] ?? "") !== want[i]);
+  };
+  if (await moved(rows.map((r) => String(r[0] ?? "")))) return;
   // ids are saved before the relay hears of them, so a crash cannot duplicate an order
   await s.set([[L.orderIds, ids.map((id) => [id])]]);
 
@@ -83,7 +101,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
       if (typeof body === "string") problem = body;
       else if (!states.has(id) || JSON.stringify(body) !== JSON.stringify(known[id])) {
         try {
-          states.set(id, await relay(`/v1/rows/${id}`, "PUT", body));
+          states.set(id, checked(await relay(`/v1/rows/${id}`, "PUT", body)));
           known[id] = body;
         } catch (e) {
           const { status, message } = e as ApiError;
@@ -118,7 +136,10 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const open = id && !["sent", "filled", "missed", "cancelled"].includes(states.get(id)?.status);
     return [open ? fillEstimate(rows[i], markets[String(rows[i][1])]?.mark, Date.now()) : ""];
   });
-  await s.set([[L.known, [[JSON.stringify(known)]]], [L.orderStates, out], [L.estimates, estimates],
+  // what the relay accepted is remembered even if the rows have moved meanwhile
+  await s.set([[L.known, [[JSON.stringify(known)]]]]);
+  if (await moved(Array.from({ length: rows.length }, (_, i) => ids[i] ?? ""))) return;
+  await s.set([[L.orderStates, out], [L.estimates, estimates],
     // a slot with no order forgets which recurring line filled it
     [L.orderLines, ids.map((id, i) => [id ? (rows[i]?.[19] ?? "") : ""])]]);
 
