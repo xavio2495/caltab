@@ -18,7 +18,7 @@ test("catches every key shape", () => {
   assert.deepEqual(findings(`k = "${base58(secret)}"`), ["base58 64-byte secret key"]);
   assert.deepEqual(findings(JSON.stringify([...secret])), ["64-byte keypair array"]);
   assert.deepEqual(findings(`seed: ${generateMnemonic(wordlist)}`), ["BIP39 seed phrase"]);
-  assert.deepEqual(findings("-----BEGIN PRIVATE KEY-----"), ["PEM private key"]);
+  assert.deepEqual(findings("-----BEGIN " + "PRIVATE KEY-----"), ["PEM private key"]);
 });
 
 test("leaves public keys, signatures-free text and short word runs alone", () => {
