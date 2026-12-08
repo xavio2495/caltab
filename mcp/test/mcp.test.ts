@@ -136,3 +136,14 @@ test("a browser page from elsewhere is turned away", async () => {
   const res = await fetch(`${base}/mcp`, { method: "POST", headers: { origin: "https://evil.example" }, body: "{}" });
   assert.equal(res.status, 403);
 });
+
+test("raising the token version signs every client out", async () => {
+  const before = ((await (await register([redirect])).json()) as any).client_id;
+  const next = app({ ...owner, version: "2" }, relayClient(backendUrl, agentToken)).listen(0);
+  const url = `http://localhost:${(next.address() as { port: number }).port}`;
+  const res = await fetch(`${url}/authorize?${new URLSearchParams({ client_id: before, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256" })}`, { redirect: "manual" });
+  assert.equal(res.status, 400);
+  const tokens = (await (await exchange(before, await codeFor(before))).json()) as any;
+  assert.equal((await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}` }, body: "{}" })).status, 401);
+  next.close();
+});

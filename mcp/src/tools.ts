@@ -73,7 +73,7 @@ export function tools(relay: Relay) {
     condition: z.enum(["price_above", "price_below", "funding_above", "funding_below", "liq_below", "pm_yes_above", "pm_yes_below", "time"]),
     value: z.number().finite().describe("For time: Unix milliseconds"),
     wallet: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/).optional().describe("Needed for liq_below"),
-    cooldownMinutes: z.int().min(1),
+    cooldownMinutes: z.int().min(15),
     note: z.string().max(500).optional(),
     draft: z.strictObject({ side, units: amount, limitPrice: amount, windowMinutes: z.int().min(5), reduceOnly: z.boolean() }).optional().describe("Leave out to only notify"),
   }, false, ({ draft, ...watch }) => relay(`/v1/watches/${newId()}`, "PUT", { ...watch, paused: false, action: draft ? { kind: "draft", order: draft } : { kind: "notify" } }));

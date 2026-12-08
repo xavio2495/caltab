@@ -91,3 +91,48 @@ test("watches: who may change them, the cooldown, and drafts that stay inside th
   assert.match(over.body.draftError, /over the agent limit/);
   server.close();
 });
+
+test("the agent sees links and may delete only for what it drafted and the owner left alone", async () => {
+  const { server, agent, user } = serve({ draftsPerDay: 10 });
+  const put = (id: string, change: object = {}) => user("PUT", `/v1/rows/${id}`, { ...order(change), wallet, mode: "sign" });
+  const rowsFor = async (who: typeof agent) => Object.fromEntries(((await who("GET", "/v1/rows")).body.rows as any[]).map((r) => [r.id, r]));
+  const terms = order();
+  await agent("PUT", "/v1/rows/000000000001", terms);
+  await put("0000000000aa"); // the owner's own row
+  await user("PUT", "/v1/watches/00000000000a", { market: "SOL", condition: "price_below", value: 55, wallet, cooldownMinutes: 1, paused: false, action: { kind: "draft", order: { side: "buy", units: 1, limitPrice: 60, windowMinutes: 10, reduceOnly: false } } });
+  const sheetDraft = (await user("POST", "/v1/watches/00000000000a/fired", { at: Date.now(), value: 54 })).body.rowId;
+
+  let seen = await rowsFor(agent);
+  assert.ok(seen["000000000001"].link);
+  assert.equal(seen["0000000000aa"].link, undefined);
+  assert.equal(seen[sheetDraft].link, undefined);
+  assert.equal(seen[sheetDraft].source, "agent"); // the worker still imports it
+  assert.ok((await rowsFor(user))["0000000000aa"].link);
+  assert.equal((await agent("DELETE", `/v1/rows/${sheetDraft}`)).status, 403);
+
+  // the worker putting the same terms back changes nothing; different terms make it the owner's
+  const same = (await rowsFor(user))["000000000001"];
+  await user("PUT", "/v1/rows/000000000001", { market: same.market, side: same.side, units: same.units, limitPrice: same.limitPrice, notBefore: same.notBefore, notAfter: same.notAfter, reduceOnly: same.reduceOnly, wallet, mode: "sign" });
+  assert.ok((await rowsFor(agent))["000000000001"].link);
+  await put("000000000001", { units: 0.5 });
+  seen = await rowsFor(agent);
+  assert.equal(seen["000000000001"].link, undefined);
+  assert.equal((await agent("DELETE", "/v1/rows/000000000001")).status, 403);
+  server.close();
+});
+
+test("an empty market list allows all, and an agent's windows and watches are bounded", async () => {
+  const { server, agent, user } = serve({ markets: [""], maxNotionalUsd: 100_000 });
+  assert.equal((await agent("PUT", "/v1/rows/000000000001", order({ market: "GOLD", units: 0.01, limitPrice: 3000 }))).status, 200);
+  const start = Date.now() + 60_000;
+  const long = await agent("PUT", "/v1/rows/000000000002", order({ notBefore: start, notAfter: start + 8 * 86_400_000 }));
+  assert.equal(long.status, 403);
+  assert.match(long.body.error, /7 days/);
+  const watch = (cooldownMinutes: number) => ({ market: "SOL", condition: "price_below", value: 55, cooldownMinutes, paused: false });
+  assert.equal((await agent("PUT", "/v1/watches/000000000100", watch(14))).status, 400);
+  for (let i = 0; i < 20; i++) assert.equal((await agent("PUT", `/v1/watches/0000000002${String(i).padStart(2, "0")}`, watch(15))).status, 200);
+  assert.equal((await agent("PUT", "/v1/watches/000000000300", watch(15))).status, 429);
+  assert.equal((await agent("PUT", "/v1/watches/000000000200", watch(30))).status, 200); // changing one is fine
+  assert.equal((await user("PUT", "/v1/watches/000000000400", watch(1))).status, 200);
+  server.close();
+});

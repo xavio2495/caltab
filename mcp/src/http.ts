@@ -69,6 +69,6 @@ if (import.meta.main) {
   const port = Number(process.env.PORT || 8788);
   const relay = relayClient(env("RELAY_URL"), env("RELAY_AGENT_TOKEN"));
   if (!env("RELAY_URL") || !env("RELAY_AGENT_TOKEN")) throw new Error("RELAY_URL and RELAY_AGENT_TOKEN are required");
-  app({ secret: env("MCP_SECRET"), email: env("OWNER_EMAIL"), googleId: env("GOOGLE_CLIENT_ID"), googleSecret: env("GOOGLE_CLIENT_SECRET"), publicUrl: env("PUBLIC_URL") || `http://localhost:${port}` }, relay)
+  app({ secret: env("MCP_SECRET"), email: env("OWNER_EMAIL"), googleId: env("GOOGLE_CLIENT_ID"), googleSecret: env("GOOGLE_CLIENT_SECRET"), publicUrl: env("PUBLIC_URL") || `http://localhost:${port}`, version: env("MCP_TOKEN_VERSION") || "1" }, relay)
     .listen(port, () => console.log(`mcp on :${port}`));
 }

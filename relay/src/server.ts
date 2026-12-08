@@ -262,7 +262,7 @@ export function relay(
     }
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
     if (row && method === "DELETE") {
-      if (byAgent && rows.get(row[1])?.source !== "agent") throw new RowError(403, "an agent can only remove its own drafts");
+      if (byAgent && !rows.get(row[1])?.own) throw new RowError(403, "an agent can only remove its own drafts");
       await holdsDeposit(row[1]);
       return rows.delete(row[1]);
     }
@@ -275,7 +275,7 @@ export function relay(
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
     if (url.pathname === "/v1/ics") return { url: ics.url, note: ics.note };
-    if (url.pathname === "/v1/rows") return { rows: rows.list() };
+    if (url.pathname === "/v1/rows") return { rows: rows.list(byAgent) };
     if (url.pathname === "/v1/watches") return { watches: watches.list() };
     if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };
     const audited = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})\/audit$/);

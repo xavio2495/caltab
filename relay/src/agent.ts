@@ -6,6 +6,7 @@ import { RowError, type rowStore } from "./rows.ts";
 
 export type Agent = { token: string; wallet: string; maxNotionalUsd?: number; draftsPerDay?: number; markets?: string[] | null };
 
+const MAX_WINDOW_MS = 7 * 86_400_000;
 const FIELDS = ["market", "side", "units", "limitPrice", "notBefore", "notAfter", "reduceOnly"];
 
 // Only reads, its own drafts and its own watches. Everything else, including the calendar feed, is refused.
@@ -16,6 +17,9 @@ export const agentMay = (method: string, path: string) =>
 
 export function drafts(rows: ReturnType<typeof rowStore>, agent: Agent | null) {
   const { db } = rows;
+  // an empty setting means no list, not an empty one
+  const listed = agent?.markets?.map((m) => m.trim()).filter(Boolean);
+  const markets = listed?.length ? listed : null;
   db.exec("CREATE TABLE IF NOT EXISTS drafts (at INTEGER NOT NULL)");
   const today = () => (db.prepare("SELECT count(*) AS n FROM drafts WHERE at > ?").get(Date.now() - 86_400_000) as { n: number }).n;
 
@@ -27,13 +31,15 @@ export function drafts(rows: ReturnType<typeof rowStore>, agent: Agent | null) {
       if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
       const extra = Object.keys(body).find((k) => !FIELDS.includes(k));
       if (extra) throw new RowError(400, `an agent may not set ${extra}`);
-      if (agent.markets && !agent.markets.includes(body.market)) throw new RowError(403, `agents may not trade ${body.market}`);
+      if (markets && !markets.includes(body.market)) throw new RowError(403, `agents may not trade ${body.market}`);
       const max = agent.maxNotionalUsd ?? 1000;
       if (!(body.units * body.limitPrice <= max)) throw new RowError(403, `over the agent limit of ${max} USD per order`);
+      // a few seconds over, for a watch's window of exactly a week
+      if (!(body.notAfter - body.notBefore <= MAX_WINDOW_MS + 5000)) throw new RowError(403, "an agent's order window is at most 7 days");
       const perDay = agent.draftsPerDay ?? 20;
       // counted when made, so removing a row does not give the allowance back
       if (today() >= perDay) throw new RowError(429, `the agent has used its ${perDay} drafts for the last 24 hours`);
-      const made = rows.put(id, { ...body, wallet: agent.wallet, mode: "sign" }, venue, mark, "agent");
+      const made = rows.put(id, { ...body, wallet: agent.wallet, mode: "sign" }, venue, mark, "agent", true);
       db.prepare("INSERT INTO drafts (at) VALUES (?)").run(Date.now());
       return made;
     },

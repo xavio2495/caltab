@@ -6,7 +6,7 @@ import type { OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/
 import { InvalidGrantError, InvalidRequestError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 
-export type Owner = { secret: string; email: string; googleId: string; googleSecret: string; publicUrl: string; fetch?: typeof fetch };
+export type Owner = { version?: string; secret: string; email: string; googleId: string; googleSecret: string; publicUrl: string; fetch?: typeof fetch };
 
 const CLAUDE = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"];
 export const allowedRedirect = (uri: string) => {
@@ -20,7 +20,8 @@ export function ownerAuth(o: Owner) {
   if (o.secret.length < 32) throw new Error("MCP_SECRET must be at least 32 characters");
   if (!o.email || !o.googleId || !o.googleSecret) throw new Error("OWNER_EMAIL, GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required");
   const resource = new URL("/mcp", o.publicUrl).href;
-  const mac = (text: string) => createHmac("sha256", o.secret).update(text).digest();
+  // raising the version signs every client out (refresh tokens last 30 days)
+  const mac = (text: string) => createHmac("sha256", `${o.secret}:${o.version ?? "1"}`).update(text).digest();
   const seal = (kind: string, data: object, seconds: number) => {
     const body = Buffer.from(JSON.stringify({ ...data, kind, exp: Math.floor(Date.now() / 1000) + seconds })).toString("base64url");
     return `${body}.${mac(body).toString("base64url")}`;

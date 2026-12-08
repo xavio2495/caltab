@@ -60,6 +60,12 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
         if (!Number.isInteger(o.windowMinutes) || o.windowMinutes < 5 || o.windowMinutes > 10_080) throw bad("windowMinutes is a whole number from 5");
         if (source === "sheet" && !wallet) throw bad("a draft watch needs a wallet");
       } else if (action?.kind !== "notify" || Object.keys(action).length !== 1) throw bad("action is notify or draft");
+      // each firing can cost the user a notification and an agent a draft, so an agent's watches are bounded
+      if (source === "mcp") {
+        if (cooldownMinutes < 15) throw bad("an agent's watch has a cooldown of at least 15 minutes");
+        const mine = (db.prepare("SELECT body FROM watches").all() as { body: string }[]).filter((x) => JSON.parse(x.body).source === "mcp").length;
+        if (!old && mine >= 20) throw new RowError(429, "the agent already has 20 watches; delete one first");
+      }
       const watch: Watch = { id, source: old?.source ?? source, market, condition, value, wallet, cooldownMinutes, paused, note, action, lastFired: old?.lastFired ?? null, lastValue: old?.lastValue ?? null };
       store(watch);
       return watch;
