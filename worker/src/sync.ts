@@ -87,7 +87,7 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
   }
 }
 
-export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null) {
+export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false) {
   await restore(s);
   const [walletCell, runCell, rows, from] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom]);
   if (runCell[0]?.[0] === true) await runSensitivities(s, rows);
@@ -132,7 +132,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null)
 
   await placeHedges(s, state.markets, Date.now());
   await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());
-  await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets);
+  await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
   await audit(s, relay, state.markets);
   await odds(s, relay);
 }
