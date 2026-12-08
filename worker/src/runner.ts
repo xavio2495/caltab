@@ -2,13 +2,16 @@
 // put there from the owner's words, and everything shown is read back from it.
 import { verdict } from "./audit.ts";
 import { annotated, mirror, tagFor, words, type Calendar, type Written } from "./calendar.ts";
+import type { ApiError } from "./google.ts";
 import { model, run } from "./engine.ts";
 import { key } from "./formula.ts";
 import { parseIntent, understand, type Hedge, type Order, type Parsed } from "./intent.ts";
 import { intentId } from "./intents.ts";
 import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States } from "./orders-core.ts";
-import { testnetPositions } from "./recurring.ts";
-import type { Answer, AuditLine, ModelCell, ModelValue, OrderView, Published, Settings, Surface } from "./surface.ts";
+import { limitPast, line, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
+import type { Answer, AuditLine, ModelCell, ModelValue, OrderView, Published, RecurringLine, Settings, Surface, WatchSpec } from "./surface.ts";
+import { repeating } from "./titles.ts";
+import { CONDITIONS, holds, reading } from "./watches.ts";
 
 const body = (wallet: string, o: Order): OrderBody => ({
   wallet, market: o.market, side: o.side, units: o.units, limitPrice: o.limit, notBefore: o.from, notAfter: o.to, mode: "sign", reduceOnly: o.reduceOnly, maxUnits: o.units,
@@ -28,7 +31,15 @@ async function place(relay: Relay, states: States, id: string, wallet: string, o
 }
 
 /** Orders whose page or event existed last time, to withdraw the unsigned ones when it is gone. */
-type Memory = { pages: string[]; events: Record<string, string> };
+type Memory = {
+  pages: string[];
+  events: Record<string, string>;
+  /** recurring line id -> UTC day last handled, and the order it made */
+  periods: Record<string, [day: number, order: string]>;
+  /** watches that held last time, and those put from this surface */
+  held: string[];
+  watches: string[];
+};
 
 export async function runSurface(surface: Surface, relay: Relay, cal: Calendar | null, now: number) {
   const problems: string[] = [];
@@ -62,7 +73,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   const markets = Object.keys(state.markets);
 
   // memory that cannot be trusted is empty: nothing is withdrawn on its say-so
-  const memory: Memory = { pages: [], events: {}, ...(await attempt<Partial<Memory>>(async () => JSON.parse((await surface.memory()) || "{}"), {})) };
+  const memory: Memory = { pages: [], events: {}, periods: {}, held: [], watches: [], ...(await attempt<Partial<Memory>>(async () => JSON.parse((await surface.memory()) || "{}"), {})) };
   const here = new Set(await surface.orderPages());
   const written = (await cal?.written?.(now - 86_400_000)) ?? null;
   // an unsigned order whose page or event the owner removed is withdrawn
@@ -75,8 +86,20 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     for (const id of gone) if (!states.has(id)) delete memory.events[id];
   }
 
+  // repeating events are lines too, read afresh each tick: deleting the event stops them
+  const fromEvents: RecurringLine[] = [];
   if (written && cal && settings) {
     for (const e of written) {
+      if (e.recurrence) {
+        const got = repeating(e, now, markets);
+        if (got && "line" in got) {
+          const [market, action, amount, every, time, window, before, limitPct, mode] = got.line as any[];
+          fromEvents.push({ id: intentId("calendar", e.id), market, action, amount, every, time, window, before, limitPct, mode, on: true });
+        }
+        const change = got && annotated(e, "line" in got ? "REPEATS" : "NEEDS FIX", ["line" in got ? got.says : got.fix]);
+        if (change) await cal.change(e.id, change);
+        continue;
+      }
       const made = await fromEvent(e, { relay, states, wallet, world, position, markets, now });
       if (!made) continue;
       if (made.rowId) memory.events[made.rowId] = e.id;
@@ -115,6 +138,50 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     }
     await surface.answer(intent.id, answer);
   }
+
+  // recurring lines: one ordinary order per period, never one made twice or caught up on
+  const typed = settings ? await attempt<RecurringLine[] | null>(() => surface.lines(), null) : null;
+  for (const spec of [...(typed ?? []), ...fromEvents]) {
+    const say = async (text: string) => (typed?.some((x) => x.id === spec.id) ? surface.note(spec.id, text) : undefined);
+    if (!spec.on) continue;
+    const l = line([spec.id, spec.market, spec.action, spec.amount, spec.every, spec.time, spec.window, spec.before, spec.limitPct, spec.mode, spec.cap ?? ""]);
+    if (typeof l === "string") {
+      await say(l);
+      continue;
+    }
+    const at = occurrence(l.day, l.at, l.window, now);
+    const day = Math.floor(at / 86_400_000);
+    const [handled, last] = memory.periods[spec.id] ?? [0, ""];
+    if (handled >= day || now < at - l.before * 60_000) continue;
+    const open = states.get(last);
+    if (open && ["pending", "signed", "sent"].includes(open.status) && !(fields(open)?.notAfter! <= now)) {
+      await say(`waiting: order ${last} is still open`);
+      continue;
+    }
+    try {
+      const id = orderId(spec.id, at);
+      const m = state.markets[l.market];
+      if (!wallet) throw new Error("set the wallet first");
+      if (!m?.mark) throw new Error(`no market or price for ${l.market}`);
+      const held = l.action === "reduce" || l.action === "target" ? await position(l.market) : 0;
+      const order = sizeOrder(l.action, l.usd ? l.amount / m.mark : l.amount, held, m.lotSize);
+      if (order && !states.has(id)) {
+        const limit = limitPast(order.side, m.mark, l.limitPct, m.tickSizeUsd);
+        const side = order.side as "buy" | "sell";
+        const made = await offer(relay, states, {}, id, {
+          wallet, market: l.market, side, units: order.units, limitPrice: limit, notBefore: at, notAfter: at + l.window * 60_000, mode: l.mode, reduceOnly: l.action === "reduce",
+          ...(typeof l.cap === "number" ? { maxUnits: l.cap } : {}),
+        });
+        if (made.problem) throw new Error(made.problem);
+      }
+      memory.periods[spec.id] = [day, order ? id : last];
+      await say(order ? `added for ${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC` : "nothing to do this time");
+    } catch (e) {
+      await say((e as Error).message);
+    }
+  }
+
+  await attempt(() => runWatches(surface, relay, cal, state, accounts, memory, now), undefined);
 
   for (const driver of settings ? await surface.placements() : []) {
     const from = Math.ceil((now + 5 * 60_000) / 60_000) * 60_000;
@@ -164,6 +231,9 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   // events are remembered only while it can still matter, so the memory does not grow for ever
   const old = (id: string) => FINISHED.includes(states.get(id)?.status) && !(fields(states.get(id))?.notAfter! >= now - 86_400_000);
   memory.events = Object.fromEntries(Object.entries(onEvent).filter(([id]) => states.has(id) && !old(id)));
+  // only what still exists is remembered
+  const lineIds = new Set([...(typed ?? []), ...fromEvents].map((x) => x.id));
+  if (typed && written) memory.periods = Object.fromEntries(Object.entries(memory.periods).filter(([id]) => lineIds.has(id)));
   await surface.remember(JSON.stringify(memory));
 
   if (!cal) return;
@@ -193,11 +263,67 @@ async function fromEvent(e: Written, { relay, states, wallet, world, position, m
     rowId,
     change: { ...annotated(e, tag, [line]), extendedProperties: { private: { caltabWords: hash, caltabSays: line, caltabRow: rowId } } },
   });
-  if (e.recurrence) return answer("NEEDS FIX", "repeating events are not read here yet");
   if (Number.isNaN(window.from) || Number.isNaN(window.to)) return answer("NEEDS FIX", "give the event a start and end time, not a whole day");
   const order = "fix" in parsed ? parsed : await understand(parsed as Parsed, world, position);
   if ("fix" in order) return answer("NEEDS FIX", order.fix);
   if (!wallet) return answer("NEEDS FIX", "set the wallet first");
   const placed = await place(relay, states, intentId("calendar", e.id, order.from), wallet, order);
   return placed.rowId ? answer("PENDING", order.readback, placed.rowId) : answer("NEEDS FIX", placed.status);
+}
+
+/** The surface's watches kept on the relay (shared with the AI's), each checked with plain arithmetic. */
+async function runWatches(surface: Surface, relay: Relay, cal: Calendar | null, state: any, accounts: { wallet: string; state: any }[], memory: Memory, now: number) {
+  const list = await relay("/v1/watches").catch((e: ApiError) => (e.status === 404 ? null : Promise.reject(e)));
+  if (!list) return;
+  const there = new Map<string, any>(list.watches.map((w: any) => [w.id, w]));
+  const typed: WatchSpec[] = await surface.watches();
+  const mine = new Map<string, string>(); // relay id -> the surface's item
+  for (const { id: item, ...spec } of typed) {
+    const id = intentId("watch", surface.name, item);
+    mine.set(id, item);
+    if (!CONDITIONS.includes(spec.condition)) {
+      await surface.note(item, `condition must be one of ${CONDITIONS.join(", ")}`);
+      continue;
+    }
+    const old = there.get(id);
+    if (old && Object.entries(spec).every(([k, v]) => old[k] === v)) continue;
+    try {
+      there.set(id, await relay(`/v1/watches/${id}`, "PUT", { ...spec, ...(old?.action ? { action: old.action } : {}) }));
+      memory.held = memory.held.filter((x) => x !== id);
+    } catch (e) {
+      await surface.note(item, (e as Error).message);
+    }
+  }
+  for (const id of memory.watches) {
+    if (mine.has(id) || !there.has(id)) continue;
+    await relay(`/v1/watches/${id}`, "DELETE");
+    there.delete(id);
+  }
+  memory.watches = [...mine.keys()];
+
+  const positions = accounts.flatMap(({ wallet, state: s }) =>
+    (s.account?.positions ?? []).map((p: any) => [wallet, p.subaccount, p.market, 0, 0, 0, 0, 0, 0, p.liquidationPrice > 0 && p.mark ? (p.liquidationPrice / p.mark - 1) * 100 : null]),
+  );
+  const held: string[] = [];
+  for (const w of there.values()) {
+    const value = w.paused ? null : await reading(w, state, positions, relay, now).catch(() => null);
+    if (value === null) {
+      if (memory.held.includes(w.id)) held.push(w.id);
+      continue;
+    }
+    if (!holds(w, value)) continue;
+    held.push(w.id);
+    if (memory.held.includes(w.id)) continue;
+    try {
+      await relay(`/v1/watches/${w.id}/fired`, "POST", { at: now, value });
+    } catch (e) {
+      // inside its cooldown, or paused meanwhile
+      if ((e as ApiError).status === 409) continue;
+      throw e;
+    }
+    await cal?.alert?.(`${w.id}${Math.floor(now / 60_000)}`, now, "");
+    const item = mine.get(w.id);
+    if (item) await surface.note(item, `fired ${new Date(now).toISOString().slice(0, 16).replace("T", " ")} UTC at ${w.condition === "time" ? "its time" : value}`);
+  }
+  memory.held = held;
 }

@@ -98,6 +98,27 @@ export type Answer = { readback: string; status: string; rowId?: string; link?: 
 /** A model cell as computed: value null with the reason when it cannot be. */
 export type ModelValue = { name: string; value: number | null; error?: string };
 
+/** A standing order as the owner typed it; the same fields as a Recurring tab line. */
+export type RecurringLine = {
+  id: string;
+  market: string;
+  action: string;
+  /** units, a percent for "reduce", or dollars like "$10" */
+  amount: number | string;
+  every: string;
+  /** HH:MM, UTC */
+  time: string;
+  window: number;
+  before: number;
+  limitPct: number;
+  mode: string;
+  cap?: number;
+  on: boolean;
+};
+
+/** A condition to be told about. For "time", value is Unix milliseconds. */
+export type WatchSpec = { id: string; market: string; condition: string; value: number; wallet?: string; cooldownMinutes: number; paused: boolean; note?: string };
+
 export type Published = {
   asOf: number;
   /** empty when all is well; otherwise why this tick drafted nothing or computed no hedge */
@@ -135,4 +156,9 @@ export interface Surface {
   /** a text the core keeps between ticks, so it can tell that something was removed; throws if it was changed by anyone else */
   memory(): Promise<string>;
   remember(value: string): Promise<void>;
+  /** the owner's recurring lines and watches; throw rather than leave one out */
+  lines(): Promise<RecurringLine[]>;
+  watches(): Promise<WatchSpec[]>;
+  /** what happened to one line or watch, shown beside it */
+  note(itemId: string, text: string): Promise<void>;
 }
