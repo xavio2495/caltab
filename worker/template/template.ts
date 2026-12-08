@@ -9,16 +9,19 @@ export const LAYOUT = {
   place: "Drivers!P2:P51",
   orders: "Orders!A2:J101",
   orderIds: "Orders!A2:A101",
+  orderStatus: "Orders!A2:K101",
   orderStates: "Orders!K2:R101",
   estimates: "Orders!S2:S101",
   known: "_caltab!AH1",
+  reverify: "Audit!B1",
+  audit: "Audit!A3:H1000",
   meta: "_caltab!B1",
   markets: "_caltab!A5:H304",
   positions: "_caltab!J5:S104",
   accounts: "_caltab!U5:Y104",
 };
 
-export const TABS = ["Settings", "Drivers", "Orders", "Risk", "_caltab"];
+export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab"];
 
 const MARKET = "_caltab!$A$5:$A$304";
 const STALE = 'NOW()-_caltab!$B$1>10/1440, "#N/A: data older than 10 minutes"';
@@ -67,6 +70,8 @@ export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["Settings!A1:B3", [["Wallet (public key)", ""], ["Run sensitivities", false], ["Network", "Testnet"]]],
   ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
   ["Orders!A1:S1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit"]]],
+  ["Audit!A1:B1", [["re-verify all", false]]],
+  ["Audit!A2:H2", [["row id", "verdict", "market", "side", "units", "limit", "transaction", "receipt"]]],
   ["_caltab!A1", [["as of (UTC)"]]],
   ["_caltab!A4:Y4", [["market", "mark", "index", "price time", "funding %", "interval h", "next funding", "status", "", "wallet", "subaccount", "market", "size", "entry", "mark", "uPnL", "initial margin", "liq price", "liq distance %", "", "wallet", "subaccount", "effective collateral", "initial margin", "margin use %"]]],
   ["Risk!A1:B3", [["Data as of (UTC)", "=_caltab!B1"], ["Margin use % (highest subaccount)", `=IF(COUNT(${col("Y", 104)}), MAX(${col("Y", 104)}), "#N/A: no account")`], ["Funding per day USD (+ received)", '=IF(COUNT(J7:J106), SUM(J7:J106), "#N/A: no positions")']]],

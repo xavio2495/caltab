@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { audit } from "../src/audit.ts";
+import { ApiError } from "../src/google.ts";
+import { fake } from "./fake.ts";
+
+const id = "a1b2c3d4e5f6";
+const order = { wallet: "W", market: "SOL", side: "sell", units: 2, limitPrice: 58.5, reduceOnly: false };
+
+test("a filled row is verified once, re-checked on request, and a changed order shows", async () => {
+  const m = fake({ "Orders!A2": id, "Orders!K2": "filled", "_caltab!AH1": JSON.stringify({ [id]: order }) });
+  let onChain: object = order;
+  let calls = 0;
+  let down = false;
+  const relay = async () => {
+    calls++;
+    if (down) throw new ApiError(502, "upstream error");
+    return { signature: "sig", memo: `caltab:${id}`, matches: true, order: onChain };
+  };
+  const run = () => audit(m.sheets, relay, { SOL: { tickSizeUsd: 0.01 } });
+  await run();
+  await run();
+  assert.equal(calls, 1);
+  assert.equal(m.cells.get("Audit!B3"), "verified");
+
+  onChain = { ...order, units: 3 };
+  m.cells.set("Audit!B1", true);
+  await run();
+  assert.equal(m.cells.get("Audit!B3"), "MISMATCH: units");
+  assert.equal(m.cells.get("Audit!B1"), false);
+
+  down = true;
+  await run();
+  assert.equal(m.cells.get("Audit!B3"), "not checked: upstream error");
+  assert.equal(m.cells.get("Audit!G3"), "https://solscan.io/tx/sig?cluster=devnet");
+});

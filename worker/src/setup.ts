@@ -23,6 +23,20 @@ export async function setup(s: Sheets) {
     const requests: unknown[] = [];
     if (missing.includes("Settings")) requests.push({ setDataValidation: { range: range("Settings", 1, 1, 1), rule: checkbox } });
     if (missing.includes("Drivers")) requests.push({ setDataValidation: { range: range("Drivers", 1, 50, 15), rule: checkbox } });
+    if (missing.includes("Audit")) {
+      requests.push({ setDataValidation: { range: range("Audit", 0, 1, 1), rule: checkbox } });
+      for (const [formula, red, green] of [['=$B3="verified"', 0.82, 0.93], ['=LEFT($B3,8)="MISMATCH"', 0.96, 0.8]] as const) {
+        requests.push({
+          addConditionalFormatRule: {
+            index: 0,
+            rule: {
+              ranges: [range("Audit", 2, 998, 0, 8)],
+              booleanRule: { condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: formula }] }, format: { backgroundColor: { red, green, blue: 0.82 } } },
+            },
+          },
+        });
+      }
+    }
     if (missing.includes("Orders")) {
       const format = (col: number, cols: number) => ({
         repeatCell: { range: range("Orders", 1, 100, col, cols), cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME", pattern: "yyyy-mm-dd hh:mm" } } }, fields: "userEnteredFormat.numberFormat" },
