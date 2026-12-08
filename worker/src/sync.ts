@@ -90,24 +90,28 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null)
   const [walletCell, runCell, rows, from] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom]);
   if (runCell[0]?.[0] === true) await runSensitivities(s, rows);
 
-  const wallet = String(walletCell[0]?.[0] ?? "").trim();
+  const wallets = String(walletCell[0]?.[0] ?? "").split(",").map((w) => w.trim()).filter(Boolean);
+  if (wallets.length > 5) throw new Error("at most 5 wallets");
   // one network per refresh, so real and testnet positions are never shown together
   const network = from[0]?.[0] === "mainnet" ? "mainnet" : "testnet";
-  const state = await relay(`/v1/state?network=${network}${wallet ? `&wallet=${encodeURIComponent(wallet)}` : ""}`);
+  const url = (w: string) => `/v1/state?network=${network}${w ? `&wallet=${encodeURIComponent(w)}` : ""}`;
+  const states = [];
+  for (const w of wallets.length ? wallets : [""]) states.push({ wallet: w, ...(await relay(url(w))) });
+  const state = states[0];
 
   const markets = Object.entries<any>(state.markets).map(([symbol, m]) => [
     symbol, m.mark, m.index, serial(m.priceTime), m.fundingRatePct, m.fundingIntervalSeconds / 3600, serial(m.nextFundingTime), m.status,
   ]);
-  const positions = (state.account?.positions ?? []).map((p: any) => {
+  const positions = states.flatMap(({ wallet, account }) => (account?.positions ?? []).map((p: any) => {
     // Phoenix reports -1 when there is no liquidation price.
     const liq = p.liquidationPrice > 0 ? p.liquidationPrice : null;
     const distance = liq === null || !p.mark ? null : (liq / p.mark - 1) * 100;
     return [wallet, p.subaccount, p.market, p.size, p.entry, p.mark, p.unrealizedPnl, p.initialMargin, liq, distance];
-  });
-  const accounts = (state.account?.subaccounts ?? []).map((a: any) => [
+  }));
+  const accounts = states.flatMap(({ wallet, account }) => (account?.subaccounts ?? []).map((a: any) => [
     wallet, a.subaccount, a.effectiveCollateral, a.initialMargin,
     a.effectiveCollateral > 0 && a.initialMargin !== null ? (a.initialMargin / a.effectiveCollateral) * 100 : null,
-  ]);
+  ]));
 
   const writes: Write[] = [
     [L.meta, [[serial(state.asOf)]]],
@@ -125,6 +129,6 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null)
   await s.set(writes);
 
   await placeHedges(s, state.markets, Date.now());
-  await syncOrders(s, relay, cal, wallet, state.markets);
+  await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets);
   await audit(s, relay, state.markets);
 }

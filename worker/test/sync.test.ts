@@ -89,3 +89,11 @@ test("a driver without a hedge line answer is refused; \"none\" is an answer", a
     assert.match(String(m.cells.get("Drivers!O2")), status);
   }
 });
+
+test("several wallets share one position table, each row naming its wallet", async () => {
+  const other = "11111111111111111111111111111111";
+  const m = fake({ "Settings!B1": `${wallet}, ${other}` });
+  await tick(m.sheets, relay);
+  const column = Array.from({ length: 100 }, (_, i) => m.cells.get(`_caltab!J${i + 5}`)).filter(Boolean);
+  assert.deepEqual(new Set(column), new Set([wallet, other]));
+});

@@ -33,7 +33,7 @@ export async function setup(s: Sheets) {
         addConditionalFormatRule: {
           index: 0,
           rule: {
-            ranges: [range("Risk", 0, 320, 0, 20)],
+            ranges: [range("Risk", 0, 320, 0, 21)],
             booleanRule: {
               condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: "=NOW()-$B$1>10/1440" }] },
               format: { backgroundColor: { red: 0.85, green: 0.85, blue: 0.85 }, textFormat: { foregroundColor: { red: 0.5, green: 0.5, blue: 0.5 }, strikethrough: true } },

@@ -13,7 +13,7 @@ test("every column a Named function reads is the one it means", () => {
     PERP_PRICE: ["market", "mark"],
     PERP_QUOTE: ["market", "mark", "index", "price time"],
     FUNDING: ["market", "funding %", "next funding", "interval h"],
-    POSITIONS: ["subaccount", "liq price", "wallet"],
+    POSITIONS: ["wallet", "liq price"],
     LIQ_DISTANCE: ["liq distance %", "wallet", "market"],
     HEDGE: [],
   };
@@ -50,4 +50,10 @@ test("a stopped worker shows: the sheet recalculates each minute and the risk ta
   await setup(s).finally(() => (console.log = log));
   assert.equal(sent[0].updateSpreadsheetProperties.properties.autoRecalc, "MINUTE");
   assert.ok(sent.some((r) => r.addConditionalFormatRule?.rule.booleanRule.format.textFormat?.strikethrough));
+});
+
+test("setup writes each cell once and the risk formulas read the columns they head", () => {
+  assert.equal(new Set(CONTENT.map(([r]) => r)).size, CONTENT.length);
+  const risk = header("Risk!A6:U6");
+  assert.deepEqual(["C", "D", "F", "I", "K"].map((c) => risk[column(c)]), ["market", "size", "mark", "liq price", "funding/day"]);
 });

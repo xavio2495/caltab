@@ -52,8 +52,8 @@ export const NAMED_FUNCTIONS = [
   {
     name: "POSITIONS",
     args: ["wallet"],
-    description: "Subaccount, market, size, entry, mark, uPnL, initial margin, liquidation price",
-    formula: `=ARRAYFORMULA(IF(${STALE}, IFNA(FILTER(_caltab!$K$5:$R$104, ${col("J", 104)}=wallet), "#N/A: no positions for this wallet (set it in Settings)")))`,
+    description: "Positions with headers: wallet, subaccount, market, size, entry, mark, uPnL, initial margin, liquidation price",
+    formula: `=ARRAYFORMULA(IF(${STALE}, IFNA(VSTACK(_caltab!$J$4:$R$4, FILTER(_caltab!$J$5:$R$104, ${col("J", 104)}=wallet)), "#N/A: no positions for this wallet (set it in Settings)")))`,
   },
   {
     name: "LIQ_DISTANCE",
@@ -73,14 +73,20 @@ export const NAMED_FUNCTIONS = [
 export const paste = () =>
   NAMED_FUNCTIONS.map((f) => `Function name: ${f.name}\nDescription: ${f.description}\nArgument placeholders: ${f.args.join(", ")}\nFormula definition:\n${f.formula}\n`).join("\n");
 
-const live = (expr: string) => `=ARRAYFORMULA(IF(B7:B106="", "", ${expr}))`;
-const lookup = (c: string) => `XLOOKUP(B7:B106, ${MARKET}, ${col(c)})`;
-const shocks = ["K", "L", "M", "N", "O"];
-const after = ["P", "Q", "R", "S", "T"];
+const live = (expr: string) => `=ARRAYFORMULA(IF(C7:C106="", "", ${expr}))`;
+const lookup = (c: string) => `XLOOKUP(C7:C106, ${MARKET}, ${col(c)})`;
+const TESTNET = 'Settings!$B$3<>"mainnet"';
+const STALE_NA = 'NOW()-_caltab!$B$1>10/1440, "#N/A: stale"';
+const pnl = ["L", "M", "N", "O", "P"];
+const after = ["Q", "R", "S", "T", "U"];
+const driverRows = (expr: string) => `=ARRAYFORMULA(IF(A110:A159="", "", ${expr}))`;
+const driver = (c: string) => `XLOOKUP(A110:A159, Drivers!$A$2:$A$51, Drivers!$${c}$2:$${c}$51)`;
+// change in the target per 1 USD of the driver, taken as linear
+const perDollar = `${driver("H")}/${driver("I")}`;
 
 /** Cells written once by setup. */
 export const CONTENT: [string, (string | number | boolean)[][]][] = [
-  ["Settings!A1:B4", [["Wallet (public key)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet (read only)", "testnet"], ["Orders network", "Testnet"]]],
+  ["Settings!A1:B4", [["Wallets (public keys, comma separated; orders use the first)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet (read only)", "testnet"], ["Orders network", "Testnet"]]],
   ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell (or none)", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
   ["Orders!A1:S1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit"]]],
   ["Audit!A1:B1", [["re-verify all", false]]],
@@ -89,12 +95,23 @@ export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["_caltab!A4:Y4", [["market", "mark", "index", "price time", "funding %", "interval h", "next funding", "status", "", "wallet", "subaccount", "market", "size", "entry", "mark", "uPnL", "initial margin", "liq price", "liq distance %", "", "wallet", "subaccount", "effective collateral", "initial margin", "margin use %"]]],
   ["Risk!A4:B4", [["Positions from", "=Settings!B3"]]],
   ["Risk!C1", [['=IF(NOW()-$B$1>10/1440, "STALE: these numbers are older than 10 minutes, do not rely on them", "")']]],
-  ["Risk!A1:B3", [["Data as of (UTC)", "=_caltab!B1"], ["Margin use % (highest subaccount)", `=IF(NOW()-_caltab!$B$1>10/1440, "#N/A: stale", IF(COUNT(${col("Y", 104)}), MAX(${col("Y", 104)}), "#N/A: no account"))`], ["Funding per day USD (+ received)", '=IF(NOW()-_caltab!$B$1>10/1440, "#N/A: stale", IF(COUNT(J7:J106), SUM(J7:J106), "#N/A: no positions"))']]],
-  ["Risk!J5:T5", [["", "P&L at shock %", "", "", "", "weekend gap", "liq distance % after shock", "", "", "", ""]]],
-  // shock sizes are inputs; O6 is the weekend gap
-  ["Risk!A6:T6", [["subaccount", "market", "size", "entry", "mark", "uPnL", "initial margin", "liq price", "liq distance %", "funding/day", -10, -5, 5, 10, -8, "=K6", "=L6", "=M6", "=N6", "=O6"]]],
-  ["Risk!A7", [[`=IFNA(FILTER(_caltab!$K$5:$S$104, ${col("J", 104)}=Settings!$B$1, ${col("L", 104)}<>""), "")`]]],
-  ["Risk!J7", [[live(`-C7:C106*E7:E106*${lookup("E")}/100*24/${lookup("F")}`)]]],
-  ...shocks.map((c): [string, string[][]] => [`Risk!${c}7`, [[live(`C7:C106*E7:E106*${c}$6/100`)]]]),
-  ...after.map((c): [string, string[][]] => [`Risk!${c}7`, [[live(`IF(H7:H106="", "none", (H7:H106/(E7:E106*(1+${c}$6/100))-1)*100)`)]]]),
+  ["Risk!A1:B3", [
+    ["Data as of (UTC)", "=_caltab!B1"],
+    ["Margin use % (highest subaccount)", `=IF(${STALE_NA}, IF(${TESTNET}, "n/a on testnet", IF(COUNT(${col("Y", 104)}), MAX(${col("Y", 104)}), "#N/A: no account")))`],
+    ["Funding per day USD (+ received)", `=IF(${STALE_NA}, IF(COUNT(K7:K106), SUM(K7:K106), "#N/A: no positions"))`],
+  ]],
+  ["Risk!L5:Q5", [["P&L at shock %", "", "", "", "weekend gap", "liq distance % after shock"]]],
+  // shock sizes are inputs; P6 is the weekend gap
+  ["Risk!A6:U6", [["wallet", "subaccount", "market", "size", "entry", "mark", "uPnL", "initial margin", "liq price", "liq distance %", "funding/day", -10, -5, 5, 10, -8, "=L6", "=M6", "=N6", "=O6", "=P6"]]],
+  ["Risk!A7", [[`=ARRAYFORMULA(IFNA(LET(t, FILTER(_caltab!$J$5:$S$104, ${col("L", 104)}<>""), IF(t="", IF(${TESTNET}, "n/a on testnet", "none"), t)), ""))`]]],
+  ["Risk!K7", [[live(`-D7:D106*F7:F106*${lookup("E")}/100*24/${lookup("F")}`)]]],
+  ...pnl.map((c): [string, string[][]] => [`Risk!${c}7`, [[live(`D7:D106*F7:F106*${c}$6/100`)]]]),
+  ...after.map((c): [string, string[][]] => [`Risk!${c}7`, [[live(`IF(ISNUMBER(I7:I106), (I7:I106/(F7:F106*(1+${c}$6/100))-1)*100, I7:I106)`)]]]),
+  ["Risk!A108:Q108", [["Your drivers (continuous, sized): each shock moves the driver by that % of the market's mark", "", "", "", "", "", "", "", "", "", "", "change in your target", "", "", "", "", "net with the sized hedge"]]],
+  ["Risk!A109:E109", [["driver", "market", "hedge units", "mark", "target per $1"]]],
+  ["Risk!A110", [[`=IFNA(FILTER({Drivers!$A$2:$A$51, Drivers!$F$2:$F$51, Drivers!$K$2:$K$51}, Drivers!$C$2:$C$51="continuous", Drivers!$O$2:$O$51="ok"), "")`]]],
+  ["Risk!D110", [[driverRows(`XLOOKUP(B110:B159, ${MARKET}, ${col("B")})`)]]],
+  ["Risk!E110", [[driverRows(perDollar)]]],
+  ...pnl.map((c): [string, string[][]] => [`Risk!${c}110`, [[driverRows(`E110:E159*D110:D159*${c}$6/100`)]]]),
+  ...after.map((c): [string, string[][]] => [`Risk!${c}110`, [[driverRows(`(E110:E159+C110:C159)*D110:D159*${c}$6/100`)]]]),
 ];
