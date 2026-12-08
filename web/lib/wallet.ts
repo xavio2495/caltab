@@ -3,7 +3,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { api } from "@/lib/api";
+import { api, session } from "@/lib/api";
 
 type Wallet = {
   name: string;
@@ -47,10 +47,17 @@ export const useAddress = () => useSyncExternalStore(subscribe, () => sessionSto
 export async function signIn(wallet: Wallet) {
   const [account] = (await wallet.features["standard:connect"]!.connect()).accounts;
   if (!account) throw new Error("The wallet shared no account");
-  const message = await api.challenge(account.address);
+  const { message, ticket } = await api.challenge(account.address);
   const [{ signature }] = await wallet.features["solana:signMessage"]!.signMessage({ account, message: new TextEncoder().encode(message) });
-  await api.signIn(account.address, message, signature);
+  await api.verify(ticket, signature);
   keep(account.address);
 }
 
-export const signOut = () => keep("");
+export async function signOut(everywhere = false) {
+  await api.logout(everywhere);
+  keep("");
+}
+
+/** Drops the address kept here, once the service has already ended the session. */
+export const forget = () => keep("");
+session.ended = forget;

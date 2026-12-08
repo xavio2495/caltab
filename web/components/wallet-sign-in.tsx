@@ -14,7 +14,8 @@ export function WalletSignIn() {
     return (
       <p className="text-sm">
         Signed in as <span className="font-semibold tabular-nums">{short(address)}</span>.{" "}
-        <button onClick={signOut} className={link}>Sign out</button>
+        <button onClick={() => signOut().catch((e: Error) => setProblem(e.message))} className={link}>Sign out</button>{" "}
+        <span role="alert" className="text-destructive">{problem}</span>
       </p>
     );
   return (

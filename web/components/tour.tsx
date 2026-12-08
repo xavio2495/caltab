@@ -3,6 +3,7 @@
 // A short walk round the dashboard: a drawn pointer glides to each place and says what it is for.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { api } from "@/lib/api";
 import type { Section } from "@/components/app-sidebar";
 
 const DONE = "caltab.tour";
@@ -11,11 +12,11 @@ export const startTour = () => void window.dispatchEvent(new Event(START));
 
 const STOPS: { section: Section; target: string; text: string }[] = [
   { section: "connections", target: "nav-connections", text: "Start here: connect the tools you use." },
-  { section: "connections", target: "connections", text: "Each card says whether it is connected and how to do it." },
+  { section: "connections", target: "connections", text: "Add a sheet, calendar or Notion page here and see how each is doing." },
   { section: "limits", target: "nav-limits", text: "Cap what can be ordered." },
   { section: "limits", target: "limits", text: "Per order and per day, for every source." },
   { section: "quick", target: "nav-quick", text: "Quick trades are signed once and run with one tap." },
-  { section: "quick", target: "quick", text: "See each one, when it expires and its deposit." },
+  { section: "quick", target: "quick", text: "See each one, when it expires and how it stands." },
   { section: "orders", target: "nav-orders", text: "Everything you ordered, and what happened to it." },
   { section: "orders", target: "orders", text: "Status per order, with a log below." },
 ];
@@ -43,7 +44,7 @@ export function Tour() {
 
   useEffect(() => {
     window.addEventListener(START, start);
-    const first = localStorage.getItem(DONE) ? undefined : setTimeout(start, 600);
+    const first = localStorage.getItem(DONE) || (!api.sample && !sessionStorage.getItem("caltab.address")) ? undefined : setTimeout(start, 600);
     return () => {
       window.removeEventListener(START, start);
       clearTimeout(first);
