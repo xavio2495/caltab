@@ -28,8 +28,9 @@ test("PM streams the relay's odds, shows nulls empty, and stops asking when remo
   handlers.PM("POLY-1", invocation);
   await new Promise((done) => setImmediate(done));
   assert.ok(results[0] instanceof CellError);
-  assert.deepEqual(results[1][0].slice(0, 4), [0.4, "", "Q", "jupiter"]);
-  assert.equal(results[1][0][5], "live");
+  const [yes, no, status, question, time, source] = results[1][0];
+  assert.deepEqual([yes, no, status, question, source], [0.4, "", "live", "Q", "jupiter"]);
+  assert.equal(typeof time, "number");
   assert.deepEqual(asked, ["/v1/pm/POLY-1"]);
 
   // a failed read keeps the last answer
