@@ -248,12 +248,13 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         .filter((r) => r.mode === "tap")
         .map((r) => ({ ...r, status: status(r), key: key(r.id, r.tenant) })),
 
-    // Rows the watcher still has to follow.
+    // Rows the watcher still has to follow. Asked every second, so the choosing is done in the database
+    // and finished rows are never read. A bonded row is followed until its duty is finished on chain.
     active: () =>
-      bodies()
-        .map((x) => JSON.parse(x.body) as Stored)
-        // a bonded row is followed until its duty is finished on chain, even after it reads missed
-        .filter((r) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && r.mode === "sign") || (r.status === "missed" && (r.duty?.state === "open" || r.duty?.state === "spent"))),
+      (db.prepare(`${READ} AND (json_extract(body, '$.status') IN ('signed', 'sent')
+        OR (json_extract(body, '$.status') = 'pending' AND json_extract(body, '$.mode') = 'sign')
+        OR (json_extract(body, '$.status') = 'missed' AND json_extract(body, '$.duty.state') IN ('open', 'spent')))`).all(tenant) as { body: string }[])
+        .map((x) => JSON.parse(x.body) as Stored),
 
     // Applies a change only if the row has not moved on, or been rewritten, since it was read.
     save(id: string, from: string, change: Partial<Stored>, version?: number, of?: string) {

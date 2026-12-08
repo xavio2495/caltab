@@ -42,6 +42,7 @@ export function openDb(file: string, home = "") {
     } else db.exec(`ALTER TABLE ${table} ADD COLUMN tenant TEXT NOT NULL DEFAULT ''`);
   }
   for (const [table, shape] of Object.entries(TABLES)) db.exec(`CREATE TABLE IF NOT EXISTS ${table} (${shape})`);
+  db.exec("CREATE INDEX IF NOT EXISTS rows_status ON rows (json_extract(body, '$.status'))");
   db.exec("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS joins (ip TEXT NOT NULL, at INTEGER NOT NULL)");
   if (home) for (const table of Object.keys(TABLES)) db.prepare(`UPDATE OR IGNORE ${table} SET tenant = ? WHERE tenant = ''`).run(home);

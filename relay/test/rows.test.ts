@@ -1,3 +1,4 @@
+import { openDb } from "../src/db.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -81,4 +82,16 @@ test("a change made from a stale read is dropped", () => {
   assert.equal(rows.save("0123456789ab", "pending", { status: "signed" }, read.v), false);
   assert.equal(rows.get("0123456789ab")!.status, "pending");
   assert.equal(rows.save("0123456789ab", "pending", { status: "signed" }, rows.get("0123456789ab")!.v), true);
+});
+
+test("the watcher is given only the rows it still has to follow, found by the database", () => {
+  const db = openDb(":memory:");
+  const rows = rowStore(db, "s".repeat(32), "", 5);
+  const put = (id: string, body: object) => db.prepare("INSERT INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify({ id, notAfter: 0, ...body }));
+  for (const [id, body] of Object.entries({
+    a: { status: "signed", mode: "presigned" }, b: { status: "sent", mode: "tap" }, c: { status: "pending", mode: "sign" },
+    d: { status: "missed", mode: "bonded", duty: { state: "open" } }, e: { status: "missed", mode: "bonded", duty: { state: "spent" } },
+    f: { status: "pending", mode: "presigned" }, g: { status: "filled", mode: "sign" }, h: { status: "missed", mode: "bonded", duty: { state: "released" } }, i: { status: "missed", mode: "sign" },
+  })) put(id, body);
+  assert.deepEqual(rows.active().map((r) => r.id).sort(), ["a", "b", "c", "d", "e"]);
 });
