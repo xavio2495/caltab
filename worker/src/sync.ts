@@ -144,14 +144,14 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   }
   await s.set(writes);
 
-  // what "hedge <driver>" can refer to: the Drivers tab, then the Model tab
+  // what "hedge <driver>" can refer to; a name in both places means the Drivers tab, as in Excel
   const offsets = new Map<string, { market: string; units: number | null; status: string }>();
   const flipped = writes.find(([range]) => range === L.hedges)?.[1] ?? [];
   rows.forEach((r, i) => {
     const d = driverOf(r);
     if (d.name) offsets.set(key(d.name), { market: d.market, units: flipped[i]?.[0] as number, status: String(flipped[i]?.[4] ?? "") });
   });
-  for (const h of await modelTab(s, state.markets, relay)) offsets.set(key(h.driver), h);
+  for (const h of await modelTab(s, state.markets, relay)) if (!offsets.has(key(h.driver))) offsets.set(key(h.driver), h);
   state.hedges = offsets;
 
   await placeHedges(s, state.markets, Date.now());
