@@ -1,8 +1,8 @@
-// Sheets REST calls as the worker's service account. No key file: Cloud Run uses the
+// Sheets and Calendar REST calls as the worker's service account. No key file: Cloud Run uses the
 // attached identity, a laptop impersonates it through gcloud. Tokens are never logged.
 import { execFileSync } from "node:child_process";
 
-const SCOPES = "https://www.googleapis.com/auth/spreadsheets";
+const SCOPES = "https://www.googleapis.com/auth/spreadsheets,https://www.googleapis.com/auth/calendar.events";
 let cached = { token: "", until: 0 };
 
 async function token() {
@@ -28,21 +28,32 @@ async function token() {
 export type Cell = string | number | boolean;
 export type Write = [range: string, values: Cell[][]];
 
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export async function api(method: string, url: string, body?: unknown): Promise<any> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, {
+      method,
+      headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (res.ok) return res.status === 204 ? null : res.json();
+    // Quotas refill every minute.
+    if (res.status !== 429 || attempt === 6) throw new ApiError(res.status, `google ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    await new Promise((done) => setTimeout(done, Math.min(2 ** attempt, 30) * 1000));
+  }
+}
+
 export function sheets(id: string) {
-  const call = async (path: string, body?: unknown): Promise<any> => {
-    for (let attempt = 0; ; attempt++) {
-      const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}${path}`, {
-        method: body ? "POST" : "GET",
-        headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json" },
-        body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (res.ok) return res.json();
-      // The quota (60 reads and 60 writes a minute) refills every minute.
-      if (res.status !== 429 || attempt === 6) throw new Error(`sheets ${res.status}: ${(await res.text()).slice(0, 300)}`);
-      await new Promise((done) => setTimeout(done, Math.min(2 ** attempt, 30) * 1000));
-    }
-  };
+  const call = (path: string, body?: unknown) =>
+    api(body ? "POST" : "GET", `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}${path}`, body);
   return {
     async get(ranges: string[], render: "UNFORMATTED_VALUE" | "FORMULA" = "UNFORMATTED_VALUE"): Promise<Cell[][][]> {
       const query = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join("&");

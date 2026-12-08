@@ -1,0 +1,69 @@
+// Mirrors order rows into the user's calendar. Events carry an action code and a link only,
+// have no attendees, and nothing is ever read back from them.
+import { api, ApiError } from "./google.ts";
+
+export type Action = { id: string; status: string; link: string; notBefore: number; notAfter: number };
+
+/** Shorter windows are too tight for a calendar reminder. */
+const MIN_WINDOW_MS = 15 * 60_000;
+const PREFIX: Record<string, string> = { filled: "[FILLED] ", missed: "[MISSED] ", cancelled: "[CANCELLED] " };
+
+export type Calendar = ReturnType<typeof calendar>;
+
+export function calendar(calendarId: string, call = api) {
+  const events = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
+  return {
+    async list() {
+      const out: any[] = [];
+      let page = "";
+      do {
+        const res = await call("GET", `${events}?privateExtendedProperty=caltab%3D1&maxResults=2500${page && `&pageToken=${page}`}`);
+        out.push(...res.items);
+        page = res.nextPageToken ?? "";
+      } while (page);
+      return out;
+    },
+    async put(event: { id: string }) {
+      try {
+        await call("POST", events, event);
+      } catch (e) {
+        // the id exists already, possibly as a deleted event: overwrite revives it
+        if ((e as ApiError).status !== 409) throw e;
+        await call("PUT", `${events}/${event.id}`, event);
+      }
+    },
+    remove: (id: string) => call("DELETE", `${events}/${id}`),
+  };
+}
+
+const eventFor = (a: Action) => ({
+  id: `ca1${a.id}`,
+  status: "confirmed",
+  summary: `${PREFIX[a.status] ?? ""}Caltab action ${a.id.slice(0, 4)} due`,
+  description: a.link,
+  start: { dateTime: new Date(a.notBefore).toISOString() },
+  end: { dateTime: new Date(a.notAfter).toISOString() },
+  // reminders are per person, so the user's own calendar defaults apply
+  reminders: { useDefault: true },
+  transparency: "transparent",
+  extendedProperties: { private: { caltab: "1" } },
+});
+
+const same = (a: ReturnType<typeof eventFor>, b: any) =>
+  a.summary === b.summary &&
+  a.description === b.description &&
+  Date.parse(a.start.dateTime) === Date.parse(b.start?.dateTime) &&
+  Date.parse(a.end.dateTime) === Date.parse(b.end?.dateTime);
+
+/** `actions` must be the complete set: events without one are deleted. */
+export async function mirror(cal: Calendar, actions: Action[]) {
+  const existing = new Map((await cal.list()).map((e) => [e.id, e]));
+  for (const a of actions) {
+    if (a.notAfter - a.notBefore < MIN_WINDOW_MS) continue;
+    const event = eventFor(a);
+    const old = existing.get(event.id);
+    existing.delete(event.id);
+    if (!old || !same(event, old)) await cal.put(event);
+  }
+  for (const id of existing.keys()) await cal.remove(id);
+}
