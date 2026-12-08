@@ -1,0 +1,47 @@
+{
+ "exchange": {
+  "programId": "EtrnLzgbS7nMMy5fbD42kXiUzGg8XQzJ972Xtk1cjWih",
+  "globalConfig": "2zskx2iyCvb6Stg7RBZkt1f6MrF4dpYtMG3yMvKwqtUZ",
+  "perpAssetMap": "2nHGAaEw3D5dd4hVueaUNoygkQFmoeKqRQWnSPqSMFUC",
+  "globalTraderIndex": [
+   "HCrPXLByGqRh2szQi3gj7oRdRVBNi1gccAyn4CQCT3HK"
+  ],
+  "activeTraderBuffer": [
+   "2U32rSzzrQS3eVmGHsnbw5kcqKF3wQXpHGd3hMq5YJok"
+  ]
+ },
+ "markets": [
+  {
+   "symbol": "SOL",
+   "marketPubkey": "71Si24E4uc3oCaPbPZTozC1ptSNNqygjjebxSmErSsC2",
+   "splinePubkey": "EVhkquLbfm5rDRXtZu9FoyDSXX5mYq2EYU6yD8zfKEqM",
+   "tickSize": 100,
+   "baseLotsDecimals": 2,
+   "marketStatus": "active"
+  },
+  {
+   "symbol": "SPY",
+   "marketPubkey": "FbkK74mnwf51gyccTJxDLWQNw9yN3Ff8jsUXUCEw4LPZ",
+   "splinePubkey": "57RbXMGfTw9cLu4rYLbiGzymPee2G1s46cEwG9Grw7Fk",
+   "tickSize": 10,
+   "baseLotsDecimals": 3,
+   "marketStatus": "active"
+  },
+  {
+   "symbol": "GOLD",
+   "marketPubkey": "7B7hDscDNBGFpNGypFygoiANCpdM3JR2PY3JbvPvQtmk",
+   "splinePubkey": "4Xf7mkyTyWfiWnRo4oHjfwopSF46aLk8XciWotfG8voB",
+   "tickSize": 100,
+   "baseLotsDecimals": 3,
+   "marketStatus": "active"
+  },
+  {
+   "symbol": "EURUSD",
+   "marketPubkey": "4Wt8wEQ1Th77qQfSjzq81xMTZcqwDpefompfhg7rZHpg",
+   "splinePubkey": "HyXSUMg1mG4n8UGGg4x2FJAQYPpTpNtQJGELy83peyic",
+   "tickSize": 1,
+   "baseLotsDecimals": 1,
+   "marketStatus": "active"
+  }
+ ]
+}
