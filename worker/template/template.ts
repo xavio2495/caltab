@@ -17,6 +17,8 @@ export const LAYOUT = {
   orderStates: "Orders!K2:R101",
   estimates: "Orders!S2:S101",
   known: "_caltab!AH1",
+  oddsIds: "Odds!A2:A51",
+  odds: "Odds!B2:F51",
   reverify: "Audit!B1",
   audit: "Audit!A3:H1000",
   meta: "_caltab!B1",
@@ -28,7 +30,7 @@ export const LAYOUT = {
 /** Size of each tab the worker owns: every range it reads or writes must fit. */
 export const GRID = { rowCount: 1000, columnCount: 40 };
 
-export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring"];
+export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds"];
 
 const MARKET = "_caltab!$A$5:$A$304";
 const STALE = 'NOW()-_caltab!$B$1>10/1440, "#N/A: data older than 10 minutes"';
@@ -68,6 +70,12 @@ export const NAMED_FUNCTIONS = [
     formula: `=ARRAYFORMULA(IF(${STALE}, LET(val, IFNA(FILTER(${col("S", 104)}, ${col("J", 104)}=wallet, ${col("L", 104)}=market), ""), IF(INDEX(val, 1)="", "#N/A: no liquidation price", val))))`,
   },
   {
+    name: "PM",
+    args: ["id"],
+    description: "Prediction-market odds, read only: yes, no, status, question, time (UTC)",
+    formula: `=ARRAYFORMULA(IF(${STALE}, IF(ISNA(XMATCH(id, Odds!$A$2:$A$51)), "#N/A: add the id to the Odds tab", LET(line, XMATCH(id, Odds!$A$2:$A$51), state, INDEX(Odds!$B$2:$B$51, line), val, INDEX(Odds!$C$2:$C$51, line), IF(val="", "#N/A: no price, "&IF(state="", "not read yet", state), HSTACK(val, INDEX(Odds!$D$2:$D$51, line), state, INDEX(Odds!$E$2:$E$51, line), INDEX(Odds!$F$2:$F$51, line)))))))`,
+  },
+  {
     name: "HEDGE",
     args: ["driver"],
     description: "Units (+ buy, - sell), notional USD, average fill, residual swing",
@@ -96,6 +104,7 @@ export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell (or none)", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
   ["Orders!A1:T1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit", "recurring line"]]],
   ["Recurring!A1:O1", [["line id", "market", "action (reduce/buy/sell/target)", "amount (reduce %, units, or target position)", "every (daily, mon..sun)", "time (UTC)", "window minutes", "create minutes before", "limit % past the mark (max 2)", "mode (sign/presigned)", "cap units", "on", "last period (UTC)", "last order id", "status"]]],
+  ["Odds!A1:F1", [["market id (PREDICT address or Jupiter marketId)", "status", "yes", "no", "question", "read at (UTC)"]]],
   ["Audit!A1:B1", [["re-verify all", false]]],
   ["Audit!A2:H2", [["row id", "verdict", "market", "side", "units", "limit", "transaction", "receipt"]]],
   ["_caltab!A1", [["as of (UTC)"]]],
