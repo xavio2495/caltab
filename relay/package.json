@@ -2,9 +2,19 @@
   "name": "caltab-relay",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node --dns-result-order=ipv4first src/server.ts",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "test:validator": "scripts/validator-test.sh"
+  },
+  "dependencies": {
+    "@ellipsis-labs/rise": "^0.14.1",
+    "@solana-program/memo": "^0.16.0",
+    "@solana-program/system": "^0.16.0",
+    "@solana/kit": "^8.6.0",
+    "lighthouse-sdk": "^3.0.0"
   }
 }
