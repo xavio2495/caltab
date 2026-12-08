@@ -5,6 +5,13 @@
 //! could open a duty, withhold the order and collect. Without the second, a user could run their own
 //! order early and collect. And `land` never fails on timing: a durable-nonce transaction that fails
 //! still spends the nonce, so a keeper could otherwise destroy the order early and owe nothing.
+//!
+//! Two things the program cannot see, and its operator must handle:
+//! - A nonce account's authority can be moved away and back without changing its value. While it is away
+//!   the order cannot run and anyone may `release` the duty; if nobody does before it is moved back, a
+//!   "never sent" claim succeeds. So the keeper's operator watches every bonded nonce account.
+//! - If the venue refuses the order inside its window, the transaction fails: the nonce is spent, nothing
+//!   is recorded, no payout is owed, and the user has lost the fee.
 
 use solana_program::{
     account_info::AccountInfo, clock::Clock, entrypoint, entrypoint::ProgramResult, hash::hashv,
@@ -15,7 +22,7 @@ use solana_program::{
 
 entrypoint!(process);
 
-const POOL_LEN: usize = 64; // keeper, max_payout, fee, max_reserved, reserved
+const POOL_LEN: usize = 96; // keeper, max_payout, fee, max_reserved, reserved, venue
 const DUTY_LEN: usize = 209;
 const MIN_SLA: i64 = 30;
 const MAX_SLA: i64 = 3600;
@@ -132,19 +139,21 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
     match tag {
         // init_pool(max_payout, fee, max_reserved)
         0 => {
-            let [keeper, pool, system] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+            let [keeper, pool, system, venue] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
             signer(keeper)?;
             if data.len() != 24 {
                 return Err(ProgramError::InvalidInstructionData);
             }
-            let (address, bump) = Pubkey::find_program_address(&[b"pool", keeper.key.as_ref()], program);
+            // one pool per venue: orders bonded here can only call that program
+            let (address, bump) = Pubkey::find_program_address(&[b"pool", keeper.key.as_ref(), venue.key.as_ref()], program);
             if address != *pool.key {
                 return Err(ProgramError::InvalidSeeds);
             }
-            create(keeper, pool, system, program, POOL_LEN, &[b"pool", keeper.key.as_ref(), &[bump]])?;
+            create(keeper, pool, system, program, POOL_LEN, &[b"pool", keeper.key.as_ref(), venue.key.as_ref(), &[bump]])?;
             let mut p = pool.try_borrow_mut_data()?;
             put(&mut p, 0, keeper.key.as_ref());
             put(&mut p, 32, data);
+            put(&mut p, 64, venue.key.as_ref());
             Ok(())
         }
         // withdraw(amount): only what no open duty has reserved
@@ -218,6 +227,10 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             load(program, duty, pool)?;
             if key_at(&pool.try_borrow_data()?, 0) != *keeper.key {
                 return Err(Refused::NotKeeper.into());
+            }
+            // the pool's venue and nothing else, so no order can call back here or fake a fill record
+            if key_at(&pool.try_borrow_data()?, 64) != *venue.key {
+                return Err(Refused::NotTheOrder.into());
             }
             let (instant, sla, payout) = {
                 let d = duty.try_borrow_data()?;

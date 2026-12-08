@@ -180,7 +180,7 @@ export function relay(
     if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
     if (row.mode === "sign") return refundStep(row);
     const nonceAccount = await nonceAddress(row.wallet, row.id);
-    const bond = row.mode === "bonded" && bonded ? { program: bonded.program, keeper: bonded.keeper, payout: row.duty?.payout ?? bonded.payout } : undefined;
+    const bond = row.mode === "bonded" && bonded ? { program: bonded.program, keeper: bonded.keeper, venue: bonded.venue, payout: row.duty?.payout ?? bonded.payout } : undefined;
     const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue, nonceAccount, ...(bond && { bond, nonce: row.signed?.nonce }) };
     const open = row.status === "pending" && Date.now() / 1000 < row.notAfter;
     const live = row.status === "signed" || row.status === "sent";
@@ -191,7 +191,7 @@ export function relay(
     // a payout comes first: returning the deposit would destroy the proof that the order was never sent
     if (bond && !live && !open && row.duty && row.signed && (await claimable(row))) return { ...base, ...latest, step: "claim" as const };
     if (bond && open && account.exists) {
-      const pool = await rpc.getAccountInfo(await poolAddress(bond.program as Address, bond.keeper as Address), { encoding: "base64", commitment: "confirmed" }).send();
+      const pool = await rpc.getAccountInfo(await poolAddress(bond.program as Address, bond.keeper as Address, bond.venue as Address), { encoding: "base64", commitment: "confirmed" }).send();
       if (!pool.value) throw new RowError(409, "the keeper has no bond pool");
       const fee = readPool(getBase64Encoder().encode(pool.value.data[0]) as Uint8Array).fee;
       return { ...base, ...latest, step: "bond" as const, nonce: account.data.blockhash as string, feeLamports: String(fee) };
@@ -493,9 +493,10 @@ if (import.meta.main) {
       }
     : null;
   const { KEEPER_URL, KEEPER_TOKEN, KEEPER_ADDRESS, DUTY_PROGRAM } = process.env;
-  const bonded: Bonded | null = KEEPER_URL && KEEPER_TOKEN && KEEPER_ADDRESS && DUTY_PROGRAM
+  const bonded: Bonded | null = KEEPER_URL && KEEPER_TOKEN && KEEPER_ADDRESS && DUTY_PROGRAM && venue
     ? {
         program: DUTY_PROGRAM,
+        venue: venue.exchange.programId,
         keeper: KEEPER_ADDRESS,
         payout: process.env.KEEPER_PAYOUT_LAMPORTS || "20000000",
         ask: async (path, body) => {

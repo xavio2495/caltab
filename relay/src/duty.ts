@@ -19,15 +19,15 @@ const sr = (signer: TransactionSigner) => ({ address: signer.address, role: Acco
 const pda = async (program: Address, seeds: (string | Uint8Array)[]) => (await getProgramDerivedAddress({ programAddress: program, seeds: seeds as never }))[0];
 const bytes = (a: Address) => getAddressEncoder().encode(a) as Uint8Array;
 
-export const poolAddress = (program: Address, keeper: Address) => pda(program, ["pool", bytes(keeper)]);
+export const poolAddress = (program: Address, keeper: Address, venue: Address) => pda(program, ["pool", bytes(keeper), bytes(venue)]);
 export const dutyAddress = (program: Address, nonceAccount: Address, nonce: string) => pda(program, ["duty", bytes(nonceAccount), bytes(nonce as Address)]);
 
 // What a duty binds: the venue, the order's accounts and its bytes.
 export const orderHash = async (order: Instruction) =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", concat(bytes(order.programAddress), ...order.accounts!.map((a) => bytes(a.address)), order.data!)));
 
-export const initPool = (program: Address, keeper: TransactionSigner, pool: Address, t: { maxPayout: bigint; fee: bigint; maxReserved: bigint }) =>
-  ix(program, 0, [sw(keeper), w(pool), r(SYSTEM_PROGRAM_ADDRESS)], u64(t.maxPayout, t.fee, t.maxReserved));
+export const initPool = (program: Address, keeper: TransactionSigner, pool: Address, venue: Address, t: { maxPayout: bigint; fee: bigint; maxReserved: bigint }) =>
+  ix(program, 0, [sw(keeper), w(pool), r(SYSTEM_PROGRAM_ADDRESS), r(venue)], u64(t.maxPayout, t.fee, t.maxReserved));
 export const withdraw = (program: Address, keeper: TransactionSigner, pool: Address, amount: bigint) => ix(program, 1, [sw(keeper), w(pool)], u64(amount));
 export const openDuty = (
   program: Address,
@@ -45,7 +45,7 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
 
 export function readPool(data: Uint8Array) {
   const v = view(data);
-  return { keeper: getAddressDecoder().decode(data.subarray(0, 32)), maxPayout: v.getBigUint64(32, true), fee: v.getBigUint64(40, true), maxReserved: v.getBigUint64(48, true), reserved: v.getBigUint64(56, true) };
+  return { keeper: getAddressDecoder().decode(data.subarray(0, 32)), maxPayout: v.getBigUint64(32, true), fee: v.getBigUint64(40, true), maxReserved: v.getBigUint64(48, true), reserved: v.getBigUint64(56, true), venue: getAddressDecoder().decode(data.subarray(64, 96)) };
 }
 export function readDuty(data: Uint8Array) {
   const v = view(data);

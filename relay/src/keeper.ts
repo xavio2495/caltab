@@ -6,7 +6,13 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import {
   address,
+  appendTransactionMessageInstructions,
+  compileTransaction,
   createKeyPairSignerFromBytes,
+  createNoopSigner,
+  createTransactionMessage,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
   getSignatureFromTransaction,
@@ -19,8 +25,8 @@ import {
 import { fetchSysvarClock } from "@solana/sysvars";
 import { fetchMaybeNonce } from "@solana-program/system";
 import { accounts, carries, landTransaction, openTransaction, sla, type Bond } from "./bonded.ts";
-import { readDuty } from "./duty.ts";
-import type { Row, Venue } from "./order.ts";
+import { readDuty, release as releaseDuty } from "./duty.ts";
+import { orderInstruction, type Row, type Venue } from "./order.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
 import { nonceAddress } from "./steps.ts";
 
@@ -48,7 +54,7 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime }
 }) {
   if (token.length < 32) throw new Error("KEEPER_TOKEN must be at least 32 characters");
   const want = createHash("sha256").update(`Bearer ${token}`).digest();
-  const bond: Bond = { program, keeper: signer.address, payout: String(payout) };
+  const bond: Bond = { program, keeper: signer.address, payout: String(payout), venue: venue.exchange.programId };
   const clock = chainTime ?? (async () => Number((await fetchSysvarClock(rpc, { commitment: "confirmed" })).unixTimestamp));
 
   // Only these fields are read from the request, and the wallet's own nonce account is derived here.
@@ -66,14 +72,26 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime }
     return held.data.blockhash as string;
   };
 
+  // Simulated as it arrived, without our signature, so a signature leaves here only to be broadcast.
   async function send(tx: ReturnType<typeof decode>, force = false) {
-    const wire = getBase64EncodedWireTransaction(tx);
     if (!force) {
-      const { value } = await rpc.simulateTransaction(wire, { encoding: "base64", sigVerify: true, commitment: "confirmed" }).send();
+      const { value } = await rpc.simulateTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", sigVerify: false, commitment: "confirmed" }).send();
       if (value.err) throw new Refused(409, "simulation failed");
     }
-    await rpc.sendTransaction(wire, { encoding: "base64", skipPreflight: force, preflightCommitment: "confirmed" }).send();
-    return getSignatureFromTransaction(tx);
+    const signed = await partiallySignTransaction([signer.keyPair], tx);
+    await rpc.sendTransaction(getBase64EncodedWireTransaction(signed), { encoding: "base64", skipPreflight: force, preflightCommitment: "confirmed" }).send();
+    return getSignatureFromTransaction(signed);
+  }
+
+  // Would the venue take this order now? Its margin and market checks, with nothing signed.
+  async function venueTakes(row: Row) {
+    const message = setTransactionMessageLifetimeUsingBlockhash(
+      (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value,
+      setTransactionMessageFeePayerSigner(createNoopSigner(address(row.wallet)), createTransactionMessage({ version: 0 })),
+    );
+    const tx = compileTransaction(appendTransactionMessageInstructions([await orderInstruction(row, venue, true)], message));
+    const { value } = await rpc.simulateTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", sigVerify: false, commitment: "confirmed" }).send();
+    return !value.err;
   }
 
   // Accept a duty: the user's signed opening and signed order, both exactly what these terms give.
@@ -86,7 +104,8 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime }
     const expected = await openTransaction(row, venue, bond, nonceAccount, nonce, { blockhash: body.blockhash, lastValidBlockHeight: body.lastValidBlockHeight });
     if (!(await carries(open, expected, row.wallet))) throw new Refused(400, "not this order's opening, signed by its wallet");
     if (!(await carries(decode(body.landing), await landTransaction(row, venue, bond, nonceAccount, nonce), row.wallet))) throw new Refused(400, "not this order, signed by its wallet");
-    return { signature: await send(await partiallySignTransaction([signer.keyPair], open)) };
+    if (!(await venueTakes(row))) throw new Refused(409, "the venue would refuse this order now");
+    return { signature: await send(open) };
   }
 
   // Run the order, only while its window is open on the chain's clock.
@@ -102,10 +121,22 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime }
     const deadline = row.notBefore + sla(row);
     if (now < row.notBefore) throw new Refused(425, "the window has not opened");
     if (now > deadline) throw new Refused(409, "the window is over");
-    const signed = await partiallySignTransaction([signer.keyPair], landing);
     // An order that cannot run is sent anyway near the end: it fails and spends its nonce, so a user
     // cannot collect by making their own order fail.
-    return { signature: await send(signed, now >= deadline - FORCE) };
+    return { signature: await send(landing, now >= deadline - FORCE) };
+  }
+
+  // The user moved the nonce account away: the order cannot run, so the bond is released at once.
+  // Left alone, they could move it back after the window and claim.
+  async function release(body: any) {
+    const { row, nonceAccount } = await terms(body);
+    const { duty, pool } = await accounts(row, bond, nonceAccount, String(body.nonce));
+    const message = setTransactionMessageLifetimeUsingBlockhash(
+      (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value,
+      setTransactionMessageFeePayerSigner(createNoopSigner(signer.address), createTransactionMessage({ version: 0 })),
+    );
+    // the program refuses this unless the nonce really is gone from the user, or spent and the window over
+    return { signature: await send(compileTransaction(appendTransactionMessageInstructions([releaseDuty(address(program), duty, pool, nonceAccount)], message))) };
   }
 
   return createServer(async (req: IncomingMessage, res) => {
@@ -116,13 +147,14 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime }
     try {
       if (req.url === "/health") return reply(200, { ok: true, keeper: signer.address, program, payout: String(payout) });
       if (!timingSafeEqual(createHash("sha256").update(req.headers.authorization ?? "").digest(), want)) throw new Refused(401, "unauthorized");
-      if (req.method !== "POST" || (req.url !== "/accept" && req.url !== "/land")) throw new Refused(404, "not found");
+      const action = ({ "/accept": accept, "/land": run, "/release": release } as Record<string, (b: any) => Promise<unknown>>)[req.url ?? ""];
+      if (req.method !== "POST" || !action) throw new Refused(404, "not found");
       let text = "";
       for await (const chunk of req) {
         text += chunk;
         if (text.length > 8192) throw new Refused(400, "body too large");
       }
-      reply(200, await (req.url === "/accept" ? accept : run)(JSON.parse(text)));
+      reply(200, await action(JSON.parse(text)));
     } catch (e) {
       const err = e as Refused;
       if (!err.status) console.error(err.message);

@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   fetchNonce,
   getAdvanceNonceAccountInstruction,
+  getAuthorizeNonceAccountInstruction,
   getCreateAccountInstruction,
   getInitializeNonceAccountInstruction,
   getTransferSolInstruction,
@@ -503,9 +504,9 @@ test("bonded rows: the keeper accepts and runs the order; a stopped keeper leave
   // the keeper's own wallet and pool
   const keeperSigner = await generateKeyPairSigner();
   await confirmed(await rpc.requestAirdrop(keeperSigner.address, lamports(2_000_000_000n), { commitment: "confirmed" }).send());
-  const pool = await poolAddress(program, keeperSigner.address);
+  const pool = await poolAddress(program, keeperSigner.address, programId);
   const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
-  const init = pipe(createTransactionMessage({ version: 0 }), (m) => setTransactionMessageFeePayerSigner(keeperSigner, m), (m) => setTransactionMessageLifetimeUsingBlockhash(latest, m), (m) => appendTransactionMessageInstructions([initPool(program, keeperSigner, pool, { maxPayout: 50_000_000n, fee: 100_000n, maxReserved: 500_000_000n }), getTransferSolInstruction({ source: keeperSigner, destination: pool, amount: lamports(500_000_000n) })], m));
+  const init = pipe(createTransactionMessage({ version: 0 }), (m) => setTransactionMessageFeePayerSigner(keeperSigner, m), (m) => setTransactionMessageLifetimeUsingBlockhash(latest, m), (m) => appendTransactionMessageInstructions([initPool(program, keeperSigner, pool, programId, { maxPayout: 50_000_000n, fee: 100_000n, maxReserved: 500_000_000n }), getTransferSolInstruction({ source: keeperSigner, destination: pool, amount: lamports(500_000_000n) })], m));
   assert.equal((await send(await signTransactionMessageWithSigners(init))).err, null);
 
   const keeperToken = "k".repeat(32);
@@ -513,7 +514,7 @@ test("bonded rows: the keeper accepts and runs the order; a stopped keeper leave
   const keeperUrl = `http://127.0.0.1:${(service.address() as { port: number }).port}`;
   let stopped = false;
   const bonded = {
-    program, keeper: keeperSigner.address, payout: "20000000",
+    program, keeper: keeperSigner.address, payout: "20000000", venue: programId,
     ask: async (path: string, body: object) => {
       if (stopped && path === "/land") throw new Error("keeper is down");
       const res = await fetch(keeperUrl + path, { method: "POST", headers: { authorization: `Bearer ${keeperToken}` }, body: JSON.stringify(body) });
@@ -528,8 +529,8 @@ test("bonded rows: the keeper accepts and runs the order; a stopped keeper leave
   const auth = { authorization: `Bearer ${token}` };
 
   // what the signing page does for a bonded row: nonce account, then the bond and the order together
-  async function bondRow(id: string) {
-    const start = Number(await chainTime()) + 12;
+  async function bondRow(id: string, ahead = 12) {
+    const start = Number(await chainTime()) + ahead;
     const put = await fetch(`${base}/v1/rows/${id}`, { method: "PUT", headers: auth, body: JSON.stringify({ wallet: owner.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 300) * 1000, mode: "bonded", reduceOnly: false }) });
     assert.equal(put.status, 200, JSON.stringify(await put.clone().json()));
     const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
@@ -567,6 +568,15 @@ test("bonded rows: the keeper accepts and runs the order; a stopped keeper leave
   assert.deepEqual([row("b0b0b0b0b002").status, row("b0b0b0b0b002").duty!.state], ["missed", "open"]);
   // by the chain's own clock the window is still open, so no claim yet: only the deposit would be at stake
   assert.notEqual((await second.step()).step, "claim");
+
+  // D1: the user moves the nonce authority away before the window; the watcher releases at once
+  const third = await bondRow("b0b0b0b0b003", 120);
+  const nonceAccount = await nonceAddress(owner.address, "b0b0b0b0b003");
+  const other = await generateKeyPairSigner();
+  await sendNow([getAuthorizeNonceAccountInstruction({ nonceAccount, nonceAuthority: owner, newNonceAuthority: other.address })]);
+  await until("released", async () => (await tick(server.rows, rpc, venue, undefined, false, bonded), row("b0b0b0b0b003").status === "missed"));
+  assert.equal(row("b0b0b0b0b003").duty!.state, "released");
+  assert.ok(Number(await chainTime()) < third.start, "released before the window even opened");
   server.close();
   service.close();
 });

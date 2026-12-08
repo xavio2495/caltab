@@ -1,5 +1,5 @@
 // Creates the keeper's bond pool on devnet and tops it up. Run by hand with the keeper key.
-//   KEEPER_KEY_FILE=<key> DUTY_PROGRAM=<id> node scripts/keeper-pool.ts
+//   KEEPER_KEY_FILE=<key> DUTY_PROGRAM=<id> VENUE_FILE=venue/testnet.json node scripts/keeper-pool.ts
 import { readFileSync } from "node:fs";
 import {
   address, appendTransactionMessageInstructions, createKeyPairSignerFromBytes, createTransactionMessage, getBase64EncodedWireTransaction,
@@ -12,12 +12,13 @@ import { patientRpc } from "../src/rpc.ts";
 const rpc = patientRpc("https://api.devnet.solana.com"); // fixed: devnet only
 const keeper = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(process.env.KEEPER_KEY_FILE!, "utf8"))));
 const program = address(process.env.DUTY_PROGRAM!);
-const pool = await poolAddress(program, keeper.address);
+const venue = address(JSON.parse(readFileSync(process.env.VENUE_FILE!, "utf8")).exchange.programId);
+const pool = await poolAddress(program, keeper.address, venue);
 const exists = (await rpc.getAccountInfo(pool, { encoding: "base64" }).send()).value;
 const TARGET = 500_000_000n; // 0.5 SOL
 const { value: balance } = await rpc.getBalance(pool).send();
 const instructions = [
-  ...(exists ? [] : [initPool(program, keeper, pool, { maxPayout: 50_000_000n, fee: 100_000n, maxReserved: TARGET })]),
+  ...(exists ? [] : [initPool(program, keeper, pool, venue, { maxPayout: 50_000_000n, fee: 100_000n, maxReserved: TARGET })]),
   ...(balance < TARGET ? [getTransferSolInstruction({ source: keeper, destination: pool, amount: (TARGET - balance) as never })] : []),
 ];
 if (instructions.length) {

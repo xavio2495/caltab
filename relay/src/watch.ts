@@ -145,7 +145,7 @@ async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: n
 }
 
 // The relay's side of the keeper service: the address and terms it builds with, and the two requests.
-export type Bonded = Bond & { fee?: string; ask: (path: "/accept" | "/land", body: object) => Promise<{ signature: string }> };
+export type Bonded = Bond & { fee?: string; ask: (path: "/accept" | "/land" | "/release", body: object) => Promise<{ signature: string }> };
 
 export async function dutyState(rpc: Rpc<SolanaRpcApi>, account: string) {
   const { value } = await rpc.getAccountInfo(address(account), { encoding: "base64", commitment: "confirmed" }).send();
@@ -184,10 +184,17 @@ async function settle(row: Stored, rows: ReturnType<typeof rowStore>, rpc: Rpc<S
   if (duty.state !== "open") return save({ ...seen(duty.state), status: "missed" });
 
   const nonce = (await fetchAllMaybeNonce(rpc, [address(signed.nonceAccount)], { commitment: "confirmed" }))[0];
-  const held = nonce.exists && nonce.data.blockhash === signed.nonce;
+  // Watched from signing to the window's end: a nonce taken from the user means the order cannot run,
+  // and the bond must be released before it can be handed back and claimed against.
+  const theirs = nonce.exists && nonce.data.authority === row.wallet;
+  if (!theirs && now <= deadline) {
+    await bonded.ask("/release", { row, nonceAccount: signed.nonceAccount, nonce: signed.nonce }).catch((e: Error) => console.error(`row ${row.id}: release: ${e.message}`));
+    return;
+  }
+  const held = theirs && nonce.data.blockhash === signed.nonce;
   // never sent, or the venue refused it: closed once the window and a grace are over
   if (now > deadline + GRACE) return save({ ...seen(held ? "open" : "spent"), status: "missed" });
-  if (!held || now > deadline) return;
+  if (!held || now < row.notBefore || now > deadline) return;
   const answer = await bonded.ask("/land", { row, nonceAccount: signed.nonceAccount, landing: signed.wire }).catch((e: Error) => {
     console.error(`row ${row.id}: keeper: ${e.message}`);
     return null;
@@ -204,8 +211,8 @@ export async function tick(
   scanWallets = true,
   bonded: Bonded | null = null,
 ) {
-  const all = rows.active().filter((r) => now >= r.notBefore);
-  const due = all.filter((r) => r.mode !== "bonded");
+  const all = rows.active();
+  const due = all.filter((r) => r.mode !== "bonded" && now >= r.notBefore);
   // a bonded order goes out through its keeper, and its duty account says what happened
   if (bonded) await Promise.all(all.filter((r) => r.mode === "bonded").map((row) => settle(row, rows, rpc, venue, now, bonded).catch((e) => console.error(`row ${row.id}: ${e.message}`))));
   const signed = due.filter((r) => r.status !== "pending");

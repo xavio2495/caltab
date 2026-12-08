@@ -20,7 +20,7 @@ import {
 import { cancel, claim, dutyAddress, land, openDuty, orderHash, poolAddress } from "./duty.ts";
 import { orderInstruction, type Row, type Venue } from "./order.ts";
 
-export type Bond = { program: string; keeper: string; payout: string }; // lamports
+export type Bond = { program: string; keeper: string; payout: string; venue: string }; // lamports; venue program
 export type Latest = { blockhash: string; lastValidBlockHeight: string | bigint };
 
 const MAX_SLA = 3600;
@@ -29,7 +29,7 @@ export const sla = (row: Row) => Math.min(row.notAfter - row.notBefore, MAX_SLA)
 
 export async function accounts(row: Row, bond: Bond, nonceAccount: Address, nonce: string) {
   const program = address(bond.program);
-  return { program, keeper: address(bond.keeper), pool: await poolAddress(program, address(bond.keeper)), duty: await dutyAddress(program, nonceAccount, nonce) };
+  return { program, keeper: address(bond.keeper), pool: await poolAddress(program, address(bond.keeper), address(bond.venue)), duty: await dutyAddress(program, nonceAccount, nonce) };
 }
 
 const onBlockhash = (payer: string, latest: Latest, instructions: Instruction[]) => {

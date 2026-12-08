@@ -6,7 +6,7 @@ import {
   address, appendTransactionMessageInstructions, compileTransaction, createTransactionMessage, generateKeyPairSigner, partiallySignTransaction,
   setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash, setTransactionMessageLifetimeUsingDurableNonce, type Address, type Instruction,
 } from "@solana/kit";
-import { getAdvanceNonceAccountInstruction, getCreateAccountInstruction, getInitializeNonceAccountInstruction, getNonceDecoder, getTransferSolInstruction, getWithdrawNonceAccountInstruction, SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import { getAdvanceNonceAccountInstruction, getAuthorizeNonceAccountInstruction, getCreateAccountInstruction, getInitializeNonceAccountInstruction, getNonceDecoder, getTransferSolInstruction, getWithdrawNonceAccountInstruction, SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import * as duty from "../src/duty.ts";
 
 const so = (n: string) => `${process.env.PROGRAMS}/${n}.so`;
@@ -70,9 +70,10 @@ async function world() {
       orderPacket: buildMarketOrderPacketFromMarketParams({ side: Side.Bid, baseUnits: units, priceLimitUsd: limit, minBaseUnitsToFill: 0, minQuoteLotsToFill: 0n as never, ...extra }, { tickSize: Number(sol.tickSize), baseLotsDecimals: sol.baseLotDecimals }),
     } as never) as unknown as Instruction;
 
-  const pool = await duty.poolAddress(program, keeper.address);
-  await ok([duty.initPool(program, keeper, pool, { maxPayout: P, fee: F, maxReserved: 20n * P }), getTransferSolInstruction({ source: keeper, destination: pool, amount: (10n * P) as never })]);
-  const rent = BigInt(vm.minimumBalanceForRentExemption(64n));
+  const venueProgram = keys.programId as Address;
+  const pool = await duty.poolAddress(program, keeper.address, venueProgram);
+  await ok([duty.initPool(program, keeper, pool, venueProgram, { maxPayout: P, fee: F, maxReserved: 20n * P }), getTransferSolInstruction({ source: keeper, destination: pool, amount: (10n * P) as never })]);
+  const rent = BigInt(vm.minimumBalanceForRentExemption(96n));
   const reserved = () => duty.readPool(vm.getAccount(pool).data).reserved;
   // the pool always holds every reservation
   const covered = () => assert.ok(reserved() <= lamports(pool) - rent, "reserved more than the pool holds");
@@ -203,7 +204,7 @@ test("neither side can cheat the other", async () => {
   w.at(b.instant + 1n);
   await w.no([duty.land(w.program, { keeper: w.keeper, user: w.user, pool: w.pool, duty: b.account, order: w.order("2") })], [w.keeper, w.user], /0x5/);
   // reserved money stays; free money can leave
-  const rent = BigInt(w.vm.minimumBalanceForRentExemption(64n));
+  const rent = BigInt(w.vm.minimumBalanceForRentExemption(96n));
   const free = w.lamports(w.pool) - rent - w.reserved();
   await w.no([duty.withdraw(w.program, w.keeper, w.pool, free + 1n)], [w.keeper], /0x8/);
   await w.no([duty.withdraw(w.program, w.stranger, w.pool, 1n)], [w.stranger], /0x1/);
@@ -220,7 +221,7 @@ test("the pool invariant holds under random sequences", async () => {
   const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
   const open: Awaited<ReturnType<typeof w.bond>>[] = [];
   const counts: Record<string, number> = {};
-  const rent = BigInt(w.vm.minimumBalanceForRentExemption(64n));
+  const rent = BigInt(w.vm.minimumBalanceForRentExemption(96n));
   for (let step = 0; step < 400; step++) {
     const what = ["bond", "land", "claim", "release", "cancel", "withdraw", "time", "fund", "abandon"][rand(9)];
     const b = open[rand(open.length || 1)];
@@ -247,4 +248,36 @@ test("the pool invariant holds under random sequences", async () => {
   }
   console.log("done:", JSON.stringify(counts));
   assert.ok(["bond", "land", "claim", "release", "cancel", "withdraw"].every((k) => counts[k]), `not every action happened: ${JSON.stringify(counts)}`);
+});
+
+// charlie's D1: the authority moved away and back leaves the nonce value, so "never sent" looks true
+test("moving the nonce authority away and back wins a claim only if nobody releases meanwhile", async () => {
+  const w = await world();
+  const away = async (b: any, from: any, to: Address) => {
+    w.vm.expireBlockhash();
+    await w.ok([getAuthorizeNonceAccountInstruction({ nonceAccount: b.nonceAccount, nonceAuthority: from, newNonceAuthority: to })], [w.keeper, from]);
+  };
+  for (const defended of [false, true]) {
+    const b = await w.bond(w.order("1"), { instant: w.now() + 100n });
+    await away(b, w.user, w.stranger.address);
+    w.at(b.instant + 1n);
+    assert.ok(!w.submit(b.landing).ok, "the order cannot run while the authority is away");
+    if (defended) await w.ok([duty.release(w.program, b.account, w.pool, b.nonceAccount)], [w.stranger]);
+    w.at(b.instant + b.sla + 1n);
+    await away(b, w.stranger, w.user.address);
+    assert.equal(b.value(), b.nonce);
+    const claim = await w.send([b.claim()], [w.stranger]);
+    assert.equal(claim.ok, !defended, claim.why);
+    assert.equal(b.state().state, defended ? "released" : "claimed");
+    w.covered();
+  }
+});
+
+test("an order for any other program than the pool's venue is refused", async () => {
+  const w = await world();
+  const b = await w.bond({ ...w.order("1"), programAddress: SYSTEM_PROGRAM_ADDRESS });
+  w.at(b.instant + 1n);
+  const r = w.submit(b.landing);
+  assert.ok(!r.ok);
+  assert.match(r.why, /0x5/);
 });
