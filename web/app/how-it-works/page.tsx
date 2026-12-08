@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { SetupChooser } from "@/components/setup-chooser";
 import { Page } from "@/components/site";
 import { buttonVariants } from "@/components/ui/button";
 
@@ -91,6 +92,10 @@ export default function HowItWorks() {
             </li>
           ))}
         </ol>
+      </section>
+      <section aria-labelledby="setup" className="space-y-6">
+        <h2 id="setup" className="text-center text-2xl font-semibold tracking-tight">Use only what you need</h2>
+        <SetupChooser />
       </section>
       <p className="text-center">
         <Link href="/get-started" className={buttonVariants({ size: "lg" })}>Get started</Link>

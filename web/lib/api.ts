@@ -34,6 +34,8 @@ export interface CaltabApi {
   watches(): Promise<Watch[]>;
   settings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
+  /** disconnects everything and removes what the service stores for this wallet */
+  deleteData(): Promise<void>;
 }
 
 const HOUR = 3_600_000;
@@ -74,6 +76,7 @@ function mock(): CaltabApi {
     ],
     settings: async () => settings,
     saveSettings: async (next) => void (settings = next),
+    deleteData: async () => {},
   };
 }
 

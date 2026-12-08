@@ -35,7 +35,7 @@ export function AppSidebar({ active }: { active: Section }) {
           <SidebarMenu className="gap-1">
             {SECTIONS.map(({ id, name, icon: Icon }) => (
               <SidebarMenuItem key={id}>
-                <SidebarMenuButton isActive={active === id} render={<a href={`#${id}`} aria-current={active === id ? "page" : undefined} />} onClick={() => setOpenMobile(false)}>
+                <SidebarMenuButton isActive={active === id} render={<a href={`#${id}`} data-tour={`nav-${id}`} aria-current={active === id ? "page" : undefined} />} onClick={() => setOpenMobile(false)}>
                   <Icon aria-hidden />
                   <span>{name}</span>
                 </SidebarMenuButton>
