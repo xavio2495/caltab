@@ -7,7 +7,7 @@ import { startTour } from "@/components/tour";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { WalletSignIn } from "@/components/wallet-sign-in";
-import { api, type AgentLimits, type Deleted, type Private } from "@/lib/api";
+import { api, type AgentLimits, type Deleted, type Private, type Settings } from "@/lib/api";
 import { forget, signOut, useAddress } from "@/lib/wallet";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +37,30 @@ function Agent({ value }: { value: AgentLimits }) {
       <Button type="submit">Save</Button>
       <p role="status">{said}</p>
     </form>
+  );
+}
+
+function Sheet({ value, reload }: { value: Settings; reload: () => void }) {
+  const [problem, setProblem] = useState("");
+  const save = (change: Partial<Settings>) => api.saveSettings({ ...value, ...change }).then(reload, (e: Error) => setProblem(e.message));
+  return (
+    <div className={box}>
+      <h2 className="text-base font-semibold">Your sheet and Notion page</h2>
+      <label className="flex items-center justify-between gap-4">
+        Show positions from
+        <select value={value.positions} onChange={(e) => save({ positions: e.target.value as Settings["positions"] })} className="rounded-3xl border bg-background px-3 py-2">
+          <option value="testnet">testnet</option>
+          <option value="mainnet">mainnet (read only)</option>
+        </select>
+      </label>
+      <label className="flex items-center justify-between gap-4">
+        Share model values with my AI
+        <input type="checkbox" checked={value.shareModelValues} onChange={(e) => save({ shareModelValues: e.target.checked })} className="size-5 accent-blue" />
+      </label>
+      <p className="text-muted-foreground">A value typed in your sheet&apos;s or Notion&apos;s Settings wins over this.</p>
+      <p className="text-muted-foreground">Existing sheets: clear Settings B5 to let this switch apply.</p>
+      <p role="alert" className="text-destructive">{problem}</p>
+    </div>
   );
 }
 
@@ -111,6 +135,7 @@ export function SettingsView() {
       <WalletSignIn />
       {(api.sample || address) && (
         <>
+          <Load read={api.settings}>{(value, reload) => <Sheet value={value} reload={reload} />}</Load>
           <Load read={api.agent}>{(value) => <Agent value={value} />}</Load>
           <div className={box}>
             <h2 className="text-base font-semibold">Private addresses</h2>
