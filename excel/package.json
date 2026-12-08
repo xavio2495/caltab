@@ -6,6 +6,10 @@
     "node": ">=24"
   },
   "scripts": {
+    "build": "node build.mjs",
+    "certs": "npx --yes office-addin-dev-certs install",
+    "prestart": "npm run build",
+    "start": "node serve.mjs",
     "test": "node --test test/*.test.ts"
   },
   "devDependencies": {

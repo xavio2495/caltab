@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { test } from "node:test";
+import { dist } from "../build.mjs";
+import { settings } from "../src/settings.ts";
+import { ready, setup, TABS } from "../src/setup.ts";
+import { fakeExcel } from "./fake-excel.ts";
+
+test("setup adds the tabs once and keeps what the user typed", async () => {
+  const x = fakeExcel(["Sheet1"]);
+  assert.equal(await ready(x), false);
+  await setup(x);
+  assert.equal(x.value("Orders!B1"), "market");
+  assert.ok(x.hidden.has("_caltab"));
+  assert.equal(await ready(x), true);
+  x.put("Settings!B1", "wallet");
+  await setup(x);
+  assert.equal(x.value("Settings!B1"), "wallet");
+});
+
+test("a user's own tab of the same name is never taken over", async () => {
+  const x = fakeExcel(TABS);
+  x.put("Orders!A1", "customer");
+  assert.equal(await ready(x), false);
+});
+
+test("the relay URL and token are checked before they are kept", () => {
+  const kept = new Map<string, string>();
+  const s = settings({ getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v) });
+  const token = "t".repeat(32);
+  assert.throws(() => s.save("http://relay.example.com", token), /https/);
+  assert.throws(() => s.save("nonsense", token), /https/);
+  assert.throws(() => s.save("https://relay.example.com", "short"), /32/);
+  assert.equal(kept.size, 0);
+  s.save("http://localhost:8787", token);
+  assert.deepEqual(s.load(), { url: "http://localhost:8787", token });
+});
+
+test("the build serves every file the manifest points at", async () => {
+  const dir = mkdtempSync(`${tmpdir()}/caltab-excel-`);
+  await dist(dir);
+  const built = readdirSync(dir);
+  const manifest = readFileSync(new URL("../manifest.xml", import.meta.url), "utf8");
+  for (const [, file] of manifest.matchAll(/https:\/\/localhost:3000\/([\w.-]+)/g)) assert.ok(built.includes(file), file);
+});
