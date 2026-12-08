@@ -9,6 +9,7 @@ import { parseIntent, understand, type Hedge, type Order, type Parsed } from "./
 import { intentId } from "./intents.ts";
 import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States } from "./orders-core.ts";
 import { limitPast, line, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
+import { share } from "./share.ts";
 import { MemoryRejected, type Answer, type AuditLine, type ModelCell, type ModelValue, type OrderView, type Published, type RecurringLine, type Settings, type Surface, type WatchSpec } from "./surface.ts";
 import { repeating } from "./titles.ts";
 import { CONDITIONS, holds, reading } from "./watches.ts";
@@ -238,6 +239,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     audit,
   };
   await surface.publish(published);
+  if (read) await share(relay, surface.name, state.asOf, settings?.shareValues === true, hedges);
   if (here) memory.pages = (await surface.orderPages()).filter((id) => states.get(id)?.status === "pending");
   // events are remembered only while it can still matter, so the memory does not grow for ever
   const old = (id: string) => FINISHED.includes(states.get(id)?.status) && !(fields(states.get(id))?.notAfter! >= now - 86_400_000);

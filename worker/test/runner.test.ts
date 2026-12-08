@@ -17,6 +17,7 @@ function world() {
   const relay: Relay = async (path, method = "GET", body: any) => {
     if (path.startsWith("/v1/state")) return { asOf: now, markets: { SOL: { mark: 58.8, index: 58.8, lotSize: 0.01, tickSizeUsd: 0.01, fundingRatePct: 0.001, nextFundingTime: now } }, account: { positions: [] } };
     if (path.startsWith("/v1/book/")) return book;
+    if (path.startsWith("/v1/hedges/")) return { stored: 0 };
     if (path === "/v1/rows") return { rows: [...rows.values()] };
     if (path === "/v1/watches") return { watches: [...watches.values()] };
     if (path.startsWith("/v1/watches/")) {

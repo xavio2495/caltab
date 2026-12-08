@@ -174,8 +174,8 @@ export function styleRequests(found: any[]): unknown[] {
 
   const settings = ids.get("Settings");
   if (settings !== undefined) {
-    cell(grid("Settings", 0, 4, 0), { textFormat: { bold: true } }, "userEnteredFormat.textFormat.bold");
-    out.push({ setDataValidation: { range: grid("Settings", 1, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });
+    cell(grid("Settings", 0, 5, 0), { textFormat: { bold: true } }, "userEnteredFormat.textFormat.bold");
+    for (const row of [1, 4]) out.push({ setDataValidation: { range: grid("Settings", row, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });
     out.push({ setDataValidation: { range: grid("Settings", 2, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: [{ userEnteredValue: "testnet" }, { userEnteredValue: "mainnet" }] }, strict: true, showCustomUi: true } } });
   }
   if (ids.has("Audit")) out.push({ setDataValidation: { range: grid("Audit", 0, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });

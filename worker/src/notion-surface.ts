@@ -77,8 +77,14 @@ export async function setupNotion(call: Call, page: string, secret: string): Pro
     }
   }
   // the two settings, marked so the empty values count until the owner types over them
-  const have = (await call("POST", `/data_sources/${sources.Settings}/query`, { page_size: 100 })).results.map((p: any) => str(p.properties.Name));
-  for (const [name, value] of [["Wallet", ""], ["Positions", "testnet"]]) {
+  const have: string[] = [];
+  let next = "";
+  do {
+    const list = await call("POST", `/data_sources/${sources.Settings}/query`, { page_size: 100, ...(next && { start_cursor: next }) });
+    have.push(...list.results.map((p: any) => str(p.properties.Name)));
+    next = list.has_more ? list.next_cursor : "";
+  } while (next);
+  for (const [name, value] of [["Wallet", ""], ["Positions", "testnet"], ["Share model values", "no"]]) {
     if (have.includes(name)) continue;
     const made = await call("POST", "/pages", { parent: { type: "data_source_id", data_source_id: sources.Settings }, properties: { Name: title(name), Value: rich(value) } });
     await call("PATCH", `/pages/${made.id}`, { properties: { Mark: rich(ownerMark(secret, made.id, JSON.stringify([name, value]))) } });
@@ -204,13 +210,14 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
       for (const page of await pages("Settings")) {
         const name = str(page.properties.Name);
         const value = str(page.properties.Value).trim();
-        if (name !== "Wallet" && name !== "Positions") continue;
+        if (name !== "Wallet" && name !== "Positions" && name !== "Share model values") continue;
         await typed("setting", page, [name, value]);
         values[name] = value;
       }
       return {
         wallets: (values.Wallet ?? "").split(",").map((w) => w.trim()).filter(Boolean),
         positions: values.Positions?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
+        ...(values["Share model values"]?.toLowerCase() === "yes" && { shareValues: true }),
       };
     },
 
