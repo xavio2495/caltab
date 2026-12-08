@@ -5,7 +5,7 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string };
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent" };
 
 // how long an offered transaction can still land: a little over a blockhash's life
 const OFFER_MS = 150_000;
@@ -37,11 +37,18 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     status: status(r),
     link: `${publicUrl}/r/${r.id}?k=${key(r.id)}`,
     fill: r.fill,
+    // an agent's draft is in no sheet yet, so its terms travel with it
+    ...(r.source && {
+      source: r.source, wallet: r.wallet, market: r.market, side: r.side, units: Number(r.units), limitPrice: Number(r.limit),
+      notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000, reduceOnly: r.reduceOnly,
+    }),
     // it ran on chain but its fill was not read: not the same as never sent
     ...(r.ran && r.status !== "filled" && { ran: true, account: r.account }),
   });
 
   return {
+    db,
+
     // For the pages a phone opens: the key in the link stands in for the relay token.
     open(id: string, k: string) {
       const want = Buffer.from(key(id));
@@ -60,7 +67,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         return { ...view(r), notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000 };
       }),
 
-    put(id: string, body: any, venue: Venue, mark: (market: string) => number) {
+    put(id: string, body: any, venue: Venue, mark: (market: string) => number, source?: "agent") {
       const old = load(id);
       if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
       if (old?.ran) throw new RowError(409, "this order has already run on chain; make a new row");
@@ -88,6 +95,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         status: "pending",
         fill: null,
         v: (old?.v ?? 0) + 1,
+        source: old?.source ?? source,
       };
       // an offered transaction carries the old terms, so they stay until it can no longer land
       if (old && (old.offeredUntil ?? 0) > Date.now()) {

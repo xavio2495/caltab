@@ -13,6 +13,8 @@ import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
 import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
+import { agentMay, checkAgent, drafts, type Agent } from "./agent.ts";
+import { watchStore } from "./watches.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { findFill, run } from "./watch.ts";
 import { account, markets } from "./state.ts";
@@ -46,13 +48,19 @@ export function relay(
     icsFeedVersion = "1",
     // requests a minute for one row's pages; each can cost the RPC the watcher also needs
     rowLimit = 120,
+    // a second, narrower token for an AI agent's tools
+    agent = null as Agent | null,
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
   const want = sha(`Bearer ${token}`);
+  if (agent) checkAgent(agent, token);
+  const wantAgent = agent && sha(`Bearer ${agent.token}`);
   if (builder) address(builder); // refuse to start with a malformed code
   const rows = rowStore(db, linkSecret, publicUrl, bandPct);
   const ics = icsFeed(linkSecret, publicUrl, rows.schedule, icsFeedVersion);
+  const agentDrafts = drafts(rows, agent);
+  const watches = watchStore(rows, agentDrafts);
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
   const cached = (path: string, ms: number) => {
@@ -235,14 +243,32 @@ export function relay(
     else if (++seen.count > rowLimit) throw new RowError(429, "too many requests for this order; try again in a minute");
   }
 
-  async function route(method: string, url: URL, req: IncomingMessage) {
+  const terms = async () => {
+    const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
+    return [v, (m: string) => stats.markets.find((s: any) => s.symbol === m)?.mark_price] as const;
+  };
+
+  async function route(method: string, url: URL, req: IncomingMessage, byAgent: boolean) {
+    if (byAgent && !agentMay(method, url.pathname)) throw new RowError(403, "not allowed for the agent token");
+    const watched = url.pathname.match(/^\/v1\/watches\/([0-9a-f]{12})(\/fired)?$/);
+    if (watched) {
+      const [, id, fired] = watched;
+      if (fired && method === "POST") {
+        const body = await json(req);
+        return watches.fired(id, body, ...(await terms()));
+      }
+      if (!fired && method === "PUT") return watches.put(id, await json(req), byAgent ? "mcp" : "sheet");
+      if (!fired && method === "DELETE") return watches.delete(id, byAgent ? "mcp" : "sheet");
+    }
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
     if (row && method === "DELETE") {
+      if (byAgent && rows.get(row[1])?.source !== "agent") throw new RowError(403, "an agent can only remove its own drafts");
       await holdsDeposit(row[1]);
       return rows.delete(row[1]);
     }
     if (row && method === "PUT") {
       const body = await json(req);
+      if (byAgent) return agentDrafts.put(row[1], body, ...(await terms()));
       const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
       await holdsDeposit(row[1], body ?? {});
       return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
@@ -250,6 +276,8 @@ export function relay(
     if (method !== "GET") throw new RowError(405, "method not allowed");
     if (url.pathname === "/v1/ics") return { url: ics.url, note: ics.note };
     if (url.pathname === "/v1/rows") return { rows: rows.list() };
+    if (url.pathname === "/v1/watches") return { watches: watches.list() };
+    if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };
     const audited = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})\/audit$/);
     if (audited) return audit(audited[1]);
     if (url.pathname === "/v1/state") {
@@ -335,8 +363,10 @@ export function relay(
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));
       }
-      if (!timingSafeEqual(sha(req.headers.authorization ?? ""), want)) throw new RowError(401, "unauthorized");
-      send(200, await route(req.method ?? "GET", url, req));
+      const given = sha(req.headers.authorization ?? "");
+      const byAgent = wantAgent !== null && timingSafeEqual(given, wantAgent);
+      if (!byAgent && !timingSafeEqual(given, want)) throw new RowError(401, "unauthorized");
+      send(200, await route(req.method ?? "GET", url, req, byAgent));
     } catch (e) {
       const err = e as RowError;
       if (!err.status) console.error(err.message);
@@ -376,7 +406,17 @@ if (import.meta.main) {
   const venue: Venue | null = process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null;
   const linkSecret = process.env.LINK_SECRET ?? "";
   if (linkSecret.length < 32 || linkSecret === process.env.RELAY_TOKEN) throw new Error("LINK_SECRET must be at least 32 characters and differ from RELAY_TOKEN");
+  const agent: Agent | null = process.env.RELAY_AGENT_TOKEN
+    ? {
+        token: process.env.RELAY_AGENT_TOKEN,
+        wallet: process.env.AGENT_WALLET ?? "",
+        maxNotionalUsd: Number(process.env.AGENT_MAX_NOTIONAL_USD || 1000),
+        draftsPerDay: Number(process.env.AGENT_DRAFTS_PER_DAY || 20),
+        markets: process.env.AGENT_MARKETS?.split(",") ?? null,
+      }
+    : null;
   const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {
+    agent,
     linkSecret,
     testVenue: venue,
     builder: process.env.PHOENIX_BUILDER_CODE || "",

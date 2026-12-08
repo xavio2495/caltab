@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Watches: PUT /v1/watches/<id>, GET /v1/watches, DELETE /v1/watches/<id>, POST /v1/watches/<id>/fired, GET /v1/watches/fired",
+  "description": "Bearer token. <id> is 12 lowercase hex. PUT body is $defs/watch and answers it with id, source, lastFired and lastValue. source is \"sheet\" for RELAY_TOKEN and \"mcp\" for the agent token, which can only change or delete \"mcp\" watches. POST fired (worker, RELAY_TOKEN) takes {at: now in ms, value} and answers the watch with rowId (the draft it made, or null) and draftError; 409 while paused or cooling down. A draft row is a pending sign-at-time row with source \"agent\"; for an \"mcp\" watch the agent limits apply. GET fired?since=<ms> answers {fired: [{watchId, at, value, rowId}]}.",
+  "$defs": {
+    "watch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["market", "condition", "value", "cooldownMinutes", "paused"],
+      "properties": {
+        "market": { "type": "string", "description": "Market symbol, or a prediction market id for pm_yes_*" },
+        "condition": { "enum": ["price_above", "price_below", "funding_above", "funding_below", "liq_below", "pm_yes_above", "pm_yes_below", "time"] },
+        "value": { "type": "number", "description": "For time: Unix ms" },
+        "wallet": { "type": "string", "description": "Needed for liq_below, and for a sheet watch that drafts" },
+        "cooldownMinutes": { "type": "integer", "minimum": 1 },
+        "paused": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 500 },
+        "action": {
+          "description": "Default {kind: notify}",
+          "oneOf": [
+            { "type": "object", "required": ["kind"], "properties": { "kind": { "const": "notify" } } },
+            { "type": "object", "required": ["kind", "order"], "properties": { "kind": { "const": "draft" }, "order": { "type": "object", "required": ["side", "units", "limitPrice", "windowMinutes", "reduceOnly"], "properties": { "side": { "enum": ["buy", "sell"] }, "units": { "type": "number" }, "limitPrice": { "type": "number" }, "windowMinutes": { "type": "integer", "minimum": 5 }, "reduceOnly": { "type": "boolean" } } } } }
+          ]
+        }
+      }
+    }
+  }
+}
