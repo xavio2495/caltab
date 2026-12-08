@@ -91,9 +91,32 @@ export function shown(e: any): string {
   return `refresh failed${e?.status ? ` (${e.status})` : ""}; it is retried`;
 }
 
+// Google allows one account 60 reads and 60 writes a minute, over all the sheets it serves.
+const PER_MINUTE = 55;
+const A_SHEET = 10; // what a sheet's refresh is taken to cost until it has run
+
 export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
   const busy = new Set<string>(); // tenants still running: two ticks of one sheet would flip the same cell
   const failures = new Map<string, number>();
+  const reads: number[] = []; // when each call was made
+  const writes: number[] = [];
+  let underWay = 0; // sheets started and not yet finished
+  const spent = (log: number[]) => {
+    while (log.length && log[0] <= d.now() - 60_000) log.shift();
+    return log.length;
+  };
+  const counted = (s: Sheets): Sheets => {
+    const read = () => reads.push(d.now());
+    const write = () => writes.push(d.now());
+    return {
+      get: (ranges, render) => (read(), s.get(ranges, render)),
+      meta: (fields) => (read(), s.meta(fields)),
+      set: (data, input) => (write(), s.set(data, input)),
+      clear: (ranges) => (write(), s.clear(ranges)),
+      update: (requests) => (write(), s.update(requests)),
+    };
+  };
+  const used = () => Math.max(spent(reads), spent(writes)) + underWay * A_SHEET + A_SHEET > PER_MINUTE;
 
   async function serveTenant(tenant: string, list: Connection[]) {
     const relay = d.relayFor(tenant);
@@ -125,7 +148,7 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
     for (const [i, [c, owner]] of workspaces.entries())
       await attempt(c, async () => {
         const events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
-        if (c.kind === "sheet") await d.runSheet(snapshot(oneTick(d.sheets(c.ref))), relay, events, c.ref);
+        if (c.kind === "sheet") await d.runSheet(snapshot(oneTick(counted(d.sheets(c.ref)))), relay, events, c.ref);
         else await d.runNotion(c, d.notion(c), owner, relay, events);
       });
     if (cal && !workspaces.length) errors.set(cal[0], "connected; it needs a sheet or a Notion page to work with");
@@ -165,10 +188,17 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
     const lane = async () => {
       for (let next = due.shift(); next && Date.now() - started < budgetMs; next = due.shift()) {
         const [tenant, list] = next;
+        const sheet = list.some((c) => c.kind === "sheet");
+        // left due and unticked, so it is among the first next minute
+        if (sheet && used()) continue;
+        if (sheet) underWay++;
         busy.add(tenant);
         const work = serving.run(tenant, () => serveTenant(tenant, list))
           .catch(() => console.error("a tenant's refresh failed"))
-          .finally(() => busy.delete(tenant));
+          .finally(() => {
+            busy.delete(tenant);
+            if (sheet) underWay--;
+          });
         // a stuck one gives up its lane, and stays busy until it ends
         let timer: NodeJS.Timeout | undefined;
         await Promise.race([work, new Promise((done) => (timer = setTimeout(done, budgetMs)))]);
