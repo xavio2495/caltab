@@ -322,6 +322,7 @@ export function relay(
     if (byAgent && !agentMay(method, url.pathname)) throw new RowError(403, "not allowed for the agent token");
     const surface = url.pathname.match(/^\/v1\/hedges\/([a-z]{1,16})$/);
     if (surface && method === "PUT") return hedges.put(surface[1], await json(req, 200_000));
+    if (url.pathname === "/v1/policy" && method === "PUT") return rows.setPolicy(await json(req, 16_000));
     const watched = url.pathname.match(/^\/v1\/watches\/([0-9a-f]{12})(\/fired)?$/);
     if (watched) {
       const [, id, fired] = watched;
@@ -348,6 +349,7 @@ export function relay(
     if (method !== "GET") throw new RowError(405, "method not allowed");
     if (url.pathname === "/v1/ics") return { url: ics.url, note: ics.note };
     if (url.pathname === "/v1/rows") return { rows: rows.list(byAgent) };
+    if (url.pathname === "/v1/policy") return rows.policy();
     if (url.pathname === "/v1/hedges") return { hedges: hedges.list() };
     if (url.pathname === "/v1/watches") return { watches: watches.list() };
     if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };

@@ -38,6 +38,8 @@ export function quickTrade(linkSecret: string, publicUrl: string, rows: ReturnTy
       if (now < row.notBefore) throw new RowError(409, "its window has not opened yet");
       if (now > row.notAfter) throw new RowError(409, "its window is over");
       if (!rpc) throw new RowError(409, "no testnet venue");
+      const over = rows.overPolicy(row, now);
+      if (over) throw new RowError(409, over);
       // recorded first: if the answer is lost, the watcher still follows the order
       if (!rows.save(id, "signed", { status: "sent", tappedAt: now }, row.v)) throw new RowError(409, "the order changed; reload");
       const result = await sendIfSimulates(rpc, row.signed!.wire).catch(() => null);

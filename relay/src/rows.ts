@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { address, type Base64EncodedWireTransaction, type Signature } from "@solana/kit";
 import { invalid, type Row, type Venue } from "./order.ts";
 import { MAX_TAP_SECONDS } from "./quick.ts";
+import { badPolicy, breach, usage, utcDay, type Counted, type Policy } from "./policy.ts";
 
 export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
@@ -36,6 +37,21 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
   };
   // An unsigned row whose window has passed is missed.
   const status = (r: Stored) => (r.status === "pending" && r.notAfter * 1000 <= Date.now() ? "missed" : r.status);
+  db.exec("CREATE TABLE IF NOT EXISTS policy (id INTEGER PRIMARY KEY, body TEXT NOT NULL)");
+  const policy = (): Policy => {
+    const hit = db.prepare("SELECT body FROM policy WHERE id = 1").get() as { body: string } | undefined;
+    return hit ? JSON.parse(hit.body) : {};
+  };
+  const value = (r: Stored) => Number(r.units) * Number(r.limit);
+  // what the rows already saved take from the daily limits
+  const counted = (except?: string): Counted[] =>
+    (db.prepare("SELECT body FROM rows").all() as { body: string }[])
+      .map((x) => JSON.parse(x.body) as Stored)
+      // an untapped button has traded nothing
+      .filter((r) => r.id !== except && !r.reduceOnly && (r.ran || (r.mode === "tap" ? ["sent", "filled"] : ["pending", "signed", "sent", "filled"]).includes(status(r))))
+      .map((r) => ({ market: r.market, usd: value(r), day: utcDay(r.mode === "tap" && r.tappedAt ? r.tappedAt * 1000 : r.notBefore * 1000) }));
+  const overPolicy = (r: Stored, day: string | null) =>
+    r.reduceOnly ? null : breach(policy(), counted(r.id), { market: r.market, usd: value(r), day });
   const key = (id: string) => createHmac("sha256", linkSecret).update(id).digest("base64url");
   const terms = (r: Stored) => ({
     wallet: r.wallet, market: r.market, side: r.side, units: Number(r.units), limitPrice: Number(r.limit),
@@ -125,11 +141,26 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         ?? (mode === "bonded" && row.notBefore * 1000 <= Date.now() ? "a bonded order's window must still be ahead" : null)
         ?? (mode === "tap" && row.notAfter - row.notBefore > MAX_TAP_SECONDS ? "a quick-trade order lasts at most 24 hours" : null);
       if (why) throw new RowError(400, why);
+      // saving a row again unchanged must not fail because the policy was lowered since
+      if (!(old?.status === "pending" && TERMS.every((k) => old[k] === row[k]))) {
+        const over = overPolicy(row, mode === "tap" ? null : utcDay(row.notBefore * 1000));
+        if (over) throw new RowError(400, over);
+      }
       db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));
       return view(row);
     },
 
     get: (id: string) => load(id),
+
+    // for a quick-trade tap, which counts against the policy now rather than when it was set up
+    overPolicy: (r: Stored, now: number) => overPolicy(r, utcDay(now * 1000)),
+    policy: () => ({ policy: policy(), today: usage(counted(), utcDay(Date.now())) }),
+    setPolicy(body: unknown) {
+      const why = badPolicy(body);
+      if (why) throw new RowError(400, why);
+      db.prepare("INSERT OR REPLACE INTO policy (id, body) VALUES (1, ?)").run(JSON.stringify(body));
+      return { policy: body };
+    },
 
     // which hedge a drafted row came from, and the rows that came from the same one
     tag(id: string, hedge: { key: string; swing: number }) {

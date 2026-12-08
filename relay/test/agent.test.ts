@@ -233,3 +233,58 @@ test("one exposure is hedged once, whichever surface reports it, until its swing
   assert.equal((await user("DELETE", `/v1/rows/${first.body.id}`)).status, 409);
   server.close();
 });
+
+test("the treasury policy holds for every source and names the rule and what is left", async () => {
+  const { server, agent, user } = serve({ draftsPerDay: 50, maxNotionalUsd: 100_000 });
+  const row = (id: string, who: typeof user, change: object = {}) => {
+    const start = Date.now() + 3_600_000;
+    const body = { market: "SOL", side: "buy", units: 2, limitPrice: 60, notBefore: start, notAfter: start + 600_000, reduceOnly: false };
+    return who("PUT", `/v1/rows/${id.padStart(12, "0")}`, { ...body, ...(who === user && { wallet, mode: "sign" }), ...change });
+  };
+  const policy = { perDayUsd: 500, markets: { SOL: { perOrderUsd: 200, perDayUsd: 300 } } };
+  assert.equal((await agent("PUT", "/v1/policy", policy)).status, 403);
+  for (const bad of [{ perDay: 1 }, { perDayUsd: -1 }, { markets: { sol: {} } }, { markets: { SOL: { perOrderUsd: "5" } } }, []])
+    assert.equal((await user("PUT", "/v1/policy", bad)).status, 400, JSON.stringify(bad));
+  assert.equal((await user("PUT", "/v1/policy", policy)).status, 200);
+
+  assert.equal((await row("1", user, { units: 4 })).body.error, "policy: SOL per order limit is 200 USD; this order is 240 USD");
+  assert.equal((await row("1", user)).status, 200);
+  assert.equal((await row("2", agent)).status, 200);
+  assert.match((await row("3", agent)).body.error, /^policy: SOL per day limit is 300 USD on \d{4}-\d\d-\d\d UTC, 60 USD left; this order is 120 USD$/);
+  // reducing is never limited or counted; a row saved again does not count itself
+  assert.equal((await row("4", user, { reduceOnly: true, units: 50, side: "sell" })).status, 200);
+  assert.equal((await row("1", user, { limitPrice: 60.5 })).status, 200);
+  // another day has its own allowance
+  const later = Date.now() + 26 * 3_600_000;
+  assert.equal((await row("5", user, { notBefore: later, notAfter: later + 600_000 })).status, 200);
+  const seen = (await agent("GET", "/v1/policy")).body;
+  assert.deepEqual(seen.policy, policy);
+  assert.equal(seen.today.totalUsd <= 241 && seen.today.markets.SOL === seen.today.totalUsd, true);
+
+  // lowering a limit keeps what is saved, including when the surface sends it again
+  await user("PUT", "/v1/policy", { markets: { SOL: { perOrderUsd: 0 } } });
+  assert.equal((await row("1", user, { limitPrice: 60.5, notBefore: server.rows.get("000000000001")!.notBefore * 1000, notAfter: server.rows.get("000000000001")!.notAfter * 1000 })).status, 200);
+  assert.match((await row("1", user, { limitPrice: 60 })).body.error, /per order limit is 0 USD/);
+
+  // a cancelled or removed row gives its share back
+  await user("PUT", "/v1/policy", policy);
+  assert.equal((await user("DELETE", "/v1/rows/000000000002")).status, 200);
+  assert.equal((await row("6", agent)).status, 200);
+  server.close();
+});
+
+test("a quick-trade button counts against the day it is tapped, not when it is set up", async () => {
+  const { server, user } = serve();
+  await user("PUT", "/v1/policy", { markets: { SOL: { perDayUsd: 150 } } });
+  const start = Date.now() - 1000;
+  const body = { wallet, mode: "tap", market: "SOL", side: "buy", units: 2, limitPrice: 60, notBefore: start, notAfter: start + 600_000, reduceOnly: false };
+  for (const id of ["00000000000a", "00000000000b"]) assert.equal((await user("PUT", `/v1/rows/${id}`, body)).status, 200);
+  assert.equal((await user("GET", "/v1/policy")).body.today.totalUsd, 0);
+
+  const now = Math.floor(Date.now() / 1000);
+  assert.equal(server.rows.overPolicy(server.rows.get("00000000000a")!, now), null);
+  server.rows.save("00000000000a", "pending", { status: "sent", tappedAt: now });
+  assert.equal((await user("GET", "/v1/policy")).body.today.totalUsd, 120);
+  assert.match(server.rows.overPolicy(server.rows.get("00000000000b")!, now)!, /30 USD left/);
+  server.close();
+});

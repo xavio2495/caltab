@@ -131,3 +131,17 @@ test("taps are rate limited like the row pages", async () => {
   assert.deepEqual([...seen], [409, 429]);
   t.server.close();
 });
+
+test("a tap over the treasury policy sends nothing and leaves the button", async () => {
+  const t = await start();
+  await t.call("PUT", `/v1/rows/${ID}`, t.order());
+  t.signed();
+  await t.call("PUT", "/v1/policy", { perDayUsd: 10 });
+  const refused = await t.tap();
+  assert.deepEqual([refused.status, t.chain.sent, t.server.rows.get(ID)!.status], [409, 0, "signed"]);
+  assert.match(refused.body.error, /^policy: all markets per day limit is 10 USD/);
+  await t.call("PUT", "/v1/policy", {});
+  assert.equal((await t.tap()).status, 200);
+  assert.equal(t.chain.sent, 1);
+  t.server.close();
+});
