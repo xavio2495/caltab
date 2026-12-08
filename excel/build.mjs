@@ -1,6 +1,6 @@
 // Bundles the add-in, worker sources included, into dist/.
 import { build } from "esbuild";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateSync } from "node:zlib";
 
@@ -36,11 +36,17 @@ function icon(size) {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", head), chunk("IDAT", deflateSync(pixels)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-export async function dist(dir = here("./dist")) {
+/** `base` is where the files will be served; with it, a manifest pointing there is written too. */
+export async function dist(dir = here("./dist"), base = "") {
   mkdirSync(dir, { recursive: true });
   await build({ ...options, entryPoints: [here("./src/taskpane.ts")], outfile: `${dir}/taskpane.js` });
   for (const file of ["taskpane.html", "functions.json"]) copyFileSync(here(`./src/${file}`), `${dir}/${file}`);
   for (const size of [16, 32, 80]) writeFileSync(`${dir}/icon-${size}.png`, icon(size));
+  if (!base) return;
+  if (!base.startsWith("https://")) throw new Error("Office loads add-ins over https only");
+  const manifest = readFileSync(here("./manifest.xml"), "utf8");
+  writeFileSync(`${dir}/manifest.xml`, manifest.replaceAll("https://localhost:3000", base.replace(/\/$/, "")));
 }
 
-if (import.meta.main) await dist();
+// node build.mjs [folder] [public address of that folder]
+if (import.meta.main) await dist(process.argv[2], process.argv[3]);

@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // the add-in bundle, made by `npm run excel`
+    "public/excel/**",
   ]),
 ]);
 

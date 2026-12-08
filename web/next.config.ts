@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
   },
   cacheComponents: true,
   partialPrefetching: true,
+  // Excel reads the add-in's function list from its own origin
+  headers: async () => [{ source: "/excel/:file*", headers: [{ key: "access-control-allow-origin", value: "*" }] }],
   turbopack: {
     rules: {
       "*.css": {
