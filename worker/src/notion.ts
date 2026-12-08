@@ -84,7 +84,7 @@ export async function notionIntents(s: Sheets, relay: Relay, n: Notion, wallet: 
         if (date && from === undefined) readback = "[NEEDS FIX] give the date a time of day";
         else {
           const window = from === undefined ? undefined : { from, to: date.end ? Date.parse(date.end) : from + 3_600_000 };
-          const parsed = parseIntent(words, { now, markets: Object.keys(state.markets), window });
+          const parsed = parseIntent(words, { now, markets: Object.keys(state.markets), window, priceOptional: true });
           if ("ignore" in parsed) continue;
           const got = "fix" in parsed ? parsed : resolveIntent(parsed, state.markets[parsed.market], parsed.side === "close" ? await position(parsed.market) : 0);
           if ("fix" in got) readback = `[NEEDS FIX] ${got.fix}`;
