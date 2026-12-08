@@ -42,6 +42,8 @@ async function runSensitivities(s: Sheets, rows: Cell[][]) {
     if (!d.name) continue;
     let out: Cell[];
     try {
+      if (!d.hedgeLine) throw new Error('name the hedge line cell, or write "none" if the model has no hedge line');
+      if (d.hedgeLine.toLowerCase() === "none") d.hedgeLine = "";
       for (const c of [d.cell, d.target, ...(d.hedgeLine ? [d.hedgeLine] : [])]) {
         if (!CELL.test(c) || MANAGED.has(c.split("!")[0].replaceAll("'", ""))) throw new Error(`"${c}" is not a model cell like Model!B3`);
       }
@@ -85,25 +87,31 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
 
 export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null) {
   await restore(s);
-  const [walletCell, runCell, rows] = await s.get([L.walletCell, L.runCell, L.drivers]);
+  const [walletCell, runCell, rows, from] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom]);
   if (runCell[0]?.[0] === true) await runSensitivities(s, rows);
 
-  const wallet = String(walletCell[0]?.[0] ?? "").trim();
-  const state = await relay(`/v1/state?network=testnet${wallet ? `&wallet=${encodeURIComponent(wallet)}` : ""}`);
+  const wallets = String(walletCell[0]?.[0] ?? "").split(",").map((w) => w.trim()).filter(Boolean);
+  if (wallets.length > 5) throw new Error("at most 5 wallets");
+  // one network per refresh, so real and testnet positions are never shown together
+  const network = from[0]?.[0] === "mainnet" ? "mainnet" : "testnet";
+  const url = (w: string) => `/v1/state?network=${network}${w ? `&wallet=${encodeURIComponent(w)}` : ""}`;
+  const states = [];
+  for (const w of wallets.length ? wallets : [""]) states.push({ wallet: w, ...(await relay(url(w))) });
+  const state = states[0];
 
   const markets = Object.entries<any>(state.markets).map(([symbol, m]) => [
     symbol, m.mark, m.index, serial(m.priceTime), m.fundingRatePct, m.fundingIntervalSeconds / 3600, serial(m.nextFundingTime), m.status,
   ]);
-  const positions = (state.account?.positions ?? []).map((p: any) => {
+  const positions = states.flatMap(({ wallet, account }) => (account?.positions ?? []).map((p: any) => {
     // Phoenix reports -1 when there is no liquidation price.
     const liq = p.liquidationPrice > 0 ? p.liquidationPrice : null;
     const distance = liq === null || !p.mark ? null : (liq / p.mark - 1) * 100;
     return [wallet, p.subaccount, p.market, p.size, p.entry, p.mark, p.unrealizedPnl, p.initialMargin, liq, distance];
-  });
-  const accounts = (state.account?.subaccounts ?? []).map((a: any) => [
+  }));
+  const accounts = states.flatMap(({ wallet, account }) => (account?.subaccounts ?? []).map((a: any) => [
     wallet, a.subaccount, a.effectiveCollateral, a.initialMargin,
     a.effectiveCollateral > 0 && a.initialMargin !== null ? (a.initialMargin / a.effectiveCollateral) * 100 : null,
-  ]);
+  ]));
 
   const writes: Write[] = [
     [L.meta, [[serial(state.asOf)]]],
@@ -121,6 +129,6 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null)
   await s.set(writes);
 
   await placeHedges(s, state.markets, Date.now());
-  await syncOrders(s, relay, cal, wallet, state.markets);
+  await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets);
   await audit(s, relay, state.markets);
 }

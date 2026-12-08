@@ -70,3 +70,30 @@ test("after a crash the journal restores the driver, but not over a user's edit"
   assert.equal(m.cells.get("Model!B1"), 0.38);
   assert.equal(m.cells.get("Model!B2"), 99);
 });
+
+test("positions come from the network chosen in Settings, testnet unless it says mainnet", async () => {
+  for (const [cell, want] of [["", "testnet"], ["mainnet", "mainnet"], ["Mainet", "testnet"]]) {
+    const m = fake({ "Settings!B1": wallet, "Settings!B3": cell });
+    const asked: string[] = [];
+    await tick(m.sheets, async (path) => (asked.push(path), relay(path)));
+    assert.equal(asked[0], `/v1/state?network=${want}&wallet=${wallet}`);
+  }
+});
+
+test("a driver without a hedge line answer is refused; \"none\" is an answer", async () => {
+  for (const [line, status] of [["", /name the hedge line/], ["none", /^ok$/]] as const) {
+    const m = model(false);
+    for (const [k, v] of Object.entries({ "Settings!B2": true, "Drivers!A2": "tariff", "Drivers!B2": "Model!B1", "Drivers!C2": "binary", "Drivers!E2": "Model!B2", "Drivers!F2": 0.38, "Drivers!G2": line }))
+      m.cells.set(k, v);
+    await tick(m.sheets, relay);
+    assert.match(String(m.cells.get("Drivers!O2")), status);
+  }
+});
+
+test("several wallets share one position table, each row naming its wallet", async () => {
+  const other = "11111111111111111111111111111111";
+  const m = fake({ "Settings!B1": `${wallet}, ${other}` });
+  await tick(m.sheets, relay);
+  const column = Array.from({ length: 100 }, (_, i) => m.cells.get(`_caltab!J${i + 5}`)).filter(Boolean);
+  assert.deepEqual(new Set(column), new Set([wallet, other]));
+});

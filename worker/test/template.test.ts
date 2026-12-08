@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { kind } from "../scripts/measure.ts";
+import { setup } from "../src/setup.ts";
 import { CONTENT, NAMED_FUNCTIONS } from "../template/template.ts";
 
 const header = (range: string) => CONTENT.find(([r]) => r === range)![1][0] as string[];
@@ -10,8 +11,9 @@ test("every column a Named function reads is the one it means", () => {
   const caltab = (c: string) => header("_caltab!A4:Y4")[column(c)];
   const reads: Record<string, string[]> = {
     PERP_PRICE: ["market", "mark"],
+    PERP_QUOTE: ["market", "mark", "index", "price time"],
     FUNDING: ["market", "funding %", "next funding", "interval h"],
-    POSITIONS: ["subaccount", "liq price", "wallet"],
+    POSITIONS: ["wallet", "liq price"],
     LIQ_DISTANCE: ["liq distance %", "wallet", "market"],
     HEDGE: [],
   };
@@ -30,4 +32,28 @@ test("requests are counted against the right quota", () => {
   assert.equal(kind("https://sheets.googleapis.com/v4/spreadsheets/x:batchUpdate", "POST"), "sheets write");
   assert.equal(kind("https://www.googleapis.com/calendar/v3/calendars/c/events", "GET"), "calendar");
   assert.equal(kind("http://localhost:8787/v1/state", "GET"), "relay");
+});
+
+test("a stopped worker shows: the sheet recalculates each minute and the risk tab is marked", async () => {
+  const sent: any[] = [];
+  let tabs: any[] = [];
+  const s: any = {
+    meta: async () => ({ sheets: tabs }),
+    set: async () => {},
+    update: async (requests: any[]) => {
+      sent.push(...requests);
+      tabs = requests.filter((r) => r.addSheet).map((r, i) => ({ properties: { ...r.addSheet.properties, sheetId: i } })).concat(tabs);
+    },
+  };
+  const log = console.log;
+  console.log = () => {};
+  await setup(s).finally(() => (console.log = log));
+  assert.equal(sent[0].updateSpreadsheetProperties.properties.autoRecalc, "MINUTE");
+  assert.ok(sent.some((r) => r.addConditionalFormatRule?.rule.booleanRule.format.textFormat?.strikethrough));
+});
+
+test("setup writes each cell once and the risk formulas read the columns they head", () => {
+  assert.equal(new Set(CONTENT.map(([r]) => r)).size, CONTENT.length);
+  const risk = header("Risk!A6:U6");
+  assert.deepEqual(["C", "D", "F", "I", "K"].map((c) => risk[column(c)]), ["market", "size", "mark", "liq price", "funding/day"]);
 });
