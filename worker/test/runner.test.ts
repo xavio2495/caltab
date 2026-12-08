@@ -19,6 +19,7 @@ function world() {
     if (path.startsWith("/v1/book/")) return book;
     if (path === "/v1/rows") return { rows: [...rows.values()] };
     if (path.endsWith("/audit")) return { memo: `caltab:${path.split("/")[3]}`, matches: true, order: rows.get(path.split("/")[3]) };
+    if (method === "DELETE") return rows.delete(path.split("/")[3]);
     assert.equal(method, "PUT");
     const id = path.split("/")[3];
     puts.push(id);
@@ -33,6 +34,9 @@ function world() {
   const placements = new Set(["SOL price"]);
   const notes: string[] = [];
   let shown!: Published;
+  let memory = "";
+  // pages of the Orders database: those answered with an order, and those publish made
+  const pages = new Set<string>();
   const surface: Surface = {
     name: "notion",
     settings: async () => ({ wallets: [wallet], positions: "testnet" }),
@@ -43,15 +47,18 @@ function world() {
     intents: async () => [...intents.values()].map((i) => ({ ...i })),
     answer: async (id, a) => {
       answers.set(id, a);
-      if (a.rowId) Object.assign(intents.get(id)!, { rowId: a.rowId, create: false });
+      if (a.rowId) Object.assign(intents.get(id)!, { rowId: a.rowId, create: false }), pages.add(a.rowId);
     },
     placements: async () => [...placements],
     clearPlacement: async (driver, note) => void (placements.delete(driver), notes.push(note)),
-    publish: async (p) => void (shown = p),
+    publish: async (p) => void ((shown = p), p.orders.forEach((o) => pages.add(o.id))),
+    orderPages: async () => [...pages],
+    memory: async () => memory,
+    remember: async (v) => void (memory = v),
   };
   const events = new Map<string, any>();
   const cal = { list: async () => [...events.values()], put: async (e: any) => void events.set(e.id, e), remove: async (id: string) => events.delete(id) } as unknown as Calendar;
-  return { relay, surface, cal, rows, puts, intents, answers, notes, events, shown: () => shown };
+  return { relay, surface, cal, rows, puts, intents, answers, notes, events, pages, shown: () => shown };
 }
 
 test("from words and a model to pending orders on the relay, with no spreadsheet", async () => {
@@ -86,4 +93,44 @@ test("an order the relay no longer knows is never offered again from the same wo
   await runSurface(w.surface, w.relay, w.cal, now + 2000);
   assert.deepEqual(w.puts, []);
   assert.equal(w.answers.get("p1")!.status, "unknown to this relay");
+});
+
+test("a removed page withdraws its unsigned order, and only that", async () => {
+  const w = world();
+  await runSurface(w.surface, w.relay, w.cal, now);
+  const id = w.answers.get("p1")!.rowId!;
+  w.intents.delete("p1");
+  w.pages.delete(id);
+  await runSurface(w.surface, w.relay, w.cal, now + 1000);
+  assert.equal(w.rows.has(id), false);
+  assert.equal(w.rows.size, 1);
+});
+
+test("untrusted settings draft nothing and say why; computed model values are published", async () => {
+  const w = world();
+  w.surface.settings = async () => Promise.reject(new Error("a setting was last edited by someone else"));
+  await runSurface(w.surface, w.relay, w.cal, now);
+  assert.deepEqual(w.puts, []);
+  assert.match(w.shown().status, /someone else/);
+  assert.deepEqual(w.shown().model, [{ name: "SOL price", value: 58.8 }, { name: "treasury", value: 117.6 }]);
+});
+
+test("the owner's event title becomes one order on that event; deleting it withdraws it", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  const at = (min: number) => ({ dateTime: new Date(now + min * 60_000).toISOString() });
+  const written = new Map<string, any>([["e1", { id: "e1", summary: "Sell 2 SOL", start: at(60), end: at(90) }]]);
+  Object.assign(w.cal, {
+    written: async () => [...written.values()],
+    change: async (id: string, body: any) => void Object.assign(written.get(id), body),
+  });
+  await runSurface(w.surface, w.relay, w.cal, now);
+  await runSurface(w.surface, w.relay, w.cal, now + 1000);
+  assert.equal(w.puts.length, 1);
+  assert.equal(written.get("e1").summary, "[PENDING] Sell 2 SOL");
+  assert.equal(w.events.size, 0, "no second event");
+  written.clear();
+  await runSurface(w.surface, w.relay, w.cal, now + 2000);
+  assert.equal(w.rows.size, 0);
 });

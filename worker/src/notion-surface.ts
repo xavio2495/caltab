@@ -33,7 +33,7 @@ const options = (...names: string[]) => ({ select: { options: names.map((name) =
 const ORDERS = "Caltab orders";
 const SCHEMA: Record<string, Record<string, object>> = {
   Settings: { ...NAME, Value: words, Mark: words },
-  Model: { ...NAME, Value: num, Formula: words, Role: options("driver", "line", "target", "hedge"), Market: words, Kind: options("binary", "continuous"), Bump: num, Mark: words },
+  Model: { ...NAME, Value: num, Formula: words, Role: options("driver", "line", "target", "hedge"), Market: words, Kind: options("binary", "continuous"), Bump: num, Computed: num, Problem: words, Mark: words },
   Markets: { ...NAME, Mark: num, Index: num, "Funding %": num, "Next funding": { date: {} } },
   Positions: { ...NAME, Wallet: words, Subaccount: num, Size: num, Entry: num, Mark: num, "Unrealized PnL": num, Liquidation: num },
   Hedges: { ...NAME, Market: words, Swing: num, Units: num, Notional: num, "Average fill": num, Residual: num, Status: words, Place: { checkbox: {} }, "Row id": words },
@@ -126,6 +126,15 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
   };
 
   const read = new Map<string, any>(); // intent pages returned by the last intents()
+  const cells = new Map<string, { page: any; mark: string }>(); // model pages trusted by the last model()
+  /** A line of the worker's own in Settings, which settings() ignores by name. */
+  async function note(name: string, value?: string) {
+    const page = (await pages("Settings")).find((p) => str(p.properties.Name) === name);
+    if (value === undefined) return page ? str(page.properties.Value) : "";
+    if (page) await change(page, { Value: rich(value) });
+    else if (value) await make("Settings", { Name: title(name), Value: rich(value) });
+    return value;
+  }
   const ticked = new Map<string, any>(); // hedge pages seen ticked by the last placements()
 
   /** Makes the database show exactly `rows`, keyed by `key`; only pages the worker made are removed. */
@@ -162,15 +171,17 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     },
 
     async model() {
-      const cells: ModelCell[] = [];
+      const list: ModelCell[] = [];
+      cells.clear();
       for (const page of await pages("Model")) {
         const p = page.properties;
         const [name, formula, role, market, kind] = [str(p.Name), str(p.Formula), str(p.Role), str(p.Market), str(p.Kind)].map((v) => v.trim());
         if (!name) continue;
         const value = plain(p.Value) as number | null;
         const bump = plain(p.Bump) as number | null;
-        await typed("model cell", page, [name, formula ? null : value, formula, role, market, kind, bump]);
-        cells.push({
+        const mark = await typed("model cell", page, [name, formula ? null : value, formula, role, market, kind, bump]);
+        cells.set(name, { page, mark });
+        list.push({
           name,
           role: (["driver", "target", "hedge"].includes(role) ? role : "line") as ModelCell["role"],
           ...(formula ? { formula } : value !== null && { value }),
@@ -179,8 +190,14 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
           ...(bump !== null && { bump }),
         });
       }
-      return cells;
+      return list;
     },
+
+    async orderPages() {
+      return (await pages(ORDERS)).map((page) => str(page.properties["Row id"])).filter(Boolean);
+    },
+    memory: () => note("Caltab memory"),
+    remember: async (value) => void (await note("Caltab memory", value)),
 
     async intents() {
       read.clear();
@@ -250,6 +267,12 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         state.hedges.map((h) => ({ Name: title(h.driver), Market: rich(h.market), Swing: number(h.swing), Units: number(h.units), Notional: number(h.notional), "Average fill": number(h.avgFill), Residual: number(h.residual), Status: rich(h.status) })),
         (p) => str(p.Name),
       );
+      await note("Status", state.status);
+      // computed values beside the owner's cells, carrying the mark so their words stay theirs
+      for (const v of state.model) {
+        const cell = cells.get(v.name);
+        if (cell) await change(cell.page, { Computed: number(v.value), Problem: rich(v.error ?? ""), Mark: rich(cell.mark) });
+      }
       await mirror("Audit", state.audit.map((a) => ({ Name: title(a.id), Verdict: rich(a.verdict), Tx: url(a.tx), Memo: rich(a.memo) })), (p) => str(p.Name));
 
       // order statuses last, so they never run ahead of what is shown beside them
