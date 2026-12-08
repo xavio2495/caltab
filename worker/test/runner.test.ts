@@ -4,7 +4,7 @@ import { test } from "node:test";
 import type { Calendar } from "../src/calendar.ts";
 import type { Relay } from "../src/orders-core.ts";
 import { runSurface } from "../src/runner.ts";
-import type { Answer, Intent, Published, Surface } from "../src/surface.ts";
+import { MemoryRejected, type Answer, type Intent, type Published, type Surface } from "../src/surface.ts";
 
 const book = JSON.parse(readFileSync(new URL("./fixtures/book.json", import.meta.url), "utf8"));
 const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
@@ -161,7 +161,7 @@ test("memory that cannot be trusted withdraws nothing, is reported once and repl
   w.pages.clear();
   w.intents.clear();
   const good = w.surface.memory;
-  w.surface.memory = async () => Promise.reject(new Error("the Caltab memory line was changed or cut, so it was ignored"));
+  w.surface.memory = async () => Promise.reject(new MemoryRejected("the Caltab memory line was changed or cut, so it was ignored"));
   await runSurface(w.surface, w.relay, w.cal, now + 1000);
   assert.equal(w.rows.size, before);
   assert.match(w.shown().status, /ignored/);
@@ -228,4 +228,56 @@ test("watches are kept on the relay, fire once on becoming true, and go with the
   w.watching.length = 0;
   await runSurface(w.surface, w.relay, w.cal, now + 120_000);
   assert.equal(w.watches.size, 0);
+});
+
+test("a memory that could not be read fails the tick; a rejected one starts empty", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  w.lines.push({ id: "L1", market: "SOL", action: "buy", amount: 1, every: "daily", time: "10:30", window: 30, before: 60, limitPct: 1, mode: "sign", on: true });
+  await runSurface(w.surface, w.relay, null, now);
+  const saved = await w.surface.memory();
+  w.rows.clear();
+  const read = w.surface.memory;
+  w.surface.memory = async () => Promise.reject(new Error("notion 502"));
+  await assert.rejects(runSurface(w.surface, w.relay, null, now + 1000), /502/);
+  w.surface.memory = read;
+  assert.equal(await w.surface.memory(), saved);
+  await runSurface(w.surface, w.relay, null, now + 2000);
+  assert.equal(w.puts.length, 1, "the period stays handled");
+  w.surface.memory = async () => Promise.reject(new MemoryRejected("changed"));
+  await runSurface(w.surface, w.relay, null, now + 3000);
+  assert.match(w.shown().status, /changed/);
+});
+
+test("without a calendar old periods are still forgotten; a bad amount is not counted as handled", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  w.lines.push({ id: "L1", market: "SOL", action: "target", amount: Number("abc"), every: "daily", time: "10:30", window: 30, before: 60, limitPct: 1, mode: "sign", on: true });
+  await runSurface(w.surface, w.relay, null, now);
+  assert.match(w.told.get("L1")!, /^\[NEEDS FIX\] amount/);
+  assert.deepEqual(JSON.parse(await w.surface.memory()).periods, {});
+  w.lines[0].amount = 1;
+  await runSurface(w.surface, w.relay, null, now + 1000);
+  assert.ok(JSON.parse(await w.surface.memory()).periods.L1);
+  w.lines.length = 0;
+  await runSurface(w.surface, w.relay, null, now + 2000);
+  assert.deepEqual(JSON.parse(await w.surface.memory()).periods, {});
+});
+
+test("clearing a note reaches the relay; a page someone else edited stops only itself", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  const spec = (id: string) => ({ id, market: "SOL", condition: "price_below", value: 60, cooldownMinutes: 5, paused: false, note: "mine" });
+  w.watching.push(spec("W1"), spec("W2"));
+  await runSurface(w.surface, w.relay, null, now);
+  delete w.watching[0].note;
+  w.watching[1] = { id: "W2", skipped: "last edited by someone else" };
+  for (let i = 1; i < 3; i++) await runSurface(w.surface, w.relay, null, now + i * 1000);
+  const notes = [...w.watches.values()].map((x) => x.note);
+  assert.deepEqual(notes.sort(), ["mine", undefined]);
+  assert.equal(w.watches.size, 2);
+  assert.match(w.shown().status, /someone else/);
 });

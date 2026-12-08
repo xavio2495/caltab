@@ -9,7 +9,7 @@ import { parseIntent, understand, type Hedge, type Order, type Parsed } from "./
 import { intentId } from "./intents.ts";
 import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States } from "./orders-core.ts";
 import { limitPast, line, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
-import type { Answer, AuditLine, ModelCell, ModelValue, OrderView, Published, RecurringLine, Settings, Surface, WatchSpec } from "./surface.ts";
+import { MemoryRejected, type Answer, type AuditLine, type ModelCell, type ModelValue, type OrderView, type Published, type RecurringLine, type Settings, type Surface, type WatchSpec } from "./surface.ts";
 import { repeating } from "./titles.ts";
 import { CONDITIONS, holds, reading } from "./watches.ts";
 
@@ -73,7 +73,17 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   const markets = Object.keys(state.markets);
 
   // memory that cannot be trusted is empty: nothing is withdrawn on its say-so
-  const memory: Memory = { pages: [], events: {}, periods: {}, held: [], watches: [], ...(await attempt<Partial<Memory>>(async () => JSON.parse((await surface.memory()) || "{}"), {})) };
+  // only a memory that is not ours counts as empty: one that could not be read fails the tick, or
+  // writing the empty one back would forget what was handled and order a period twice
+  const stored = await surface
+    .memory()
+    .then((v) => JSON.parse(v || "{}") as Partial<Memory>)
+    .catch((e) => {
+      if (!(e instanceof MemoryRejected || e instanceof SyntaxError)) throw e;
+      problems.push(e.message);
+      return {};
+    });
+  const memory: Memory = { pages: [], events: {}, periods: {}, held: [], watches: [], ...stored };
   // null: which orders have a page is not known, so none is withdrawn, drafted or placed from the surface
   const here = await attempt<string[] | null>(() => surface.orderPages(), null);
   const written = (await cal?.written?.(now - 86_400_000)) ?? null;
@@ -147,7 +157,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     if (!spec.on) continue;
     const l = line([spec.id, spec.market, spec.action, spec.amount, spec.every, spec.time, spec.window, spec.before, spec.limitPct, spec.mode, spec.cap ?? ""]);
     if (typeof l === "string") {
-      await say(l);
+      await say(`[NEEDS FIX] ${l}`);
       continue;
     }
     const at = occurrence(l.day, l.at, l.window, now);
@@ -182,7 +192,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     }
   }
 
-  await attempt(() => runWatches(surface, relay, cal, state, accounts, memory, now), undefined);
+  await attempt(() => runWatches(surface, relay, cal, state, accounts, memory, now, problems), undefined);
 
   for (const driver of settings && here ? await surface.placements() : []) {
     const from = Math.ceil((now + 5 * 60_000) / 60_000) * 60_000;
@@ -234,7 +244,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   memory.events = Object.fromEntries(Object.entries(onEvent).filter(([id]) => states.has(id) && !old(id)));
   // only what still exists is remembered
   const lineIds = new Set([...(typed ?? []), ...fromEvents].map((x) => x.id));
-  if (typed && written) memory.periods = Object.fromEntries(Object.entries(memory.periods).filter(([id]) => lineIds.has(id)));
+  if (typed && (written || !cal)) memory.periods = Object.fromEntries(Object.entries(memory.periods).filter(([id]) => lineIds.has(id)));
   await surface.remember(JSON.stringify(memory));
 
   if (!cal) return;
@@ -272,22 +282,34 @@ async function fromEvent(e: Written, { relay, states, wallet, world, position, m
   return placed.rowId ? answer("PENDING", order.readback, placed.rowId) : answer("NEEDS FIX", placed.status);
 }
 
+const SPEC = ["market", "condition", "value", "wallet", "cooldownMinutes", "paused", "note"] as const;
+
 /** The surface's watches kept on the relay (shared with the AI's), each checked with plain arithmetic. */
-async function runWatches(surface: Surface, relay: Relay, cal: Calendar | null, state: any, accounts: { wallet: string; state: any }[], memory: Memory, now: number) {
+async function runWatches(surface: Surface, relay: Relay, cal: Calendar | null, state: any, accounts: { wallet: string; state: any }[], memory: Memory, now: number, problems: string[]) {
   const list = await relay("/v1/watches").catch((e: ApiError) => (e.status === 404 ? null : Promise.reject(e)));
   if (!list) return;
   const there = new Map<string, any>(list.watches.map((w: any) => [w.id, w]));
-  const typed: WatchSpec[] = await surface.watches();
+  const typed = await surface.watches();
   const mine = new Map<string, string>(); // relay id -> the surface's item
-  for (const { id: item, ...spec } of typed) {
+  const skipped = new Set<string>();
+  for (const entry of typed) {
+    const { id: item } = entry;
     const id = intentId("watch", surface.name, item);
+    if ("skipped" in entry) {
+      // still the owner's watch on the relay: not removed, and not changed to what someone else typed
+      problems.push(entry.skipped);
+      skipped.add(id);
+      continue;
+    }
     mine.set(id, item);
+    const { id: _, ...spec } = entry;
     if (!CONDITIONS.includes(spec.condition)) {
       await surface.note(item, `condition must be one of ${CONDITIONS.join(", ")}`);
       continue;
     }
     const old = there.get(id);
-    if (old && Object.entries(spec).every(([k, v]) => old[k] === v)) continue;
+    // every field, so that clearing a note or wallet reaches the relay too
+    if (old && SPEC.every((k) => (old[k] ?? "") === (spec[k] ?? ""))) continue;
     try {
       there.set(id, await relay(`/v1/watches/${id}`, "PUT", { ...spec, ...(old?.action ? { action: old.action } : {}) }));
       memory.held = memory.held.filter((x) => x !== id);
@@ -296,11 +318,11 @@ async function runWatches(surface: Surface, relay: Relay, cal: Calendar | null, 
     }
   }
   for (const id of memory.watches) {
-    if (mine.has(id) || !there.has(id)) continue;
+    if (mine.has(id) || skipped.has(id) || !there.has(id)) continue;
     await relay(`/v1/watches/${id}`, "DELETE");
     there.delete(id);
   }
-  memory.watches = [...mine.keys()];
+  memory.watches = [...mine.keys(), ...memory.watches.filter((id) => skipped.has(id))];
 
   const positions = accounts.flatMap(({ wallet, state: s }) =>
     (s.account?.positions ?? []).map((p: any) => [wallet, p.subaccount, p.market, 0, 0, 0, 0, 0, 0, p.liquidationPrice > 0 && p.mark ? (p.liquidationPrice / p.mark - 1) * 100 : null]),

@@ -30,7 +30,7 @@ export function line(r: Cell[]) {
   if (!["reduce", "buy", "sell", "target"].includes(String(action))) return "action must be reduce, buy, sell or target";
   // "$10" buys or sells that much, at the mark when the row is made
   const usd = typeof amount === "string" && (action === "buy" || action === "sell") ? Number(amount.match(/^\$(\d+(?:\.\d+)?)$/)?.[1]) : undefined;
-  if (usd === undefined && typeof amount !== "number") return "amount must be a number";
+  if (usd === undefined && !Number.isFinite(amount)) return "amount must be a number";
   if (usd !== undefined && !(usd > 0)) return 'amount must be a number, or dollars like "$10"';
   if (action === "reduce" && !(Number(amount) > 0 && Number(amount) <= 100)) return "reduce takes a percent above 0, up to 100";
   if (usd === undefined && (action === "buy" || action === "sell") && !(Number(amount) > 0)) return "units must be above 0";

@@ -2,7 +2,7 @@
 // reads the owner's input and shows results. Anyone else's words are never read as the owner's: an
 // item counts only if the owner wrote it last, or the worker did and its signed mark still matches.
 import type { Call } from "./notion.ts";
-import { ownerMark, type Answer, type Intent, type ModelCell, type Published, type RecurringLine, type Surface, type WatchSpec } from "./surface.ts";
+import { MemoryRejected, ownerMark, type Answer, type Intent, type ModelCell, type Published, type RecurringLine, type Surface, type WatchSpec } from "./surface.ts";
 
 const text = (content: string) => (content ? [{ text: { content: content.slice(0, 2000) } }] : []);
 const title = (v: string) => ({ title: text(v) });
@@ -162,12 +162,19 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
   const items = new Map<string, { page: any; mark: string; theirs: string[] }>(); // lines and watches last read
 
   /** The owner's pages of one database, each checked like a model cell. */
-  async function owned(database: string, properties: string[]) {
+  async function owned(database: string, properties: string[], skipped?: { id: string; skipped: string }[]) {
     const out: { id: string; get: (name: string) => unknown }[] = [];
     for (const page of await pages(database)) {
       const values = properties.map((k) => plain(page.properties[k]) as string | number | null);
       if (values.every((v) => v === null || v === "" || (v as unknown) === false)) continue;
-      const mark = await typed(database.toLowerCase(), page, values);
+      let mark: string;
+      try {
+        mark = await typed(database.toLowerCase(), page, values);
+      } catch (e) {
+        if (!skipped) throw e;
+        skipped.push({ id: page.id, skipped: (e as Error).message });
+        continue;
+      }
       items.set(page.id, { page, mark, theirs: properties });
       out.push({ id: page.id, get: (name) => plain(page.properties[name]) });
     }
@@ -245,7 +252,8 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
 
     async watches() {
       const fields = ["Market", "Condition", "Value", "At", "Wallet", "Cooldown minutes", "Paused", "Note"];
-      return (await owned("Watches", fields)).map(({ id, get }): WatchSpec => {
+      const skipped: { id: string; skipped: string }[] = [];
+      const read = (await owned("Watches", fields, skipped)).map(({ id, get }): WatchSpec => {
         const condition = String(get("Condition") ?? "");
         const [wallet, note] = [String(get("Wallet") ?? "").trim(), String(get("Note") ?? "")];
         return {
@@ -253,6 +261,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
           cooldownMinutes: get("Cooldown minutes") as number, paused: get("Paused") === true, ...(wallet && { wallet }), ...(note && { note }),
         };
       });
+      return [...read, ...skipped];
     },
 
     async note(itemId: string, value: string) {
@@ -270,7 +279,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
       const stored = await note("Caltab memory");
       const [mark, ...rest] = stored.split(".");
       const value = rest.join(".");
-      if (stored && mark !== ownerMark(secret, "caltab-memory", value)) throw new Error("the Caltab memory line was changed or cut, so it was ignored");
+      if (stored && mark !== ownerMark(secret, "caltab-memory", value)) throw new MemoryRejected("the Caltab memory line was changed or cut, so it was ignored");
       return value;
     },
     remember: async (value) => void (await note("Caltab memory", `${ownerMark(secret, "caltab-memory", value)}.${value}`)),

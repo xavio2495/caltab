@@ -254,3 +254,15 @@ test("recurring lines and watches are read only as the owner wrote them, and not
   w.edit(w.rows("Recurring")[0] ?? line, { Amount: text("$999") }, "stranger");
   await assert.rejects(w.surface.lines(), /someone else/);
 });
+
+test("one watch page edited by someone else is skipped, not the whole list", async () => {
+  const w = await start();
+  const text = (v: string) => ({ rich_text: [{ plain_text: v }] });
+  const watch = (name: string) => w.type("Watches", { Name: words(name), Market: text("SOL"), Condition: { select: { name: "price_below" } }, Value: { number: 58 }, "Cooldown minutes": { number: 10 } });
+  watch("a");
+  watch("b");
+  w.edit(w.rows("Watches")[1], { Value: { number: 1 } }, "stranger");
+  const got = await w.surface.watches();
+  assert.equal(got.length, 2);
+  assert.equal(got.filter((x) => "skipped" in x).length, 1);
+});

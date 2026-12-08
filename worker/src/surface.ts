@@ -98,6 +98,9 @@ export type Answer = { readback: string; status: string; rowId?: string; link?: 
 /** A model cell as computed: value null with the reason when it cannot be. */
 export type ModelValue = { name: string; value: number | null; error?: string };
 
+/** The stored memory is not ours to trust (changed, cut, or from before it was signed). */
+export class MemoryRejected extends Error {}
+
 /** A standing order as the owner typed it; the same fields as a Recurring tab line. */
 export type RecurringLine = {
   id: string;
@@ -153,12 +156,13 @@ export interface Surface {
   publish(state: Published): Promise<void>;
   /** ids of the orders that have an item here now, whoever made the item */
   orderPages(): Promise<string[]>;
-  /** a text the core keeps between ticks, so it can tell that something was removed; throws if it was changed by anyone else */
+  /** a text the core keeps between ticks, so it can tell that something was removed; throws MemoryRejected if it was changed by anyone else, and any other error if it could not be read */
   memory(): Promise<string>;
   remember(value: string): Promise<void>;
-  /** the owner's recurring lines and watches; throw rather than leave one out */
+  /** the owner's recurring lines and watches; lines() throws rather than leave one out */
   lines(): Promise<RecurringLine[]>;
-  watches(): Promise<WatchSpec[]>;
+  /** a watch the surface cannot trust comes back as `skipped` with the reason, and is left as the relay has it */
+  watches(): Promise<(WatchSpec | { id: string; skipped: string })[]>;
   /** what happened to one line or watch, shown beside it */
   note(itemId: string, text: string): Promise<void>;
 }
