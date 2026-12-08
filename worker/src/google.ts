@@ -72,3 +72,17 @@ export function sheets(id: string) {
 }
 
 export type Sheets = ReturnType<typeof sheets>;
+
+/** The same sheet, reading its list of tabs once until something changes the tabs. For one tick. */
+export function oneTick(s: Sheets): Sheets {
+  let tabs: Promise<any> | undefined;
+  return {
+    ...s,
+    meta: (fields?: string) => (fields ? s.meta(fields) : (tabs ??= s.meta())),
+    update: async (requests: unknown[]) => {
+      const done = await s.update(requests);
+      tabs = undefined;
+      return done;
+    },
+  };
+}
