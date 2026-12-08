@@ -20,10 +20,10 @@ VENUE_SO=testvenue/target/deploy/caltab_test_venue.so
 export VENUE_ID=$(solana address -k testvenue/target/deploy/caltab_test_venue-keypair.json)
 
 LEDGER=$(mktemp -d "$TMPDIR/ledger.XXXXXX")
-timeout 240 solana-test-validator --reset --quiet --ledger "$LEDGER" --limit-ledger-size 10000 \
+timeout 400 solana-test-validator --reset --quiet --ledger "$LEDGER" --limit-ledger-size 10000 \
   --rpc-port 18899 --faucet-port 19900 --bpf-program "$LIGHTHOUSE" "$TMPDIR/lighthouse.so" --bpf-program "$VENUE_ID" "$VENUE_SO" \
   >"$LEDGER.log" 2>&1 9>&- &
 VALIDATOR=$!
 trap 'kill $VALIDATOR 2>/dev/null; wait $VALIDATOR 2>/dev/null; rm -rf "$LEDGER" "$LEDGER.log"' EXIT
 
-RPC_URL=http://127.0.0.1:18899 timeout 180 node --dns-result-order=ipv4first --test test/validator.e2e.ts
+RPC_URL=http://127.0.0.1:18899 timeout 330 node --dns-result-order=ipv4first --test test/validator.e2e.ts

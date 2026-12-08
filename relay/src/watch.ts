@@ -1,7 +1,8 @@
 // Moves rows forward from what the chain shows: sends signed bytes inside their window, records fills.
-import { fetchNonce } from "@solana-program/system";
+import { fetchAllMaybeNonce } from "@solana-program/system";
 import {
   address,
+  createSolanaRpcSubscriptions,
   decompileTransactionMessage,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
@@ -10,6 +11,7 @@ import {
   type Signature,
   type SolanaRpcApi,
 } from "@solana/kit";
+import { setTimeout as sleep } from "node:timers/promises";
 import { orderInstruction, type Venue } from "./order.ts";
 import type { rowStore, Stored } from "./rows.ts";
 import { sendIfSimulates } from "./send.ts";
@@ -42,46 +44,133 @@ export async function readFill(rpc: Rpc<SolanaRpcApi>, signature: Signature, row
     units: Number(hit[1]) / 10 ** m.baseLotsDecimals,
     fee: 0, // the test venue charges none
     signature: signature as string,
+    url: `https://explorer.solana.com/tx/${signature}?cluster=devnet`,
     time: Number(tx.blockTime) * 1000,
   };
 }
 
-async function step(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number): Promise<Partial<Stored> | null> {
-  if (now < row.notBefore) return null;
-  const over = now > row.notAfter + GRACE;
-
-  if (row.status === "pending") {
-    // signed and sent by the user's own wallet: find it by its receipt
-    const recent = await rpc.getSignaturesForAddress(address(row.wallet), { limit: 50, commitment: "confirmed" }).send();
-    for (const s of recent) {
-      if (s.err || !s.memo?.endsWith(`caltab:${row.id}`)) continue;
-      const fill = await readFill(rpc, s.signature, row, venue);
-      if (fill) return { status: "filled", fill };
-    }
-    return over ? { status: "missed" } : null;
+// Everything the signed rows need from the chain, in two requests however many rows there are.
+async function look(rpc: Rpc<SolanaRpcApi>, signed: Stored[]) {
+  const seen = new Map<string, any>();
+  const nonces = new Map<string, string | null>();
+  // the RPC takes 256 signatures and 100 accounts at a time
+  for (let i = 0; i < signed.length; i += 100) {
+    const part = signed.slice(i, i + 100);
+    const [statuses, accounts] = await Promise.all([
+      rpc.getSignatureStatuses(part.map((r) => r.signed!.signature), { searchTransactionHistory: true }).send(),
+      fetchAllMaybeNonce(rpc, part.map((r) => address(r.signed!.nonceAccount)), { commitment: "confirmed" }),
+    ]);
+    part.forEach((r, j) => {
+      seen.set(r.id, statuses.value[j]);
+      const a = accounts[j];
+      nonces.set(r.id, a.exists ? (a.data.blockhash as string) : null);
+    });
   }
+  return { seen, nonces };
+}
 
+// A row the user's own wallet signs and sends: find it by its receipt.
+async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boolean): Promise<Partial<Stored> | null> {
+  const recent = await rpc.getSignaturesForAddress(address(row.wallet), { limit: 50, commitment: "confirmed" }).send();
+  for (const s of recent) {
+    if (s.err || !s.memo?.endsWith(`caltab:${row.id}`)) continue;
+    const fill = await readFill(rpc, s.signature, row, venue);
+    if (fill) return { status: "filled", fill };
+  }
+  return over ? { status: "missed" } : null;
+}
+
+async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, seen: any, nonce: string | null) {
   const signed = row.signed!;
-  const [seen] = (await rpc.getSignatureStatuses([signed.signature], { searchTransactionHistory: true }).send()).value;
+  const over = now > row.notAfter + GRACE;
   if (seen && seen.confirmationStatus !== "processed") {
     const fill = seen.err ? null : await readFill(rpc, signed.signature, row, venue);
     return fill ? { status: "filled", fill } : seen.err ? { status: "missed" } : null;
   }
-  // The nonce moved and our transaction is nowhere: the user cancelled.
-  const { data } = await fetchNonce(rpc, address(signed.nonceAccount), { commitment: "confirmed" });
-  if (data.blockhash !== signed.nonce) return seen ? null : { status: "cancelled", signed: undefined }; // drop the dead bytes
+  // The nonce moved, or its account is gone, and our transaction is nowhere: the user cancelled.
+  if (nonce !== signed.nonce) return seen ? null : { status: "cancelled", signed: undefined }; // drop the dead bytes
   if (now > row.notAfter) return over ? { status: "missed" } : null;
   const result = await sendIfSimulates(rpc, signed.wire);
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;
 }
 
-export async function tick(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, now = Math.floor(Date.now() / 1000)) {
-  for (const row of rows.active()) {
+// One pass. `scanWallets` also looks through wallet histories, which costs a request per waiting row.
+export async function tick(
+  rows: ReturnType<typeof rowStore>,
+  rpc: Rpc<SolanaRpcApi>,
+  venue: Venue,
+  now = Math.floor(Date.now() / 1000),
+  scanWallets = true,
+) {
+  const due = rows.active().filter((r) => now >= r.notBefore);
+  const signed = due.filter((r) => r.status !== "pending");
+  const chain = signed.length ? await look(rpc, signed) : null;
+  const work = scanWallets ? due : signed;
+  // together, so one slow row does not hold up another's send
+  await Promise.all(
+    work.map(async (row) => {
+      try {
+        const change =
+          row.status === "pending"
+            ? await scan(row, rpc, venue, now > row.notAfter + GRACE)
+            : await advance(row, rpc, venue, now, chain!.seen.get(row.id), chain!.nonces.get(row.id)!);
+        if (change) rows.save(row.id, row.status, change as Partial<Stored>);
+      } catch (e) {
+        console.error(`row ${row.id}: ${(e as Error).message}`);
+      }
+    }),
+  );
+}
+
+// Runs the passes. A websocket notice of any venue transaction triggers one at once, so a fill is seen
+// when it is confirmed; the one-second timer sends due orders and covers a dropped socket.
+export function run(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, wsUrl: string) {
+  const stop = new AbortController();
+  let pass = 0;
+  let busy = false;
+  let again = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  async function go(woken: boolean) {
+    if (busy) {
+      again ||= woken;
+      return;
+    }
+    busy = true;
+    clearTimeout(timer);
     try {
-      const change = await step(row, rpc, venue, now);
-      if (change) rows.save(row.id, row.status, change);
+      // wallet histories cost a request per waiting row: on a notice, else every fifth pass
+      await tick(rows, rpc, venue, undefined, woken || pass++ % 5 === 0);
     } catch (e) {
-      console.error(`row ${row.id}: ${(e as Error).message}`);
+      console.error(`watch: ${(e as Error).message}`);
+    }
+    busy = false;
+    if (stop.signal.aborted) return;
+    if (again) {
+      again = false;
+      void go(true);
+    } else timer = setTimeout(go, 1000, false);
+  }
+
+  async function listen() {
+    const subscriptions = createSolanaRpcSubscriptions(wsUrl);
+    while (!stop.signal.aborted) {
+      try {
+        const notices = await subscriptions
+          .logsNotifications({ mentions: [address(venue.exchange.programId)] }, { commitment: "confirmed" })
+          .subscribe({ abortSignal: stop.signal });
+        for await (const _ of notices) void go(true);
+      } catch {
+        if (!stop.signal.aborted) console.error("watch: websocket dropped, retrying");
+      }
+      await sleep(5000, undefined, { signal: stop.signal }).catch(() => {});
     }
   }
+
+  void listen();
+  void go(false);
+  return () => {
+    stop.abort();
+    clearTimeout(timer);
+  };
 }

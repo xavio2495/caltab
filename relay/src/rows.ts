@@ -6,7 +6,7 @@ import { invalid, type Row, type Venue } from "./order.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
 export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed };
-export type Fill = { price: number; units: number; fee: number; signature: string; time: number };
+export type Fill = { price: number; units: number; fee: number; signature: string; time: number; url?: string };
 
 export class RowError extends Error {
   status: number;
