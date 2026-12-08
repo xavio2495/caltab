@@ -84,7 +84,7 @@ export function functions(get: () => Snapshot | null, now: () => number = Date.n
     PM(id: string): Cell[][] {
       const { odds, error } = pm(id) ?? {};
       if (!odds || now() - odds.time > STALE_MS) return na(error ?? "waiting for data (open the Caltab pane)");
-      return [[value(odds.yes), value(odds.no), value(odds.question), odds.source, serial(odds.time)]];
+      return [[value(odds.yes), value(odds.no), value(odds.question), odds.source, serial(odds.time), odds.status]];
     },
   };
 }
