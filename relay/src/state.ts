@@ -6,6 +6,12 @@ const num = (v: unknown): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
+// Phoenix reports -1 when no price would liquidate the position.
+const price = (v: unknown) => {
+  const n = num(v);
+  return n !== null && n > 0 ? n : null;
+};
+
 export function markets(list: any[], stats: any[], symbols: string[] | null, now: number) {
   const bySymbol = new Map(stats.map((s) => [s.symbol, s]));
   const out: Record<string, unknown> = {};
@@ -50,7 +56,7 @@ export function account(state: any, list: any[], stats: any[]) {
         unrealizedPnl: size === null || entry === null || mark === null ? null : size * (mark - entry),
         initialMargin: num(pm?.initialMargin),
         maintenanceMargin: num(pm?.maintenanceMargin),
-        liquidationPrice: num(pm?.liquidationPrice),
+        liquidationPrice: price(pm?.liquidationPrice),
       });
     }
     return {
