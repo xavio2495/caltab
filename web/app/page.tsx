@@ -146,7 +146,7 @@ export default function Home() {
       </main>
 
       <footer className="border-t px-6 py-6 text-sm text-muted-foreground md:px-10">
-        Not for US persons. Perpetual futures can lose your whole deposit, and rules differ by country: check yours. Not legal or financial advice.
+        Perpetual futures can lose your whole deposit, and rules differ by country: check yours. Not legal or financial advice.
       </footer>
     </>
   );
