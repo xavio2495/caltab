@@ -1,0 +1,29 @@
+{
+ "id": "01a25669db62",
+ "put": {
+  "wallet": "7vKCPeQsW515wsJ5hpAirJkSwuZmXi7n1u4jCmhcvtw6",
+  "market": "SOL",
+  "side": "buy",
+  "units": 0.1,
+  "limitPrice": 59.38,
+  "notBefore": 1796746152910,
+  "notAfter": 1796746752910,
+  "mode": "presigned",
+  "reduceOnly": false
+ },
+ "audit": {
+  "signature": "3hfxfCiY9E7tmRLqbo3AvEbNALmAAPn1mXXE3mz9mCKt1GgA6bDGnSBgyYcvcpsMnYGQUpc9Qg5DBk86Lz6TxWJ9",
+  "rowId": "01a25669db62",
+  "memo": "caltab:01a25669db62",
+  "matches": true,
+  "order": {
+   "wallet": "7vKCPeQsW515wsJ5hpAirJkSwuZmXi7n1u4jCmhcvtw6",
+   "market": "SOL",
+   "side": "buy",
+   "units": 0.1,
+   "limitPrice": 59.38,
+   "reduceOnly": false
+  },
+  "time": 1796746155000
+ }
+}
