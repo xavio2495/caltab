@@ -32,7 +32,15 @@ function workspace() {
       databases.push(d);
       return json({ id: d.id, data_sources: [{ id: d.source }] });
     }
-    if (kind === "data_sources" && tail === "query") return json(batch(structuredClone(pages.filter((p) => p.source === id && !p.archived)), body.start_cursor));
+    if (kind === "data_sources" && tail === "query") {
+      // as since 2026-12-01: only the title comes back unless the columns are named, and an unknown name is refused
+      const schema = databases.find((d) => d.source === id)!.properties;
+      const named = searchParams.getAll("filter_properties");
+      if (named.some((name) => !schema[name])) return new Response("", { status: 400 });
+      const shown = named.length ? named : Object.keys(schema).filter((name) => "title" in schema[name]);
+      const found = pages.filter((p) => p.source === id && !p.trashed);
+      return json(batch(found.map((p) => structuredClone({ ...p, properties: Object.fromEntries(Object.entries(p.properties).filter(([name]) => shown.includes(name))) })), body.start_cursor));
+    }
     if (kind === "data_sources") {
       const d = databases.find((x) => x.source === id)!;
       Object.assign(d.properties, body.properties);
@@ -43,14 +51,15 @@ function workspace() {
     const page = init.method === "POST" ? { id: `p${++n}`, source: body.parent.data_source_id, created_by: { id: "bot" }, properties: {} as any } : pages.find((p) => p.id === id);
     if (init.method === "POST") pages.push(page);
     Object.assign(page.properties, body.properties);
-    if (body.archived) page.archived = true;
+    if ("archived" in body) return new Response("", { status: 400 });
+    if (body.in_trash) page.trashed = true;
     page.last_edited_by = { id: "bot" };
     return json(page);
   }) as unknown as typeof fetch;
   const waits: number[] = [];
   const call = client("secret-token", send, 0, async (ms) => void waits.push(ms));
   const named = (title: string) => databases.find((d) => d.title === title)!;
-  const rows = (title: string) => pages.filter((p) => p.source === named(title).source && !p.archived);
+  const rows = (title: string) => pages.filter((p) => p.source === named(title).source && !p.trashed);
   const type = (title: string, properties: object, by = "me", created = by) => {
     const page = { id: `p${++n}`, source: named(title).source, created_by: { id: created }, last_edited_by: { id: by }, properties };
     pages.push(page);
@@ -265,4 +274,14 @@ test("one watch page edited by someone else is skipped, not the whole list", asy
   const got = await w.surface.watches();
   assert.equal(got.length, 2);
   assert.equal(got.filter((x) => "skipped" in x).length, 1);
+});
+
+test("a column renamed while running is picked up at once, not refused for ever", async () => {
+  const w = await start();
+  w.type("Model", { Name: words("a"), Value: { number: 1 } });
+  assert.equal((await w.surface.model())[0].value, 1);
+  const { properties } = w.named("Model");
+  properties.Size = properties.Bump;
+  delete properties.Bump;
+  assert.equal((await w.surface.model())[0].value, 1);
 });

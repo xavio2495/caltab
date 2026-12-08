@@ -1,7 +1,7 @@
 // Notion as the whole workspace: databases under one page the owner shares. The core computes; this
 // reads the owner's input and shows results. Anyone else's words are never read as the owner's: an
 // item counts only if the owner wrote it last, or the worker did and its signed mark still matches.
-import type { Call } from "./notion.ts";
+import { querier, type Call } from "./notion.ts";
 import { MemoryRejected, ownerMark, type Answer, type Intent, type ModelCell, type Published, type RecurringLine, type Surface, type WatchSpec } from "./surface.ts";
 
 const text = (content: string) => (content ? [{ text: { content: content.slice(0, 2000) } }] : []);
@@ -77,10 +77,11 @@ export async function setupNotion(call: Call, page: string, secret: string): Pro
     }
   }
   // the two settings, marked so the empty values count until the owner types over them
+  const query = querier(call);
   const have: string[] = [];
   let next = "";
   do {
-    const list = await call("POST", `/data_sources/${sources.Settings}/query`, { page_size: 100, ...(next && { start_cursor: next }) });
+    const list = await query(sources.Settings, { page_size: 100, ...(next && { start_cursor: next }) });
     have.push(...list.results.map((p: any) => str(p.properties.Name)));
     next = list.has_more ? list.next_cursor : "";
   } while (next);
@@ -96,11 +97,12 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
   let me = "";
   const bot = async () => (me ||= (await call("GET", "/users/me")).id);
 
+  const query = querier(call);
   async function pages(name: string): Promise<any[]> {
     const all: any[] = [];
     let cursor: string | undefined;
     do {
-      const list = await call("POST", `/data_sources/${sources[name]}/query`, { page_size: 100, ...(cursor && { start_cursor: cursor }) });
+      const list = await query(sources[name], { page_size: 100, ...(cursor && { start_cursor: cursor }) });
       all.push(...list.results);
       cursor = list.has_more ? list.next_cursor : undefined;
     } while (cursor);
@@ -199,7 +201,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
       else if (page.properties.Place?.checkbox !== true) await change(page, row);
     }
     for (const page of remove ? old.values() : [])
-      if (page.created_by?.id === (await bot()) && page.properties.Place?.checkbox !== true) await call("PATCH", `/pages/${page.id}`, { archived: true });
+      if (page.created_by?.id === (await bot()) && page.properties.Place?.checkbox !== true) await call("PATCH", `/pages/${page.id}`, { in_trash: true });
   }
 
   return {
