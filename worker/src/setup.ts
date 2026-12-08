@@ -20,7 +20,7 @@ export async function ensure(s: Sheets) {
 const FIRST_CELL = new Map([...CONTENT, ...DASHBOARD].filter(([range]) => /!A1(:|$)/.test(range)).map(([range, v]) => [range.split("!")[0], String(v[0][0])]));
 
 /** Throws when a tab with one of our names holds something that is not ours. */
-async function checkOurs(s: Sheets, existing: string[]) {
+export async function checkOurs(s: Sheets, existing: string[]) {
   const named = existing.filter((t) => TABS.includes(t) && t !== "_caltab");
   if (!named.length) return;
   const grids = await s.get(named.map((t) => `'${t}'!A1:Z200`), "FORMULA");

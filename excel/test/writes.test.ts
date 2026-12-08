@@ -52,3 +52,26 @@ test("a refresh with nothing new to show writes no cell, though prices and time 
   assert.deepEqual(x.writes, []);
   assert.equal(live.get()!.asOf, 1_796_744_615_000);
 });
+
+test("ModelCells is computed in the add-in: results only, and HEDGE shows them", async () => {
+  const x = fakeExcel(["Sheet1"]);
+  await setup(x);
+  const typed = {
+    "ModelCells!A2": "price", "ModelCells!B2": "driver", "ModelCells!C2": 150, "ModelCells!E2": "SOL", "ModelCells!F2": "continuous", "ModelCells!G2": 1,
+    "ModelCells!A3": "treasury", "ModelCells!B3": "target", "ModelCells!D3": "2 * price",
+  };
+  for (const [k, v] of Object.entries(typed)) x.put(k, v);
+  const asOf = 1_796_744_600_000;
+  const live = session(excelSheets(x), () => async (path) => {
+    if (path === "/v1/rows") return { rows: [] };
+    if (path.startsWith("/v1/book/")) return { bids: [[150, 100]], asks: [[151, 100]] };
+    return { asOf, markets: markets(fx.markets, fx.stats, null, asOf), account: null };
+  }, () => true);
+  await live.refresh();
+  assert.deepEqual([x.value("ModelCells!H3"), x.value("ModelCells!I2"), x.value("ModelCells!M2")], [300, -2, "ok"]);
+  for (const [k, v] of Object.entries(typed)) assert.equal(x.value(k), v);
+  assert.deepEqual(live.get()!.hedges.get("price"), [-2, 300, 150, 0, "ok"]);
+  x.writes.length = 0;
+  await live.refresh();
+  assert.deepEqual(x.writes, []);
+});

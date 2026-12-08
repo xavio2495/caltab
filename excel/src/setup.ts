@@ -1,12 +1,17 @@
 // Adds the tabs the worker reads and writes. Existing tabs are left untouched.
+import { checkOurs } from "../../worker/src/setup.ts";
 import { CONTENT } from "../../worker/template/template.ts";
+import { excelSheets } from "./excel-sheets.ts";
 
 // Risk is left out: its formulas are written for Google Sheets.
-export const TABS = ["Settings", "Drivers", "Orders", "Audit", "_caltab", "Recurring"];
-// workbooks made before this tab keep working without it
-const OPTIONAL = ["Recurring"];
+export const TABS = ["Settings", "Drivers", "Orders", "Audit", "_caltab", "Recurring", "ModelCells"];
+// workbooks made before these tabs keep working without them
+const OPTIONAL = ["Recurring", "ModelCells"];
 
 export async function setup(excel: any) {
+  // the worker's code writes to any tab by a Caltab name, so a user's own one stops the setup
+  const sheets = excelSheets(excel);
+  await checkOurs(sheets, (await sheets.meta()).sheets.map((s: any) => s.properties.title));
   await excel.run({ delayForCellEdit: true }, async (context: any) => {
     const list = context.workbook.worksheets;
     list.load("items/name");
@@ -41,7 +46,7 @@ export async function ready(excel: any): Promise<boolean> {
     await context.sync();
     const names: string[] = list.items.map((s: any) => s.name);
     if (!TABS.every((t) => OPTIONAL.includes(t) || names.includes(t))) return false;
-    const heads = CONTENT.filter(([ref]) => /^(Settings|Drivers|Orders|Audit)!A1/.test(ref)).map(([ref, values]) => {
+    const heads = CONTENT.filter(([ref]) => /^(Settings|Drivers|Orders|Audit|Recurring|ModelCells)!A1/.test(ref) && names.includes(ref.split("!")[0])).map(([ref, values]) => {
       const range = list.getItem(ref.split("!")[0]).getRange("A1");
       range.load("values");
       return { range, want: values[0][0] };
