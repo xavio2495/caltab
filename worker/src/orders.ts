@@ -146,9 +146,11 @@ export async function placeHedges(s: Sheets, markets: any, now: number) {
     // 1% past the average fill (filled at least 95% of the time after 15 minutes in the replay), on the tick
     const buy = units > 0;
     const limit = (buy ? Math.ceil : Math.floor)((avgFill * (buy ? 1.01 : 0.99)) / m.tickSizeUsd) * m.tickSizeUsd;
-    await s.set([[`Orders!B${free + 2}:J${free + 2}`, [[
-      String(drivers[i][5]), buy ? "buy" : "sell", Math.abs(units), Number(limit.toFixed(8)),
+    // the whole row, so a reused slot keeps no id, status or line of the order before it
+    await s.set([[`Orders!A${free + 2}:T${free + 2}`, [[
+      "", String(drivers[i][5]), buy ? "buy" : "sell", Math.abs(units), Number(limit.toFixed(8)),
       serial(now + 5 * 60_000), serial(now + 65 * 60_000), "sign", false, Math.abs(units),
+      ...Array<string>(10).fill(""),
     ]]]]);
     free++;
   }

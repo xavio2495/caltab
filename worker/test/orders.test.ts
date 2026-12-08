@@ -146,3 +146,10 @@ test("editing a signed row keeps its status, so no other relay takes it as new",
   await syncOrders(m.sheets, other.relay, null, wallet);
   assert.equal(other.rows.size, 0);
 });
+
+test("Place hedge in a just-cleared slot starts a new order", async () => {
+  const m = sheetWith(["40fb1d4ccd8e", "", "buy", 1, 58, 0, 0, "sign", false, "", "filled", "", "old link"]);
+  await m.sheets.set([["Orders!T2", [["abcabcabcabc"]]], ["Drivers!A2", [["sol"]]], ["Drivers!F2", [["SOL"]]], ["Drivers!K2", [[-2, 118, 59, 0, "ok"]]], ["Drivers!P2", [[true]]]]);
+  await placeHedges(m.sheets, { SOL: { tickSizeUsd: 0.01 } }, 0);
+  assert.deepEqual(["A2", "B2", "K2", "M2", "T2"].map((c) => m.cells.get(`Orders!${c}`)), ["", "SOL", "", "", ""]);
+});
