@@ -25,6 +25,20 @@ test("a user's own tab of the same name is never taken over", async () => {
   assert.equal(await ready(x), false);
 });
 
+test("setup stops at a tab of the user's own with a Caltab name, and says which", async () => {
+  for (const tab of ["ModelCells", "Orders", "Odds"]) {
+    const x = fakeExcel(["Sheet1", tab]);
+    x.put(`${tab}!A1`, "mine");
+    await assert.rejects(setup(x), new RegExp(`own tab called "${tab}"`));
+    assert.equal(x.sheets.size, 2);
+  }
+  // one added to a workbook already set up is not written into either
+  const x = fakeExcel(["Sheet1"]);
+  await setup(x);
+  x.put("ModelCells!A1", "mine");
+  assert.equal(await ready(x), false);
+});
+
 test("the relay URL and token are checked before they are kept", () => {
   const kept = new Map<string, string>();
   const s = settings({ getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v) });

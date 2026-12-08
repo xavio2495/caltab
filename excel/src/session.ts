@@ -49,11 +49,16 @@ export function session(sheets: Sheets, relay: () => Relay, bound: () => boolean
     const quiet: Sheets = { ...sheets, set: (data, input) => sheets.set(data.filter(([range]) => !UNREAD.has(range)), input) };
     await tick(quiet, capture, null);
     const [names, hedges] = await sheets.get(["Drivers!A2:A51", "Drivers!K2:O51"]);
+    // the model's drivers too; one of the same name in Drivers wins
+    const tabs = (await sheets.meta()).sheets.map((s: any) => s.properties.title);
+    const [model] = tabs.includes("ModelCells") ? await sheets.get(["ModelCells!A2:M201"]) : [[]];
+    const byDriver = new Map<string, Cell[]>(model.filter((r) => r[0] && r[1] === "driver").map((r) => [String(r[0]).trim(), r.slice(8, 13)]));
+    names.forEach((r, i) => r[0] && byDriver.set(String(r[0]).trim(), hedges[i]));
     snapshot = {
       asOf: seen[0].state.asOf,
       markets: seen[0].state.markets,
       accounts: new Map(seen.filter((x) => x.wallet).map((x) => [x.wallet, x.state.account?.positions ?? []])),
-      hedges: new Map(names.flatMap((r, i): [string, Cell[]][] => (r[0] ? [[String(r[0]).trim(), hedges[i]]] : []))),
+      hedges: byDriver,
     };
   }
 
