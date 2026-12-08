@@ -146,3 +146,33 @@ test("a bond seen in history but gone after its expiry is closed; a failed openi
   await failed.pass(failed.instant - 30);
   assert.equal(failed.row().status, "pending");
 });
+
+test("the deposit is not offered back while an unsent bonded order may still be claimed", async () => {
+  const owner = await generateKeyPairSigner();
+  const nonceAccount = await nonceAddress(owner.address, ID);
+  const dutyAccount = (await generateKeyPairSigner()).address;
+  const instant = Math.floor(Date.now() / 1000) + 60;
+  const world = { duty: "open" as string | null, instant, authority: owner.address as string, nonce: NONCE, height: 50n, history: 0 };
+  const fake = chain(world);
+  const rpc = {
+    ...fake,
+    getAccountInfo: (a: string) => (a === nonceAccount ? sends(() => ({ value: { data: [Buffer.from(getNonceEncoder().encode({ version: NonceVersion.Current, state: NonceState.Initialized, authority: owner.address, blockhash: world.nonce as never, lamportsPerSignature: 5000n })).toString("base64"), "base64"], executable: false, lamports: 1_500_000n, owner: SYSTEM_PROGRAM_ADDRESS, space: BigInt(getNonceSize()), rentEpoch: 0n } })) : fake.getAccountInfo()),
+    getBalance: () => sends(() => ({ value: 1_500_000n })),
+    getLatestBlockhash: () => sends(() => ({ value: { blockhash: NONCE, lastValidBlockHeight: 9n } })),
+  };
+  const bonded = { program: (await generateKeyPairSigner()).address, keeper: owner.address, venue: venue.exchange.programId, payout: "1", ask: async () => ({ signature: "s" }) } as unknown as Bonded;
+  // the chain's clock has not reached the deadline, though ours has
+  const server = relay("t".repeat(32), async () => ({}), { testVenue: venue, rpc: rpc as never, bonded, chainTime: async () => instant }).listen(0);
+  server.rows.put(ID, { wallet: owner.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 60, notBefore: instant * 1000, notAfter: (instant + 301) * 1000, mode: "bonded", reduceOnly: false }, venue, () => 60);
+  server.rows.save(ID, "pending", { status: "missed", duty: { account: dutyAccount, payout: "1", state: "open" }, signed: { wire: "AA==" as never, nonceAccount, nonce: NONCE, signature: "" as never } });
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const k = new URL((server.rows.list()[0] as any).link).searchParams.get("k");
+  const step = async () => ((await (await fetch(`${base}/sign/${ID}/step?k=${k}`)).json()) as any).step;
+  assert.equal(await step(), "done");
+  world.nonce = OTHER; // spent for nothing: no claim is possible, so the deposit is the user's to take
+  assert.equal(await step(), "reclaim");
+  world.nonce = NONCE;
+  world.duty = "claimed";
+  assert.equal(await step(), "reclaim");
+  server.close();
+});

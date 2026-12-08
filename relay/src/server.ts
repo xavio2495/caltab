@@ -260,6 +260,10 @@ export function relay(
       return { ...base, ...latest, step: "bond" as const, nonce: account.data.blockhash as string, feeLamports: String(fee), dutyRentLamports: String(rent) };
     }
     if (live) return { ...base, ...latest, step: "cancel" as const };
+    // An open bond whose nonce is still unspent may yet be claimed: the chain's clock, which decides
+    // that, can trail ours. Closing the nonce account now would destroy the proof for good.
+    if (!open && row.duty && row.signed && account.exists && account.data.blockhash === row.signed.nonce && (await dutyState(rpc, row.duty.account))?.state === "open")
+      return { ...base, step: "done" as const };
     // the row is over: its nonce account still holds the user's deposit
     if (!open) {
       const { value: lamports } = await rpc.getBalance(nonceAccount, { commitment: "confirmed" }).send();
