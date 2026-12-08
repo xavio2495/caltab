@@ -2,12 +2,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
-import { address, createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
+import { address, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
 import { fetchMaybeNonce, getNonceSize } from "@solana-program/system";
 import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./order.ts";
 import { describe, differences, page, STYLE } from "./review.ts";
 import { sendIfSimulates } from "./send.ts";
 import { nonceAddress, stepTransaction } from "./steps.ts";
+import { patientRpc } from "./rpc.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { tick } from "./watch.ts";
 import { account, markets } from "./state.ts";
@@ -290,7 +291,7 @@ if (import.meta.main) {
   const port = Number(process.env.PORT || 8787);
   const dir = process.env.DATA_DIR || "data";
   mkdirSync(dir, { recursive: true });
-  const rpc = createSolanaRpc(process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com");
+  const rpc = patientRpc(process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com");
   const venue: Venue | null = process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null;
   const linkSecret = process.env.LINK_SECRET ?? "";
   if (linkSecret.length < 32 || linkSecret === process.env.RELAY_TOKEN) throw new Error("LINK_SECRET must be at least 32 characters and differ from RELAY_TOKEN");

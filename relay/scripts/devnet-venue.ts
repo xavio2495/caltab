@@ -7,7 +7,6 @@ import {
   address,
   appendTransactionMessageInstructions,
   createKeyPairSignerFromBytes,
-  createSolanaRpc,
   createTransactionMessage,
   generateKeyPairSigner,
   getBase64EncodedWireTransaction,
@@ -18,11 +17,12 @@ import {
   type Instruction,
 } from "@solana/kit";
 import { setTimeout as sleep } from "node:timers/promises";
+import { patientRpc } from "../src/rpc.ts";
 import { createMarketInstructions, MARKET_SIZE, setPriceInstruction, testVenue } from "../src/testvenue.ts";
 
 const [programArg, file, list = "SOL,BTC,ETH,GOLD,SPY,EURUSD"] = process.argv.slice(2);
 if (!programArg || !file) throw new Error("usage: devnet-venue.ts <program id> <venue file> [markets]");
-const rpc = createSolanaRpc("https://api.devnet.solana.com"); // fixed: this script only ever writes to devnet
+const rpc = patientRpc("https://api.devnet.solana.com"); // fixed: this script only ever writes to devnet
 const keyFile = `${homedir()}/.cache/caltab-keys/deployer.json`;
 const authority = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(keyFile, "utf8"))));
 const programId = address(programArg);
