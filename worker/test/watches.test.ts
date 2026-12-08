@@ -76,3 +76,17 @@ test("a relay without watches leaves the tab alone", async () => {
   await watches(m.sheets, async () => Promise.reject(new ApiError(404, "not found")), null, { markets: {} }, [], "", 0);
   assert.equal(m.cells.get("Watches!A2"), undefined);
 });
+
+test("typing done while the tick runs is not written over, and is taken up next time", async () => {
+  const { m, r } = setup();
+  const slow: Relay = async (path, method, body) => {
+    if (method === "PUT") await m.sheets.set([["Watches!D2", [[55]]]]);
+    return r.relay(path, method, body);
+  };
+  const run = (relay: Relay) => watches(m.sheets, relay, null, { markets: { SOL: { mark: 60 } } }, [], "", 60_000);
+  await run(slow);
+  assert.equal(m.cells.get("Watches!D2"), 55);
+  await run(r.relay);
+  assert.equal(m.cells.get("Watches!D2"), 55);
+  assert.deepEqual([...r.store.values()].map((w) => w.value), [55]);
+});
