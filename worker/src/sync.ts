@@ -7,6 +7,7 @@ import { audit } from "./audit.ts";
 import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
 import { intents } from "./intents.ts";
+import { notionIntents, type Notion } from "./notion.ts";
 import { odds } from "./odds.ts";
 import { titles } from "./titles.ts";
 import { watches } from "./watches.ts";
@@ -94,7 +95,7 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
   }
 }
 
-export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "") {
+export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null) {
   const restored = await restore(s);
   const [walletCell, runCell, rows, from] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom]);
   // say which drivers an interrupted run had left changed
@@ -150,6 +151,8 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());
   await intents(s, relay, wallets[0] ?? "", network, state, Date.now());
   if (cal) await titles(s, relay, cal, wallets[0] ?? "", network, state, Date.now());
+  // Notion being down must not hold up the orders already in the sheet
+  if (pages) await notionIntents(s, relay, pages, wallets[0] ?? "", network, state, Date.now()).catch((e) => console.error(e.message));
   await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
   await audit(s, relay, state.markets);
   await odds(s, relay);

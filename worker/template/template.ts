@@ -23,6 +23,7 @@ export const LAYOUT = {
   watches: "Watches!A2:H51",
   watchStatus: "Watches!I2:M51",
   watchState: "_caltab!AL1",
+  notionSeen: "_caltab!AN1",
   alerts: "Alerts!A2:E201",
   oddsIds: "Odds!A2:A51",
   odds: "Odds!B2:F51",

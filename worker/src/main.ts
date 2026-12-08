@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { paste } from "../template/template.ts";
 import { calendar } from "./calendar.ts";
 import { sheets } from "./google.ts";
+import { notion } from "./notion.ts";
 import { setup } from "./setup.ts";
 import { relayClient } from "./relay.ts";
 import { tick } from "./sync.ts";
@@ -24,10 +25,12 @@ if (process.argv[2] === "setup") await setup(sheet);
 else {
   const relay = relayClient(need("RELAY_URL"), need("RELAY_TOKEN"));
   const sheetUrl = `https://docs.google.com/spreadsheets/d/${need("CALTAB_SHEET_ID")}`;
+  const { NOTION_TOKEN, NOTION_DATA_SOURCE_ID, NOTION_OWNER_ID } = process.env;
+  const pages = NOTION_TOKEN && NOTION_DATA_SOURCE_ID && NOTION_OWNER_ID ? notion(NOTION_TOKEN, NOTION_DATA_SOURCE_ID, NOTION_OWNER_ID) : null;
   // set HIDE_ROW_LINKS=1 for a sheet that others can view
   const hide = process.env.HIDE_ROW_LINKS === "1";
   const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, need("CALTAB_SHEET_ID"), undefined, process.env.CALTAB_OWNER_EMAIL) : null;
-  if (process.argv[2] === "once") await tick(sheet, relay, cal, hide, sheetUrl);
+  if (process.argv[2] === "once") await tick(sheet, relay, cal, hide, sheetUrl, pages);
   else {
     // Ticks must not overlap: two at once would flip the same driver cell.
     // Run with one instance only.
@@ -37,7 +40,7 @@ else {
       if (running) return res.writeHead(409).end();
       running = true;
       try {
-        await tick(sheet, relay, cal, hide, sheetUrl);
+        await tick(sheet, relay, cal, hide, sheetUrl, pages);
         res.writeHead(204).end();
       } catch (e) {
         console.error((e as Error).message);
