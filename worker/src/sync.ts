@@ -102,7 +102,8 @@ async function driverResults(s: Sheets, rows: Cell[][], stored: Cell[][], flippe
     }];
   });
   const refs = shareValues ? list.flatMap((h) => [h.cell, h.to]).filter((c) => CELL.test(c) && !managed.has(c.split("!")[0].replaceAll("'", "").toLowerCase())) : [];
-  const got = refs.length ? await s.get(refs) : [];
+  // one mistyped tab makes Google refuse the whole batch: then each is read alone, and only it is null
+  const got = !refs.length ? [] : await s.get(refs).catch(() => Promise.all(refs.map((ref) => s.get([ref]).then(([g]) => g, () => []))));
   const values = new Map(refs.map((ref, i) => [ref, n(got[i][0]?.[0])]));
   return list.map(({ cell, to, ...h }) => ({ ...h, ...(shareValues ? { value: values.get(cell) ?? null, target: { name: to, value: values.get(to) ?? null } } : {}) }));
 }
@@ -181,7 +182,8 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   const typed = await driverResults(s, rows, stored, flipped, shareValues);
   const named = new Set(typed.map((h) => key(h.driver)));
   const results = [...typed, ...computed.filter((h) => !named.has(key(h.driver)))];
-  if (results.length) await share(relay, surface, state.asOf, shareValues, results);
+  // sent even when empty: it is what removes results, and values, shared before
+  await share(relay, surface, state.asOf, shareValues, results);
 
   await placeHedges(s, state.markets, Date.now());
   await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());

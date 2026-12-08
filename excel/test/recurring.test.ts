@@ -14,6 +14,7 @@ test("a recurring line in the workbook becomes one order, put to the relay once"
   for (const [c, v] of Object.entries(line)) x.put(`Recurring!${c}2`, v);
   const rows: any[] = [];
   const live = session(excelSheets(x), () => async (path, method) => {
+    if (path.startsWith("/v1/hedges/")) return {};
     if (method === "PUT") {
       rows.push({ id: path.split("/").pop(), status: "pending", link: "https://relay/r/1", fill: null });
       return rows.at(-1);

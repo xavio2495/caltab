@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parseIntent, understand, type Parsed } from "../src/intent.ts";
 import { modelTab } from "../src/model-tab.ts";
+import { share } from "../src/share.ts";
 import { tick } from "../src/sync.ts";
 import { fake } from "./fake.ts";
 
@@ -56,4 +57,34 @@ test("each tick hands the results to the relay; cell values only when sharing is
     const allowed = ["driver", "market", "kind", "swing", "units", "notional", "avgFill", "residual", "status", "value", "target"];
     assert.ok(sent.drivers.every((d: any) => Object.keys(d).every((k) => allowed.includes(k))), "nothing the schema refuses");
   }
+});
+
+const relayFor = (sent: any[]) => async (path: string, _method?: string, body?: any) =>
+  path.startsWith("/v1/hedges/") ? sent.push(body)
+  : path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : path.startsWith("/v1/book/") ? book : { asOf: 5, markets, account: null };
+
+test("a driver pointing at a tab that is not there leaves the tick running", async () => {
+  const m = fake({ "Settings!B5": true, "Drivers!A2": "bad", "Drivers!B2": "Typo!B1", "Drivers!E2": "Model!B2", "Model!B2": 7, "Drivers!F2": "SOL" });
+  const get = m.sheets.get;
+  m.sheets.get = async (ranges, render) => {
+    if (ranges.some((r) => r.startsWith("Typo!"))) throw new Error("google 400: Unable to parse range");
+    return get(ranges, render);
+  };
+  const sent: any[] = [];
+  await tick(m.sheets, relayFor(sent));
+  assert.deepEqual([sent[0].drivers[0].value, sent[0].drivers[0].target], [null, { name: "Model!B2", value: 7 }]);
+});
+
+test("switching sharing off or emptying the model clears what was shared; long fields do not sink the rest", async () => {
+  const sent: any[] = [];
+  await tick(fake({}).sheets, relayFor(sent));
+  assert.deepEqual([sent[0].shareValues, sent[0].drivers], [false, []]);
+
+  const long = { market: "SOL", swing: null, units: null, notional: null, avgFill: null, residual: null };
+  await share(relayFor(sent), "sheet", 1, true, [
+    { ...long, driver: "x".repeat(101), status: "ok" },
+    { ...long, driver: "fine", status: "e".repeat(500), value: 1, target: { name: "t".repeat(101), value: 2 } },
+  ]);
+  const [d] = sent[1].drivers;
+  assert.deepEqual([sent[1].drivers.length, d.driver, d.status.length, d.value, d.target], [1, "fine", 300, 1, undefined]);
 });
