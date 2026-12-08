@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { csv, TEMPLATES } from "../template/gallery.ts";
 import { run } from "../src/engine.ts";
@@ -45,5 +47,14 @@ test("a template never goes over the user's cells, and a wrong name writes nothi
     assert.ok(!w.written.some(([range]) => range.startsWith("ModelCells!")));
     assert.deepEqual(w.written[0], ["Settings!B6", [[""]]]);
     assert.match(String(w.written[1][1][0][0]), why);
+  }
+});
+
+test("the printing commands end there, with no environment set", () => {
+  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+  for (const args of [["functions"], ["template", "treasury"]]) {
+    const got = spawnSync(process.execPath, [main, ...args], { env: {}, encoding: "utf8", timeout: 20_000 });
+    assert.equal(got.status, 0, got.stderr);
+    assert.ok(got.stdout.length > 100);
   }
 });

@@ -20,6 +20,7 @@ const need = (name: string) => {
 
 if (process.argv[2] === "functions") {
   console.log(paste());
+  process.exit(0);
 } else if (process.argv[2] === "template") {
   const name = process.argv.slice(3).join(" ");
   if (!Object.hasOwn(TEMPLATES, name)) throw new Error(`choose one of: ${Object.keys(TEMPLATES).join(", ")}`);
