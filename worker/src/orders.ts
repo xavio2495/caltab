@@ -106,9 +106,9 @@ export async function placeHedges(s: Sheets, markets: any, now: number) {
     if (status !== "ok" || !m || !units || typeof units !== "number" || typeof avgFill !== "number") continue;
     while (orders[free]?.[1]) free++;
     if (free >= 100) throw new Error("Orders tab is full");
-    // half a percent past the average fill, on the order's tick
+    // 1% past the average fill (filled at least 95% of the time after 15 minutes in the replay), on the tick
     const buy = units > 0;
-    const limit = (buy ? Math.ceil : Math.floor)((avgFill * (buy ? 1.005 : 0.995)) / m.tickSizeUsd) * m.tickSizeUsd;
+    const limit = (buy ? Math.ceil : Math.floor)((avgFill * (buy ? 1.01 : 0.99)) / m.tickSizeUsd) * m.tickSizeUsd;
     await s.set([[`Orders!B${free + 2}:J${free + 2}`, [[
       String(drivers[i][5]), buy ? "buy" : "sell", Math.abs(units), Number(limit.toFixed(8)),
       serial(now + 5 * 60_000), serial(now + 65 * 60_000), "sign", false, Math.abs(units),
