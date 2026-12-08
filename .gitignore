@@ -9,3 +9,4 @@ dist/
 .clasprc.json
 relay/data/
 relay/testvenue/target/
+relay/public/

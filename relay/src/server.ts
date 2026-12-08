@@ -2,15 +2,20 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
-import { createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address } from "@solana/kit";
-import { buildTransaction, signedForRow, wire, type Venue } from "./order.ts";
-import { describe, differences, page } from "./review.ts";
+import { createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type SolanaRpcApi } from "@solana/kit";
+import { fetchMaybeNonce, getNonceSize } from "@solana-program/system";
+import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./order.ts";
+import { describe, differences, page, STYLE } from "./review.ts";
+import { sendIfSimulates } from "./send.ts";
+import { nonceAddress, stepTransaction } from "./steps.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { tick } from "./watch.ts";
 import { account, markets } from "./state.ts";
 
 const PHOENIX = process.env.PHOENIX_API_URL || "https://perp-api.phoenix.trade";
 const ICON = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#0a0a0a"/><path d="M42 22a14 14 0 1 0 0 20" fill="none" stroke="#fff" stroke-width="7"/></svg>';
+const signShell = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Caltab signing</title>
+<style>${STYLE}</style><h1 id="title">Loading</h1><p>Testnet</p><div id="out" aria-live="polite"></div><script type="module" src="/sign.js"></script></html>`;
 const sha = (s: string) => createHash("sha256").update(s).digest();
 
 export function relay(
@@ -23,6 +28,7 @@ export function relay(
     // The venue orders are signed for. Without one, rows can be reviewed but not signed.
     testVenue = null as Venue | null,
     blockhash = null as null | (() => Promise<{ blockhash: string; lastValidBlockHeight: bigint }>),
+    rpc = null as null | Rpc<SolanaRpcApi>,
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
@@ -58,7 +64,7 @@ export function relay(
     const now = Date.now() / 1000;
     const closed =
       !testVenue || !blockhash ? "Signing opens when the relay has its testnet venue."
-      : row.mode !== "sign" ? "Pre-signed rows cannot be signed here yet."
+      : row.mode !== "sign" ? "This row is signed ahead of time."
       : row.status !== "pending" ? `This row is ${row.status}.`
       : now < row.notBefore ? "The window has not opened yet. Come back at the time above."
       : now > row.notAfter ? "The window is over."
@@ -95,6 +101,39 @@ export function relay(
     const signature = getSignatureFromTransaction(getTransactionDecoder().decode(getBase64Encoder().encode(transaction)));
     if (!rows.save(id, "pending", { status: "signed", signed: { wire: transaction, nonceAccount, nonce, signature } })) throw new RowError(409, "row changed");
     return { status: "signed" };
+  }
+
+  // What the signing page should do next for a pre-signed row.
+  async function nextStep(id: string, k: string) {
+    const row = rows.open(id, k);
+    if (!testVenue || !rpc || row.mode !== "presigned") throw new RowError(409, "nothing to sign here");
+    const nonceAccount = await nonceAddress(row.wallet, row.id);
+    const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue, nonceAccount };
+    const open = row.status === "pending" && Date.now() / 1000 < row.notAfter;
+    if (!open && row.status !== "signed" && row.status !== "sent") return { ...base, step: "done" as const };
+    const { value } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
+    const latest = { blockhash: value.blockhash, lastValidBlockHeight: String(value.lastValidBlockHeight) };
+    const account = await fetchMaybeNonce(rpc, nonceAccount, { commitment: "confirmed" });
+    if (!open) return { ...base, ...latest, step: "cancel" as const };
+    if (account.exists) return { ...base, step: "order" as const, nonce: account.data.blockhash as string };
+    const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(getNonceSize())).send();
+    return { ...base, ...latest, step: "setup" as const, lamports: String(lamports) };
+  }
+
+  // A signed nonce setup or cancel comes back: it must be exactly what the page was given.
+  async function submit(id: string, k: string, req: IncomingMessage) {
+    const next = await nextStep(id, k);
+    if (next.step !== "setup" && next.step !== "cancel") throw new RowError(409, `nothing to submit, next is ${next.step}`);
+    const { transaction, blockhash, lastValidBlockHeight } = (await json(req)) ?? {};
+    const good = async () => {
+      const asked = { ...next, blockhash, lastValidBlockHeight };
+      const expected = await stepTransaction(asked);
+      return signedBy(transaction, expected.messageBytes, next.row.wallet);
+    };
+    if (!(await good().catch(() => false))) throw new RowError(400, "not this row's transaction signed by its wallet");
+    const result = await sendIfSimulates(rpc!, transaction);
+    if (!result.sent) throw new RowError(409, "the network refused it in simulation");
+    return { signature: result.signature };
   }
 
   async function route(method: string, url: URL, req: IncomingMessage) {
@@ -138,11 +177,22 @@ export function relay(
     const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
     try {
       const url = new URL(req.url ?? "/", "http://relay");
-      const open = url.pathname.match(/^\/(r|pay|signed)\/([0-9a-f]{12})$/);
+      const open = url.pathname.match(/^\/(r|pay|signed|sign)\/([0-9a-f]{12})(\/step)?$/);
+      if (url.pathname === "/sign.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL("../public/sign.js", import.meta.url), "utf8"));
       if (url.pathname === "/icon.svg") return reply(200, "image/svg+xml", ICON);
       if (open) {
-        const [, kind, id] = open;
+        const [, kind, id, step] = open;
         const k = url.searchParams.get("k") ?? "";
+        if (step && kind !== "sign") throw new RowError(404, "not found");
+        if (step) return send(200, await nextStep(id, k));
+        if (kind === "sign") {
+          if (req.method === "POST") return send(200, await submit(id, k, req));
+          const row = rows.open(id, k);
+          if (!testVenue || !rpc || row.mode !== "presigned") throw new RowError(409, "nothing to sign here");
+          res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
+          res.setHeader("x-frame-options", "DENY");
+          return reply(200, "text/html; charset=utf-8", signShell);
+        }
         if (kind === "signed") return send(200, await accept(id, k, req.method ?? "GET", req));
         if (kind === "pay") {
           // wallets call this from their own origin
@@ -154,9 +204,10 @@ export function relay(
         }
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
+        const signUrl = row.mode === "presigned" && testVenue && rpc ? `${publicUrl}/sign/${id}?k=${k}` : null;
         res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
         res.setHeader("x-frame-options", "DENY");
-        return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed));
+        return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));
       }
       if (!timingSafeEqual(sha(req.headers.authorization ?? ""), want)) throw new RowError(401, "unauthorized");
       send(200, await route(req.method ?? "GET", url, req));
@@ -199,6 +250,7 @@ if (import.meta.main) {
   const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {
     testVenue: venue,
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
+    rpc,
     db: `${dir}/rows.db`,
     publicUrl: process.env.PUBLIC_URL || `http://localhost:${port}`,
     bandPct: Number(process.env.ROW_BAND_PCT || 2),

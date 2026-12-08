@@ -133,10 +133,14 @@ export async function matchesRow(base64: string, row: Row, venue: Venue, lifetim
   return bytes[0] === 1 && bytes.subarray(65).equals(message);
 }
 
-// What the relay may store: this row's message, signed by the row's wallet.
-export async function signedForRow(base64: string, row: Row, venue: Venue, lifetime: Lifetime) {
-  if (!(await matchesRow(base64, row, venue, lifetime))) return false;
+// True if these wire bytes are this message with the wallet's own valid signature.
+export async function signedBy(base64: string, messageBytes: ArrayLike<number>, wallet: string) {
   const bytes = Buffer.from(base64, "base64");
-  const key = await getPublicKeyFromAddress(address(row.wallet));
+  if (bytes[0] !== 1 || !bytes.subarray(65).equals(Buffer.from(messageBytes as Uint8Array))) return false;
+  const key = await getPublicKeyFromAddress(address(wallet));
   return verifySignature(key, bytes.subarray(1, 65) as Uint8Array as SignatureBytes, bytes.subarray(65));
 }
+
+// What the relay may store: this row's message, signed by the row's wallet.
+export const signedForRow = async (base64: string, row: Row, venue: Venue, lifetime: Lifetime) =>
+  signedBy(base64, (await buildTransaction(row, venue, lifetime)).messageBytes, row.wallet);
