@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { HISTORY_MARKETS, HISTORY_ROWS } from "../template/style.ts";
 import { LAYOUT as L } from "../template/template.ts";
-import { oneTick, type Cell, type Sheets, type Write } from "./google.ts";
+import { oneTick, type Cell, type Sheets, type Write, reason } from "./google.ts";
 import { sizeHedge } from "./engine.ts";
 import { key } from "./formula.ts";
 import { loadTemplate, modelTab } from "./model-tab.ts";
@@ -193,10 +193,10 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   await intents(s, relay, wallets[0] ?? "", network, state, Date.now());
   if (cal) await titles(s, relay, cal, wallets[0] ?? "", network, state, Date.now());
   // Notion being down must not hold up the orders already in the sheet
-  if (pages) await notionIntents(s, relay, pages, wallets[0] ?? "", network, state, Date.now()).catch((e) => console.error(e.message));
+  if (pages) await notionIntents(s, relay, pages, wallets[0] ?? "", network, state, Date.now()).catch((e) => console.error(reason(e)));
   await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
   // after the orders, so what they take is counted
-  await policyTab(s, relay).catch((e) => console.error(e.message));
+  await policyTab(s, relay).catch((e) => console.error(reason(e)));
   await audit(s, relay, state.markets);
   await odds(s, relay);
   await watches(s, relay, cal, state, positions, sheetUrl, Date.now());

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, publicEncrypt, constants } from "node:crypto";
 import { test } from "node:test";
+import { intentId } from "../src/intents.ts";
 import { fleet, openBox, shown, type Connection, type Deps } from "../src/fleet.ts";
 import { ApiError, type Sheets } from "../src/google.ts";
 
@@ -105,4 +106,13 @@ test("only the worker's key opens a Notion token box", () => {
   const box = publicEncrypt({ key: publicKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, Buffer.from("ntn_example")).toString("base64");
   assert.equal(openBox(box, privateKey), "ntn_example");
   assert.equal(shown(new Error("anything with a token ntn_x")), "refresh failed; it is retried");
+});
+
+test("two owners saying the same thing get different row ids, and self-hosted ids are unchanged", async () => {
+  const before = intentId("sheet", "buy 1 SOL", 5);
+  const seen: string[] = [];
+  const w = world([conn("a", "t1"), conn("b", "t2")], { runSheet: async () => void (await null, seen.push(intentId("sheet", "buy 1 SOL", 5))) });
+  await w.run();
+  assert.equal(new Set([...seen, before]).size, 3);
+  assert.equal(intentId("sheet", "buy 1 SOL", 5), before);
 });
