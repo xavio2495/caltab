@@ -1,7 +1,8 @@
 // The ModelCells tab (not "Model", which is often the user's own): named cells the worker computes itself, so no cell of it is ever flipped.
+import { TEMPLATES } from "../template/gallery.ts";
 import { LAYOUT as L } from "../template/template.ts";
 import { model, run } from "./engine.ts";
-import type { Cell, Sheets } from "./google.ts";
+import type { Cell, Sheets, Write } from "./google.ts";
 import type { Relay } from "./orders-core.ts";
 import type { HedgeResult, ModelCell } from "./surface.ts";
 
@@ -15,6 +16,22 @@ const cellOf = ([name, role, value, formula, market, kind, bump]: Cell[]): Model
   kind: kind === "binary" ? "binary" : "continuous",
   ...(typeof bump === "number" ? { bump } : {}),
 });
+
+/** Writes a chosen template into an empty ModelCells; the choice is cleared either way. */
+export async function loadTemplate(s: Sheets, choice: string) {
+  const name = choice.trim().toLowerCase();
+  const tabs = (await s.meta()).sheets.map((x: any) => x.properties.title);
+  const rows = Object.hasOwn(TEMPLATES, name) ? TEMPLATES[name] : null;
+  let note = `loaded "${name}": see ModelCells`;
+  if (!rows) note = `no template "${choice}": choose ${Object.keys(TEMPLATES).join(", ")}`;
+  else if (!tabs.includes("ModelCells")) note = "there is no ModelCells tab here yet";
+  // formulas too: a cell showing an empty text is still the user's
+  else if ((await s.get([L.model], "FORMULA"))[0].some((r) => r.some((v) => v !== ""))) note = "ModelCells is not empty: clear A2:G201, then choose again";
+  const writes: Write[] = [[L.template, [[""]]], [L.templateNote, [[note]]]];
+  // one write, so the choice is never cleared without the model
+  if (note.startsWith("loaded")) writes.push([`ModelCells!A2:G${rows!.length + 1}`, rows!]);
+  await s.set(writes);
+}
 
 export async function modelTab(s: Sheets, markets: any, relay: Relay): Promise<HedgeResult[]> {
   const tabs = (await s.meta()).sheets.map((x: any) => x.properties.title);
