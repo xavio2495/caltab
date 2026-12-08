@@ -73,14 +73,32 @@ test("invitations, other authors and tricks create nothing", async () => {
     event("note", "Lunch", { description: "buy 100 SOL at market" }),
     event("day", "Sell 2 SOL at 58.6", { start: { date: "2026-12-09" }, end: { date: "2026-12-10" } }),
     event("repeat", "Sell 2 SOL at 58.6", { recurrence: ["RRULE:FREQ=DAILY"] }),
+    event("monthly", "Sell 2 SOL at market", { recurrence: ["RRULE:FREQ=MONTHLY"] }),
   );
   await w.tick();
   assert.equal(w.rows.size, 0);
   for (const id of ["other", "invite", "guests", "note"]) assert.ok(!w.store.get(id).summary.startsWith("["), id);
-  for (const id of ["hidden", "inject", "day", "repeat"]) assert.match(w.store.get(id).summary, /^\[NEEDS FIX\] /, id);
+  for (const id of ["hidden", "inject", "day", "repeat", "monthly"]) assert.match(w.store.get(id).summary, /^\[NEEDS FIX\] /, id);
 });
 
 test("without an owner address no title is read", async () => {
   const cal = calendar(CAL, "sheet-1", async () => assert.fail("nothing to list"));
   assert.equal(await cal.written!(0), null);
+});
+
+test("a daily or weekly event becomes a recurring line, switched off when the event goes", async () => {
+  const start = "2027-01-04T09:30:00+05:30";
+  const w = world(event("r1", "Close 25% SOL within 0.5%", { start: { dateTime: start }, end: { dateTime: "2027-01-04T10:00:00+05:30" }, recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO"] }));
+  w.m.sheets.meta = async () => ({ sheets: ["Orders", "Recurring"].map((title) => ({ properties: { title } })) });
+  await w.tick();
+  await w.tick();
+  const line = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "L"].map((c) => w.m.cells.get(`Recurring!${c}2`));
+  assert.match(String(line[0]), /^[0-9a-f]{12}$/);
+  assert.deepEqual(line.slice(1), ["SOL", "reduce", 25, "mon", "04:00", 30, 60, 0.5, "sign", true]);
+  assert.equal(w.m.cells.get("Recurring!A3"), undefined);
+  assert.match(w.store.get("r1").summary, /^\[REPEATS\] /);
+
+  w.store.delete("r1");
+  await w.tick();
+  assert.equal(w.m.cells.get("Recurring!L2"), false);
 });

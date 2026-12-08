@@ -19,6 +19,7 @@ export const LAYOUT = {
   known: "_caltab!AH1",
   held: "Settings!C2",
   intents: "Intents!A2:E51",
+  repeats: "_caltab!AJ1",
   oddsIds: "Odds!A2:A51",
   odds: "Odds!B2:F51",
   reverify: "Audit!B1",

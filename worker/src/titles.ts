@@ -3,7 +3,7 @@
 import { LAYOUT as L } from "../template/template.ts";
 import { annotated, words, type Calendar, type Written } from "./calendar.ts";
 import type { Sheets, Write } from "./google.ts";
-import { parseIntent, resolveIntent } from "./intent.ts";
+import { parseIntent, resolveIntent, type Parsed } from "./intent.ts";
 import { intentId, orderRow } from "./intents.ts";
 import type { Relay } from "./orders.ts";
 import { testnetPositions } from "./recurring.ts";
@@ -14,7 +14,16 @@ const source = (e: { id: string }) => `calendar:${e.id}`;
 export async function titles(s: Sheets, relay: Relay, cal: Calendar, wallet: string, network: string, state: any, now: number) {
   const written = await cal.written?.(now - 86_400_000);
   if (!written) return;
-  const [orders] = await s.get([L.orderStatus]);
+  const tabs = (await s.meta()).sheets.map((x: any) => x.properties.title);
+  const [orders, stored] = await s.get([L.orderStatus, L.repeats]);
+  // recurring lines made from events: line id to event id
+  const repeats: Record<string, string> = JSON.parse(String(stored[0]?.[0] || "{}"));
+  const lines = tabs.includes("Recurring") ? (await s.get([L.recurring]))[0] : null;
+  const stop = (id: string) => {
+    const i = lines?.findIndex((r) => r[0] === id && r[1]) ?? -1;
+    if (i >= 0) writes.push([`Recurring!L${i + 2}`, [[false]]]);
+    delete repeats[id];
+  };
   const rows = Array.from({ length: 100 }, (_, i) => orders[i] ?? []);
   const position = testnetPositions(relay, wallet, network, state);
   const writes: Write[] = [];
@@ -40,6 +49,24 @@ export async function titles(s: Sheets, relay: Relay, cal: Calendar, wallet: str
       const change = annotated(e, tag, [line]);
       changes.push([e.id, { ...change, extendedProperties: { private: { caltabWords: hash, caltabSays: line, caltabRow: row } } }]);
     };
+    if (e.recurrence) {
+      const lineId = intentId("calendar", e.id);
+      const got = repeating(e, now, Object.keys(state.markets));
+      if (got === null) continue;
+      const at = lines?.findIndex((r) => r[0] === lineId && r[1]) ?? -1;
+      const free = at >= 0 ? at : lines ? Array.from({ length: 50 }, (_, i) => lines[i] ?? []).findIndex((r) => !r[1]) : -1;
+      if ("fix" in got || free < 0) {
+        stop(lineId);
+        answer("NEEDS FIX", "fix" in got ? got.fix : "the Recurring tab is missing or full");
+      } else {
+        const row = [lineId, ...got.line];
+        lines![free] = row;
+        repeats[lineId] = e.id;
+        writes.push([`Recurring!A${free + 2}:L${free + 2}`, [row]]);
+        answer("REPEATS", got.says);
+      }
+      continue;
+    }
     // a signed or finished order is not changed by editing its event
     if (slot >= 0 && !OPEN.includes(String(rows[slot][10] ?? ""))) continue;
 
@@ -75,6 +102,9 @@ export async function titles(s: Sheets, relay: Relay, cal: Calendar, wallet: str
     if (r[1] && String(r[19] ?? "").startsWith("calendar:") && !ids.has(String(r[19])) && OPEN.includes(String(r[10] ?? "")) && ahead) put(i, Array(20).fill(""));
   });
 
+  for (const [lineId, eventId] of Object.entries(repeats)) if (!written.some((e) => e.id === eventId)) stop(lineId);
+  if (JSON.stringify(repeats) !== String(stored[0]?.[0] || "{}")) writes.push([L.repeats, [[JSON.stringify(repeats)]]]);
+
   // rows first: an event says it is pending only once its row exists
   if (writes.length) await s.set(writes);
   for (const [id, change] of changes) await cal.change(id, change);
@@ -86,7 +116,33 @@ function read(e: Written, now: number, markets: string[]) {
   const to = Date.parse(e.end?.dateTime ?? "");
   const parsed = parseIntent(words(e.summary), { now, markets, window: { from, to } });
   if ("ignore" in parsed) return null;
-  if (e.recurrence) return { fix: "repeating events are not read yet; use the Recurring tab" };
   if (Number.isNaN(from) || Number.isNaN(to)) return { fix: "give the event a start and end time, not a whole day" };
   return parsed;
+}
+
+const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+/** A daily or weekly event as the columns B to L of a recurring line. */
+function repeating(e: Written, now: number, markets: string[]): null | { fix: string } | { line: (string | number | boolean)[]; says: string } {
+  // the first occurrence may be past: the words are checked as if it were ahead
+  const parsed = parseIntent(words(e.summary), { now, markets, window: { from: now + 600_000, to: now + 4_200_000 } });
+  if ("ignore" in parsed) return null;
+  if ("fix" in parsed) return parsed;
+  const { side, size, price, market } = parsed as Parsed;
+  const from = Date.parse(e.start?.dateTime ?? "");
+  const minutes = (Date.parse(e.end?.dateTime ?? "") - from) / 60_000;
+  const rule = e.recurrence!.length === 1 ? e.recurrence![0].match(/^RRULE:FREQ=(DAILY|WEEKLY)(?:;WKST=[A-Z]{2})?(?:;BYDAY=([A-Z]{2}))?$/) : null;
+  if (!rule || (rule[1] === "DAILY" && rule[2])) return { fix: "only plain daily or weekly repeats are read; use the Recurring tab for others" };
+  if (!(minutes >= 5 && minutes <= 1440)) return { fix: "a repeating event needs a start and an end, 5 minutes to a day apart" };
+  if (!("within" in price)) return { fix: 'a repeat has no fixed price: say "at market" or "within 1%"' };
+  if (!(price.within <= 2)) return { fix: '"within" can be at most 2%' };
+  if ("usd" in size) return { fix: "a repeat takes units, not dollars" };
+  const every = rule[1] === "DAILY" ? "daily" : WEEKDAYS[new Date(from).getUTCDay()];
+  const time = new Date(from).toISOString().slice(11, 16);
+  const action = side === "close" ? "reduce" : side;
+  const amount = "pct" in size ? size.pct : size.units;
+  return {
+    line: [market, action, amount, every, time, minutes, 60, price.within, "sign", "", true],
+    says: `Each ${every === "daily" ? "day" : every} at ${time} UTC: ${action} ${amount}${action === "reduce" ? "% of" : ""} ${market}, within ${price.within}% of the mark. Every occurrence needs your signature.`,
+  };
 }
