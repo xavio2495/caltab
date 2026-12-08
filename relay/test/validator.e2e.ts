@@ -33,7 +33,7 @@ import { describe, differences } from "../src/review.ts";
 import { sendIfSimulates } from "../src/send.ts";
 import { relay } from "../src/server.ts";
 import { plan, type Step } from "../src/steps.ts";
-import { tick } from "../src/watch.ts";
+import { run, tick } from "../src/watch.ts";
 import { rowStore } from "../src/rows.ts";
 import { createMarketInstructions, MARKET_SIZE, setPriceInstruction, testVenue } from "../src/testvenue.ts";
 import { guardedMessage } from "../src/tx.ts";
@@ -346,4 +346,31 @@ test("twenty rows due together: two reads per pass, and each is sent promptly", 
   sentAt.slice(0, 20).forEach((t, i) => first.set(i, t - start * 1000));
   assert.ok(Math.max(...first.values()) < 2000);
   console.log(`first sends after window start: ${Math.min(...first.values())}..${Math.max(...first.values())} ms`);
+});
+
+test("the websocket brings a wallet-sent fill into the row within two seconds of confirmation", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const market = await generateKeyPairSigner();
+  await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+  const store = rowStore(":memory:", "s".repeat(32), "", 100);
+  const start = Number(await chainTime()) - 30;
+  const stop = run(store, rpc, venue, "ws://127.0.0.1:18900");
+  const took: number[] = [];
+  for (const id of ["f00000000001", "f00000000002", "f00000000003"]) {
+    store.put(id, { wallet: owner.address, market: "SOL", side: "buy", units: 0.1, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 600) * 1000, mode: "sign", reduceOnly: false }, venue, () => 59);
+    await sleep(1500); // let the timer's passes settle, so the notice is what finds the fill
+    const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+    const { err } = await send((await partiallySignTransaction([owner.keyPair], await buildTransaction(store.get(id)!, venue, latest))) as Transaction);
+    assert.equal(err, null);
+    const confirmedAt = Date.now();
+    while (store.get(id)!.status !== "filled") {
+      assert.ok(Date.now() - confirmedAt < 5000, "not seen");
+      await sleep(20);
+    }
+    took.push(Date.now() - confirmedAt);
+  }
+  stop();
+  console.log(`row filled ${took.join(", ")} ms after confirmation`);
+  assert.ok(Math.max(...took) < 2000);
 });

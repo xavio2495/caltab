@@ -15,3 +15,10 @@ export function patientRpc(url: string) {
     }
   }) as typeof transport);
 }
+
+// Testnet endpoints: an explicit URL, else Helius when its key is set, else the public devnet.
+// The Helius URL carries the key, so these are never logged.
+export function endpoints(env: NodeJS.ProcessEnv) {
+  const http = env.SOLANA_RPC_URL || (env.HELIUS_API_KEY ? `https://devnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}` : "https://api.devnet.solana.com");
+  return { http, ws: env.SOLANA_WS_URL || http.replace(/^http/, "ws") };
+}

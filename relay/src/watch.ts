@@ -2,6 +2,7 @@
 import { fetchAllMaybeNonce } from "@solana-program/system";
 import {
   address,
+  createSolanaRpcSubscriptions,
   decompileTransactionMessage,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
@@ -10,6 +11,7 @@ import {
   type Signature,
   type SolanaRpcApi,
 } from "@solana/kit";
+import { setTimeout as sleep } from "node:timers/promises";
 import { orderInstruction, type Venue } from "./order.ts";
 import type { rowStore, Stored } from "./rows.ts";
 import { sendIfSimulates } from "./send.ts";
@@ -117,4 +119,57 @@ export async function tick(
       }
     }),
   );
+}
+
+// Runs the passes. A websocket notice of any venue transaction triggers one at once, so a fill is seen
+// when it is confirmed; the one-second timer sends due orders and covers a dropped socket.
+export function run(rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, wsUrl: string) {
+  const stop = new AbortController();
+  let pass = 0;
+  let busy = false;
+  let again = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  async function go(woken: boolean) {
+    if (busy) {
+      again ||= woken;
+      return;
+    }
+    busy = true;
+    clearTimeout(timer);
+    try {
+      // wallet histories cost a request per waiting row: on a notice, else every fifth pass
+      await tick(rows, rpc, venue, undefined, woken || pass++ % 5 === 0);
+    } catch (e) {
+      console.error(`watch: ${(e as Error).message}`);
+    }
+    busy = false;
+    if (stop.signal.aborted) return;
+    if (again) {
+      again = false;
+      void go(true);
+    } else timer = setTimeout(go, 1000, false);
+  }
+
+  async function listen() {
+    const subscriptions = createSolanaRpcSubscriptions(wsUrl);
+    while (!stop.signal.aborted) {
+      try {
+        const notices = await subscriptions
+          .logsNotifications({ mentions: [address(venue.exchange.programId)] }, { commitment: "confirmed" })
+          .subscribe({ abortSignal: stop.signal });
+        for await (const _ of notices) void go(true);
+      } catch {
+        if (!stop.signal.aborted) console.error("watch: websocket dropped, retrying");
+      }
+      await sleep(5000, undefined, { signal: stop.signal }).catch(() => {});
+    }
+  }
+
+  void listen();
+  void go(false);
+  return () => {
+    stop.abort();
+    clearTimeout(timer);
+  };
 }

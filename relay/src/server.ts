@@ -8,9 +8,9 @@ import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./or
 import { describe, differences, page, STYLE } from "./review.ts";
 import { sendIfSimulates } from "./send.ts";
 import { nonceAddress, stepTransaction } from "./steps.ts";
-import { patientRpc } from "./rpc.ts";
+import { endpoints, patientRpc } from "./rpc.ts";
 import { RowError, rowStore } from "./rows.ts";
-import { tick } from "./watch.ts";
+import { run } from "./watch.ts";
 import { account, markets } from "./state.ts";
 
 const PHOENIX = process.env.PHOENIX_API_URL || "https://perp-api.phoenix.trade";
@@ -291,7 +291,8 @@ if (import.meta.main) {
   const port = Number(process.env.PORT || 8787);
   const dir = process.env.DATA_DIR || "data";
   mkdirSync(dir, { recursive: true });
-  const rpc = patientRpc(process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com");
+  const { http, ws } = endpoints(process.env);
+  const rpc = patientRpc(http);
   const venue: Venue | null = process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null;
   const linkSecret = process.env.LINK_SECRET ?? "";
   if (linkSecret.length < 32 || linkSecret === process.env.RELAY_TOKEN) throw new Error("LINK_SECRET must be at least 32 characters and differ from RELAY_TOKEN");
@@ -306,17 +307,6 @@ if (import.meta.main) {
     bandPct: Number(process.env.ROW_BAND_PCT || 2),
   });
   server.listen(port, () => console.log(`relay on :${port}`));
-  // One pass at a time, a second apart. This loop, not the sheet, decides when orders go out.
-  if (venue) {
-    // One pass a second: a due order is retried until the chain clock, which trails, lets it through.
-    // Wallet histories only every fifth pass, to stay inside RPC rate limits.
-    let pass = 0;
-    const loop = () => {
-      const started = Date.now();
-      tick(server.rows, rpc, venue, undefined, pass++ % 5 === 0)
-        .catch((e) => console.error(`watch: ${e.message}`))
-        .finally(() => setTimeout(loop, Math.max(0, 1000 - (Date.now() - started))));
-    };
-    loop();
-  }
+  // This process, not the sheet, decides when orders go out.
+  if (venue) run(server.rows, rpc, venue, ws);
 }
