@@ -214,7 +214,9 @@ export function styleRequests(found: any[]): unknown[] {
     cell(grid("Settings", 0, 6, 0), { backgroundColor: rgb(GROUPS.settings[0]), textFormat: { foregroundColor: WHITE, bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
     // the cells the owner types into
     cell(grid("Settings", 0, 6, 1), { backgroundColor: rgb("#fefce8"), textFormat: { bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
-    for (const row of [1, 4]) out.push({ setDataValidation: { range: grid("Settings", row, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });
+    out.push({ setDataValidation: { range: grid("Settings", 1, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });
+    // not a checkbox: an empty one would look unticked while the dashboard says yes
+    out.push({ setDataValidation: { range: grid("Settings", 4, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: [{ userEnteredValue: "yes" }, { userEnteredValue: "no" }] }, strict: false, showCustomUi: true } } });
     out.push({ setDataValidation: { range: grid("Settings", 2, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: [{ userEnteredValue: "testnet" }, { userEnteredValue: "mainnet" }] }, strict: true, showCustomUi: true } } });
     out.push({ setDataValidation: { range: grid("Settings", 5, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: Object.keys(TEMPLATES).map((v) => ({ userEnteredValue: v })) }, strict: false, showCustomUi: true } } });
   }
