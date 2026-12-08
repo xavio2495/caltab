@@ -4,7 +4,7 @@ import type { Cell, Sheets } from "../../worker/src/google.ts";
 import type { Relay } from "../../worker/src/orders.ts";
 import { restore } from "../../worker/src/sensitivity.ts";
 import { tick } from "../../worker/src/sync.ts";
-import type { Snapshot } from "./functions.ts";
+import type { Market, Snapshot } from "./functions.ts";
 
 // Live data the Google Sheet's formulas read. Here the functions hold it in memory, and
 // writing it every refresh would wipe the undo history.
@@ -14,6 +14,22 @@ export function session(sheets: Sheets, relay: () => Relay) {
   let snapshot: Snapshot | null = null;
   const listeners = new Set<() => void>();
   let running: Promise<void> | null = null;
+
+  // prediction markets the formulas ask for, with how many cells ask
+  const watched = new Map<string, number>();
+  const markets = new Map<string, Market>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+
+  async function read(id: string) {
+    try {
+      markets.set(id, { odds: await relay()(`/v1/pm/${encodeURIComponent(id)}`) });
+    } catch (e) {
+      // the last answer stays until it is too old
+      markets.set(id, { ...markets.get(id), error: (e as Error).message });
+    }
+  }
 
   async function once() {
     const seen: { wallet: string; state: any }[] = [];
@@ -38,6 +54,28 @@ export function session(sheets: Sheets, relay: () => Relay) {
 
   return {
     get: () => snapshot,
+    market: (id: string) => markets.get(id),
+    /** Reads a market now and on every readMarkets until the returned function is called. */
+    watch(id: string) {
+      watched.set(id, (watched.get(id) ?? 0) + 1);
+      if (!markets.has(id)) {
+        markets.set(id, {});
+        read(id).then(notify);
+      }
+      return () => {
+        const left = watched.get(id)! - 1;
+        if (left) watched.set(id, left);
+        else {
+          watched.delete(id);
+          markets.delete(id);
+        }
+      };
+    },
+    /** One at a time: keyless Jupiter allows few requests. */
+    async readMarkets() {
+      for (const id of [...watched.keys()]) await read(id);
+      if (watched.size) notify();
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -46,7 +84,7 @@ export function session(sheets: Sheets, relay: () => Relay) {
     refresh(): Promise<void> {
       running ??= once().finally(() => {
         running = null;
-        for (const listener of listeners) listener();
+        notify();
       });
       return running;
     },

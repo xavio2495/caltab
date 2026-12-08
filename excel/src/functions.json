@@ -119,6 +119,25 @@
         "stream": true,
         "cancelable": false
       }
+    },
+    {
+      "id": "PM",
+      "name": "PM",
+      "description": "Prediction-market odds, read only: yes, no, question, source, time (UTC)",
+      "parameters": [
+        {
+          "name": "market",
+          "description": "PREDICT market address or Jupiter market id",
+          "type": "string"
+        }
+      ],
+      "result": {
+        "dimensionality": "matrix"
+      },
+      "options": {
+        "stream": true,
+        "cancelable": false
+      }
     }
   ]
 }

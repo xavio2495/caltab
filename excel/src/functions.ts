@@ -14,6 +14,9 @@ export type Snapshot = {
   hedges: Map<string, Cell[]>;
 };
 
+/** The relay's last answer for one prediction market, or why there is none. */
+export type Market = { odds?: any; error?: string };
+
 /** Shown in the cell as #N/A with this message. */
 export class NotAvailable extends Error {}
 
@@ -37,7 +40,7 @@ const positions = (s: Snapshot, wallet: string | null | undefined) => {
   return { wallet: w, list: s.accounts.get(w) ?? na("no positions for this wallet (set it in Settings)") };
 };
 
-export function functions(get: () => Snapshot | null, now: () => number = Date.now) {
+export function functions(get: () => Snapshot | null, now: () => number = Date.now, pm: (id: string) => Market | undefined = () => undefined) {
   const data = () => fresh(get(), now());
   return {
     PERP_PRICE: (symbol: string): number => marked(data(), symbol).mark,
@@ -76,6 +79,12 @@ export function functions(get: () => Snapshot | null, now: () => number = Date.n
     HEDGE(driver: string): Cell[][] {
       const [units, notional, avgFill, residual, status] = data().hedges.get(driver) ?? na(`no driver ${driver}`);
       return status === "ok" ? [[units, notional, avgFill, residual]] : na(String(status || "run sensitivities first"));
+    },
+
+    PM(id: string): Cell[][] {
+      const { odds, error } = pm(id) ?? {};
+      if (!odds || now() - odds.time > STALE_MS) return na(error ?? "waiting for data (open the Caltab pane)");
+      return [[value(odds.yes), value(odds.no), value(odds.question), odds.source, serial(odds.time)]];
     },
   };
 }
