@@ -136,6 +136,8 @@ export function relay(
         }
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
+        res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed));
       }
       if (!timingSafeEqual(sha(req.headers.authorization ?? ""), want)) throw new RowError(401, "unauthorized");
