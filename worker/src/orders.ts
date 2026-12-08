@@ -35,7 +35,15 @@ export function safeLink(link: unknown) {
   }
 }
 
-const checked = (state: any) => ({ ...state, link: safeLink(state.link), fill: state.fill && { ...state.fill, url: safeLink(state.fill.url) } });
+export const RAN = "ran on chain, fill not read";
+
+/** A relay row as the sheet shows it: safe links, and a run without a read fill said as such. */
+function checked(state: any) {
+  const ran = state.ran === true && state.status !== "filled";
+  // with no fill to link to, the account that only a run of this order creates
+  const account = ran && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(state.account) ? `https://explorer.solana.com/address/${state.account}?cluster=devnet` : "";
+  return { ...state, status: ran ? RAN : state.status, link: safeLink(state.link), receipt: account || safeLink(state.fill?.url) };
+}
 
 /** The relay row for one sheet row, or the reason it cannot be one. */
 export function parse(r: Cell[], wallet: string) {
@@ -84,7 +92,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
 
   // A row the sheet saw signed or finished, that this relay does not know (another relay, or a
   // lost database). Putting it again would offer the same order for signing twice.
-  const lost = (i: number) => !states.has(ids[i]) && String(rows[i]?.[0]) === ids[i] && ["signed", "sent", "filled", "missed", "cancelled"].includes(String(rows[i]?.[10]));
+  const lost = (i: number) => !states.has(ids[i]) && String(rows[i]?.[0]) === ids[i] && ["signed", "sent", "filled", "missed", "cancelled", RAN].includes(String(rows[i]?.[10]));
 
   const out: Cell[][] = [];
   for (const [i, id] of ids.entries()) {
@@ -120,7 +128,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     out.push([
       // a row the relay holds on to keeps its status; "refused" would let another relay take it as new
       problem && !(held && state) && (!state || state.status === "pending") ? "refused" : (state?.status ?? ""), problem, shown(i, state?.link ?? ""),
-      f?.price ?? "", f?.units ?? "", f?.fee ?? "", f?.url ?? "", f ? serial(f.time) : "",
+      f?.price ?? "", f?.units ?? "", f?.fee ?? "", state?.receipt ?? "", f ? serial(f.time) : "",
     ]);
   }
 
@@ -138,7 +146,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     }
   }
   const estimates = ids.map((id, i) => {
-    const open = id && !["sent", "filled", "missed", "cancelled"].includes(states.get(id)?.status);
+    const open = id && !["sent", "filled", "missed", "cancelled", RAN].includes(states.get(id)?.status);
     return [open ? fillEstimate(rows[i], markets[String(rows[i][1])]?.mark, Date.now()) : ""];
   });
   // what the relay accepted is remembered even if the rows have moved meanwhile
@@ -151,7 +159,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   if (!cal) return;
   const actions: Action[] = Object.entries(known).flatMap(([id, body]) => {
     const state = states.get(id);
-    return state ? [{ id, status: state.status, link: state.link, receipt: state.fill?.url, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
+    return state ? [{ id, status: state.status, link: state.link, receipt: state.receipt || undefined, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
   });
   // the events of finished orders this relay does not know stay as they are
   await mirror(cal, actions, ids.filter((id, i) => id && lost(i)));
