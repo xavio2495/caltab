@@ -245,7 +245,9 @@ test("the relay stores a signed row, sends it in its window, records the fill, a
     return { row, nonceAccount };
   }
   const state = async (id: string) => ((await (await fetch(`${base}/v1/rows`, { headers: auth })).json()) as any).rows.find((r: any) => r.id === id);
-  const settle = (id: string, status: string) => until(status, async () => (await tick(server.rows, rpc, venue), (await state(id)).status === status && (await state(id))));
+  // a cancel needs the nonce to look moved for a minute, so those passes move the clock along
+  let ahead = 0;
+  const settle = (id: string, status: string) => until(status, async () => (await tick(server.rows, rpc, venue, Math.floor(Date.now() / 1000) + (status === "cancelled" ? (ahead += 31) : 0)), (await state(id)).status === status && (await state(id))));
 
   const first = await signedRow("aaaaaaaaaaaa");
   await tick(server.rows, rpc, venue, first.row.notBefore - 1);
@@ -315,7 +317,8 @@ test("the signing page's three steps work against the relay", async () => {
   await signStep("setup");
   await signStep("order");
   await signStep("cancel");
-  await until("cancelled", async () => (await tick(server.rows, rpc, venue, start + 1), server.rows.list().find((r) => r.id === id)!.status === "cancelled"));
+  let later = start;
+  await until("cancelled", async () => (await tick(server.rows, rpc, venue, (later += 31)), server.rows.list().find((r) => r.id === id)!.status === "cancelled"));
   const balance = async () => (await rpc.getBalance(owner.address, { commitment: "confirmed" }).send()).value;
   const before = await balance();
   await signStep("reclaim");

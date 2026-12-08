@@ -8,12 +8,12 @@ const venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta
 const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
 const sends = <T>(value: T) => () => ({ send: async () => value });
 
-test("one sighting of a moved nonce does not cancel a row", async () => {
+test("a moved nonce is a cancel only after it has looked that way for a minute", async () => {
   const rows = rowStore(":memory:", "s".repeat(32), "", 5);
   const start = Date.now() - 60_000;
   rows.put("0123456789ab", { wallet, market: "SOL", side: "buy", units: 0.5, limitPrice: 60, notBefore: start, notAfter: start + 600_000, mode: "presigned", reduceOnly: false }, venue, () => 60);
   rows.save("0123456789ab", "pending", { status: "signed", signed: { wire: "AA==" as never, nonceAccount: wallet, nonce: "A", signature: "s" as never } });
-  let nonce: string | null = null; // account not visible: one stale answer
+  const nonce = null; // account not visible
   const rpc: any = {
     getSignatureStatuses: sends({ value: [null] }),
     getMultipleAccounts: () => ({ send: async () => ({ context: { slot: 1n }, value: [nonce] }) }),
@@ -22,7 +22,13 @@ test("one sighting of a moved nonce does not cancel a row", async () => {
   };
   await tick(rows, rpc, venue);
   assert.equal(rows.get("0123456789ab")!.status, "signed");
-  assert.equal(rows.get("0123456789ab")!.moved, true);
+  // seconds apart, as a venue log notice would trigger: still not a cancel
+  const seen = rows.get("0123456789ab")!.movedAt!;
+  await tick(rows, rpc, venue, seen + 5);
+  await tick(rows, rpc, venue, seen + 59);
+  assert.equal(rows.get("0123456789ab")!.status, "signed");
+  await tick(rows, rpc, venue, seen + 60);
+  assert.equal(rows.get("0123456789ab")!.status, "cancelled");
 });
 
 test("a fill behind thousands of newer transactions is still found, and an unfinished search marks nothing", async () => {

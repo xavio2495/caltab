@@ -9,12 +9,12 @@ import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./or
 import { describe, differences, page, STYLE } from "./review.ts";
 import { sendIfSimulates } from "./send.ts";
 import { nonceAddress, stepTransaction } from "./steps.ts";
-import { onceAddress } from "./once.ts";
+import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
 import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
 import { RowError, rowStore } from "./rows.ts";
-import { run } from "./watch.ts";
+import { findFill, run } from "./watch.ts";
 import { account, markets } from "./state.ts";
 
 const PHOENIX = process.env.PHOENIX_API_URL || "https://perp-api.phoenix.trade";
@@ -106,8 +106,8 @@ export function relay(
     if (account !== row.wallet) throw new RowError(400, "this order is for another wallet");
     if (problems.length) throw new RowError(409, "transaction does not match the row");
     if (closed) throw new RowError(409, closed);
-    rows.offered(id);
-    return { transaction: wire(tx), message: `Caltab ${row.side} ${row.units} ${row.market}` };
+    if (!rows.offered(id, row.v)) throw new RowError(409, "the order changed while it was being prepared; open it again");
+    return { transaction: wire(tx), message: `Caltab ${row.side} ${row.units} ${row.market}. Includes a ${Number(ONCE_LAMPORTS) / 1e9} SOL deposit, returned from the order link after the window.` };
   }
 
   // The wallet hands back a pre-signed order. It is stored only if it is exactly this row's.
@@ -163,6 +163,9 @@ export function relay(
     const { value: lamports } = await rpc!.getBalance(nonceAccount, { commitment: "confirmed" }).send();
     // the time check refuses every offered transaction after the window; the chain clock trails
     if (!lamports || Date.now() / 1000 < row.notAfter + 60) return { ...base, step: "done" as const };
+    // The account is there because a transaction for this row ran. Once the deposit is back nothing on
+    // chain would stop a second one, so the row is closed to re-arming first.
+    if (row.status !== "filled") rows.ran(row.id, (await findFill(row, rpc!, testVenue!)).fill);
     const { value } = await rpc!.getLatestBlockhash({ commitment: "confirmed" }).send();
     return { ...base, step: "refund" as const, lamports: String(lamports), blockhash: value.blockhash as string, lastValidBlockHeight: String(value.lastValidBlockHeight) };
   }

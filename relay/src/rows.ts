@@ -5,7 +5,7 @@ import { address, type Base64EncodedWireTransaction, type Signature } from "@sol
 import { invalid, type Row, type Venue } from "./order.ts";
 
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; moved?: boolean; v?: number };
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean };
 
 // how long an offered transaction can still land: a little over a blockhash's life
 const OFFER_MS = 150_000;
@@ -61,6 +61,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     put(id: string, body: any, venue: Venue, mark: (market: string) => number) {
       const old = load(id);
       if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
+      if (old?.ran) throw new RowError(409, "this order has already run on chain; make a new row");
       if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
       const extra = Object.keys(body).find((k) => !FIELDS.includes(k));
       if (extra) throw new RowError(400, `unknown field ${extra}`);
@@ -100,9 +101,20 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
 
     get: (id: string) => load(id),
 
-    offered(id: string) {
+    // False if the row changed, or stopped waiting, while its transaction was being built.
+    offered(id: string, version: number | undefined) {
       const row = load(id);
-      if (row) db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, offeredUntil: Date.now() + OFFER_MS }), id);
+      if (!row || row.v !== version || row.status !== "pending") return false;
+      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, offeredUntil: Date.now() + OFFER_MS }), id);
+      return true;
+    },
+
+    // A transaction for this row has run: record its fill if found, and never let the row be armed again.
+    ran(id: string, fill: Fill | null) {
+      const row = load(id);
+      if (!row) return;
+      const change = fill && row.status === "pending" ? { status: "filled", fill } : {};
+      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, ...change, ran: true }), id);
     },
 
     // Testnet positions: the net of a wallet's fills, at average entry.

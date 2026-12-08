@@ -18,6 +18,7 @@ import type { rowStore, Stored } from "./rows.ts";
 import { sendIfSimulates } from "./send.ts";
 
 const GRACE = 60; // seconds after the window before a row with nothing on chain is closed
+const SETTLE = 60; // seconds a nonce must look moved, with nothing on chain, before that is a cancel
 const PAGE = 1000;
 const PAGES = 5; // shortcut: 5,000 transactions since the window opened, then the row stays open
 
@@ -72,8 +73,9 @@ async function look(rpc: Rpc<SolanaRpcApi>, signed: Stored[]) {
   return { seen, nonces };
 }
 
-// A row the user's own wallet signs and sends: find it by its receipt.
-async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boolean): Promise<Partial<Stored> | null> {
+// A row the user's own wallet signs and sends: find it by its receipt. `complete` is false when the
+// history was not searched far enough to say there is none.
+export async function findFill(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue) {
   // page back to the window's start, so downtime or a busy wallet cannot hide the fill
   let before: Signature | undefined;
   for (let page = 0; page < PAGES; page++) {
@@ -81,13 +83,18 @@ async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boo
     for (const s of found) {
       if (s.err || !s.memo?.endsWith(`caltab:${row.id}`)) continue;
       const fill = await readFill(rpc, s.signature, row, venue);
-      if (fill) return { status: "filled", fill };
+      if (fill) return { fill, complete: true };
     }
     const last = found.at(-1);
-    if (found.length < PAGE || (last?.blockTime != null && Number(last.blockTime) < row.notBefore - GRACE)) return over ? { status: "missed" } : null;
+    if (found.length < PAGE || (last?.blockTime != null && Number(last.blockTime) < row.notBefore - GRACE)) return { fill: null, complete: true };
     before = last!.signature;
   }
-  return null; // not searched far enough to say it was missed
+  return { fill: null, complete: false };
+}
+
+async function scan(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, over: boolean): Promise<Partial<Stored> | null> {
+  const { fill, complete } = await findFill(row, rpc, venue);
+  return fill ? { status: "filled", fill } : complete && over ? { status: "missed" } : null;
 }
 
 async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, seen: any, nonce: string | null) {
@@ -98,14 +105,16 @@ async function advance(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: n
     return fill ? { status: "filled", fill } : seen.err ? { status: "missed" } : null;
   }
   // The nonce moved, or its account is gone. Either our order landed or the user cancelled, and a lagging
-  // node can show the nonce before the transaction: look for it again, and believe a cancel only twice.
+  // node can show the nonce before the transaction: look for it again, and believe a cancel only once it
+  // has looked that way for a while.
   if (nonce !== signed.nonce) {
     if (seen) return null;
     const fill = await readFill(rpc, signed.signature, row, venue);
     if (fill) return { status: "filled", fill };
-    return row.moved ? { status: "cancelled", signed: undefined } : { moved: true }; // drop the dead bytes
+    if (row.movedAt === undefined) return { movedAt: now };
+    return now - row.movedAt >= SETTLE ? { status: "cancelled", signed: undefined } : null; // drop the dead bytes
   }
-  if (row.moved) return { moved: false };
+  if (row.movedAt !== undefined) return { movedAt: undefined };
   if (now > row.notAfter) return over ? { status: "missed" } : null;
   const result = await sendIfSimulates(rpc, signed.wire);
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;

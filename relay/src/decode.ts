@@ -88,6 +88,8 @@ export async function describe(tx: Transaction, venue: Venue) {
     notBefore: clock(0, IntegerOperator.GreaterThanOrEqual),
     notAfter: clock(1, IntegerOperator.LessThanOrEqual),
     builder: venue.builder ?? null,
+    // lamports a sign-at-time transaction sets aside, returned after the window
+    deposit: once ? Number(ONCE_LAMPORTS) : 0,
     memo,
   };
 }

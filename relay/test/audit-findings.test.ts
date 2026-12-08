@@ -142,7 +142,8 @@ async function presigned(chain: { landed: boolean; statusLag: number }) {
     simulateTransaction: () => sends(() => ({ value: { err: "BlockhashNotFound" } })),
   };
   const passes = async (n: number) => {
-    for (let i = 0; i < n; i++) await tick(rows, rpc, venue);
+    // half a minute of chain time between passes
+    for (let i = 0; i < n; i++) await tick(rows, rpc, venue, Math.floor(Date.now() / 1000) + i * 30);
     return rows.get(ID)!.status;
   };
   return { passes };
