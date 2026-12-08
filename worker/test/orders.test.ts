@@ -114,7 +114,7 @@ test("the fill estimate rounds against the row, never for it", () => {
 });
 
 test("a signed or filled row the relay does not know is never put again, and keeps its event", async () => {
-  for (const status of ["signed", "filled", "cancelled"]) {
+  for (const status of ["signed", "sent", "filled", "missed", "cancelled"]) {
     const m = sheetWith(order);
     const { cal, events } = calFake();
     const first = relayFake();
@@ -127,7 +127,22 @@ test("a signed or filled row the relay does not know is never put again, and kee
     await syncOrders(m.sheets, other.relay, cal, wallet);
     assert.equal(other.rows.size, 0);
     assert.equal(m.cells.get("Orders!K2"), status);
-    assert.equal(m.cells.get("Orders!L2"), "this relay has no record of this order");
+    assert.equal(m.cells.get("Orders!L2"), "unknown to this relay");
     assert.equal(events.size, 1);
   }
+});
+
+test("editing a signed row keeps its status, so no other relay takes it as new", async () => {
+  const m = sheetWith(order);
+  const first = relayFake();
+  await syncOrders(m.sheets, first.relay, null, wallet);
+  first.rows.get(String(m.cells.get("Orders!A2"))).status = "signed";
+  await m.sheets.set([["Orders!D2", [[3]]]]);
+  await syncOrders(m.sheets, first.relay, null, wallet);
+  assert.equal(m.cells.get("Orders!K2"), "signed");
+  assert.match(String(m.cells.get("Orders!L2")), /already signed/);
+
+  const other = relayFake();
+  await syncOrders(m.sheets, other.relay, null, wallet);
+  assert.equal(other.rows.size, 0);
 });

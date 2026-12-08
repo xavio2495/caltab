@@ -63,14 +63,14 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
 
   // A row the sheet saw signed or finished, that this relay does not know (another relay, or a
   // lost database). Putting it again would offer the same order for signing twice.
-  const lost = (i: number) => !states.has(ids[i]) && String(rows[i]?.[0]) === ids[i] && ["signed", "sent", "filled", "cancelled"].includes(String(rows[i]?.[10]));
+  const lost = (i: number) => !states.has(ids[i]) && String(rows[i]?.[0]) === ids[i] && ["signed", "sent", "filled", "missed", "cancelled"].includes(String(rows[i]?.[10]));
 
   const out: Cell[][] = [];
   for (const [i, id] of ids.entries()) {
     let problem = "";
     if (id && lost(i)) {
       const kept = Array.from({ length: 8 }, (_, j) => rows[i][10 + j] ?? "");
-      kept[1] = "this relay has no record of this order";
+      kept[1] = "unknown to this relay";
       out.push(kept);
       continue;
     }
@@ -93,7 +93,8 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const state = states.get(id);
     const f = state?.fill;
     out.push([
-      problem ? "refused" : (state?.status ?? ""), problem, state?.link ?? "",
+      // a signed or finished row keeps its status: "refused" would let another relay take it again
+      problem && (!state || state.status === "pending") ? "refused" : (state?.status ?? ""), problem, state?.link ?? "",
       f?.price ?? "", f?.units ?? "", f?.fee ?? "", f?.url ?? "", f ? serial(f.time) : "",
     ]);
   }
