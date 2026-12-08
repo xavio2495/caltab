@@ -48,5 +48,8 @@ export async function dist(dir = here("./dist"), base = "") {
   writeFileSync(`${dir}/manifest.xml`, manifest.replaceAll("https://localhost:3000", base.replace(/\/$/, "")));
 }
 
-// node build.mjs [folder] [public address of that folder]
-if (import.meta.main) await dist(process.argv[2], process.argv[3]);
+/** Excel needs the exact address the files are served from. */
+export const hosted = () => process.env.CALTAB_ADDIN_URL || "https://caltab.xavio.dev/excel";
+
+// node build.mjs [folder] [public address of that folder]; no folder builds for localhost
+if (import.meta.main) await dist(process.argv[2], process.argv[3] ?? (process.argv[2] ? hosted() : ""));

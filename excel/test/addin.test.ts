@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { dist } from "../build.mjs";
+import { dist, hosted } from "../build.mjs";
 import { settings } from "../src/settings.ts";
 import { ready, setup, TABS } from "../src/setup.ts";
 import { fakeExcel } from "./fake-excel.ts";
@@ -69,4 +69,12 @@ test("a hosted build points its manifest only at where it is served", async () =
   assert.ok(files.length > 5);
   for (const [, file] of files) assert.ok(built.includes(file), file);
   await assert.rejects(dist(dir, "http://example.com/excel"), /https/);
+});
+
+test("the hosted manifest defaults to the site, and the address can be set at build time", () => {
+  delete process.env.CALTAB_ADDIN_URL;
+  assert.equal(hosted(), "https://caltab.xavio.dev/excel");
+  process.env.CALTAB_ADDIN_URL = "https://example.com/x";
+  assert.equal(hosted(), "https://example.com/x");
+  delete process.env.CALTAB_ADDIN_URL;
 });
