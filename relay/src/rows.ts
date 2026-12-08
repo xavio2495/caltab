@@ -37,6 +37,10 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
   // An unsigned row whose window has passed is missed.
   const status = (r: Stored) => (r.status === "pending" && r.notAfter * 1000 <= Date.now() ? "missed" : r.status);
   const key = (id: string) => createHmac("sha256", linkSecret).update(id).digest("base64url");
+  const terms = (r: Stored) => ({
+    wallet: r.wallet, market: r.market, side: r.side, units: Number(r.units), limitPrice: Number(r.limit),
+    notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000, reduceOnly: r.reduceOnly,
+  });
   const view = (r: Stored) => ({
     id: r.id,
     status: status(r),
@@ -45,10 +49,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     // the keeper's bond: its account, what it pays on a miss, and what the chain last showed
     ...(r.duty && { duty: r.duty }),
     // an agent's draft is in no sheet yet, so its terms travel with it
-    ...(r.source && {
-      source: r.source, wallet: r.wallet, market: r.market, side: r.side, units: Number(r.units), limitPrice: Number(r.limit),
-      notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000, reduceOnly: r.reduceOnly,
-    }),
+    ...(r.source && { source: r.source, ...terms(r) }),
     // it ran on chain but its fill was not read: not the same as never sent
     ...(r.ran && r.status !== "filled" && { ran: true, account: r.account }),
   });
@@ -70,7 +71,9 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[]).map((x) => {
         const r = JSON.parse(x.body) as Stored;
         const { link, ...rest } = view(r);
-        return forAgent && !r.own ? rest : { ...rest, link };
+        // the owner's token reads every order's terms, for surfaces that hold no copy of their own
+        if (!forAgent) return { ...rest, ...terms(r), mode: r.mode, link };
+        return r.own ? { ...rest, link } : rest;
       }),
 
     // every row with its window, for the calendar feed
