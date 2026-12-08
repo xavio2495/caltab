@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Caltab</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 16px; }
+  label, input { display: block; width: 100%; box-sizing: border-box; }
+  input { margin: 4px 0 12px; padding: 6px; }
+  button { margin: 0 8px 8px 0; padding: 6px 12px; }
+</style>
+<h1>Caltab</h1>
+<p><strong>Testnet</strong></p>
+<label for="url">Relay URL</label>
+<input id="url" type="url" placeholder="https://relay.example.com" autocomplete="off">
+<label for="token">Relay token</label>
+<input id="token" type="password" autocomplete="off">
+<button id="save">Save and connect</button>
+<button id="setup">Create tabs</button>
+<button id="run">Run sensitivities</button>
+<p id="status" role="status"></p>
+<p>Prices and orders stay in step while Excel is open. Put your wallet's public key in Settings!B1. You sign each order in your own wallet.</p>
+<script src="taskpane.js"></script>
+</html>
