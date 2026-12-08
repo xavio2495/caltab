@@ -79,6 +79,7 @@ type Tab = {
 
 const SIDE = ["buy", "sell"];
 const MODE = ["sign", "presigned"];
+const ORDER_MODE = [...MODE, "tap (quick button)"];
 const TABS: Record<string, Tab> = {
   Settings: { header: [], widths: [330, 420, 260] },
   Drivers: {
@@ -88,7 +89,7 @@ const TABS: Record<string, Tab> = {
   Orders: {
     header: [0], frozen: [1, 2], widths: [100, 70, 60, 80, 80, 130, 130, 90, 70, 70, 110, 240, 220, 80, 70, 50, 220, 130, 90, 120],
     formats: [["D", "units"], ["E", "usd"], ["F:G", "time"], ["J", "units"], ["N", "usd"], ["O", "units"], ["P", "usd"], ["R", "time"], ["S", "pct"]],
-    lists: [["C", SIDE], ["H", MODE]], checks: [["I", 100]], written: ["A", "K:T"],
+    lists: [["C", SIDE], ["H", ORDER_MODE]], checks: [["I", 100]], written: ["A", "K:T"],
   },
   Intents: { header: [0], frozen: [1, 0], widths: [420, 520, 130, 70, 110], checks: [["D", 50]], written: ["B:C", "E"] },
   Recurring: {

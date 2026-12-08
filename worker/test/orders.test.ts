@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Calendar } from "../src/calendar.ts";
 import { ApiError, type Cell } from "../src/google.ts";
 import { relayClient } from "../src/relay.ts";
-import { fillEstimate, placeHedges, safeLink, syncOrders, type Relay } from "../src/orders.ts";
+import { fillEstimate, parse, placeHedges, safeLink, syncOrders, type Relay } from "../src/orders.ts";
 import { fake } from "./fake.ts";
 
 const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
@@ -275,4 +275,26 @@ test("an order drafted by the owner's AI is written in once, labelled, and not p
   await syncOrders(m.sheets, relay, cal, wallet);
   assert.equal(rows.has(draft.id), false);
   assert.equal(m.cells.get("Orders!B3"), "");
+});
+
+test("a quick-button row is sent as tap, under either spelling", () => {
+  const row = (mode: string): Cell[] => ["", "SOL", "buy", 1, 58, 47_000, 47_000.05, mode];
+  for (const mode of ["tap", "tap (quick button)"]) assert.equal((parse(row(mode), wallet) as { mode: string }).mode, "tap");
+  assert.match(String(parse(row("quick"), wallet)), /tap/);
+});
+
+test("changing the first wallet moves no existing order; new rows are for the new one", async () => {
+  const phone = "9pFTTaZG2fUyrpobm8DwMn2TrK8a6vcXqP5GivGeavTX";
+  const m = sheetWith(order);
+  const { relay, rows, calls } = relayFake();
+  await syncOrders(m.sheets, relay, null, wallet);
+  const sent: string[] = [];
+  const spy: Relay = (path, method, body: any) => (body && sent.push(body.wallet), relay(path, method, body));
+  await syncOrders(m.sheets, spy, null, phone);
+  assert.deepEqual(sent, []);
+  assert.equal(m.cells.get("Orders!L2"), "");
+
+  await m.sheets.set([["Orders!D2", [[3]]], ["Orders!A3", [order]]]);
+  await syncOrders(m.sheets, spy, null, phone);
+  assert.deepEqual(sent, [wallet, phone]);
 });

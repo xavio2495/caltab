@@ -45,6 +45,8 @@ function checked(state: any) {
   return { ...state, status: ran ? RAN : state.status, link: safeLink(state.link), receipt: account || safeLink(state.fill?.url) };
 }
 
+export const TAP_LABEL = "tap (quick button)";
+
 /** The relay row for one sheet row, or the reason it cannot be one. */
 export function parse(r: Cell[], wallet: string) {
   const [, market, side, units, limitPrice, from, to, mode, reduceOnly, cap] = r;
@@ -53,11 +55,13 @@ export function parse(r: Cell[], wallet: string) {
   if (typeof units !== "number" || !(units > 0)) return "units must be a number above 0";
   if (typeof limitPrice !== "number" || !(limitPrice > 0)) return "limit must be a number above 0";
   if (typeof from !== "number" || typeof to !== "number") return "not before / not after must be date-times (UTC)";
-  if (mode !== "sign" && mode !== "presigned") return "mode must be sign or presigned";
+  // "tap" is signed ahead for a quick button; the button's link is never written to the sheet
+  const how = mode === TAP_LABEL ? "tap" : mode;
+  if (how !== "sign" && how !== "presigned" && how !== "tap") return "mode must be sign, presigned or tap (quick button)";
   const capped = typeof cap === "number" && cap > 0;
   if (cap !== undefined && cap !== "" && !capped) return "cap must be a number above 0, or empty";
   return {
-    wallet, market: String(market), side, units, limitPrice, notBefore: ms(from), notAfter: ms(to), mode,
+    wallet, market: String(market), side, units, limitPrice, notBefore: ms(from), notAfter: ms(to), mode: how,
     reduceOnly: reduceOnly === true, ...(capped ? { maxUnits: cap } : {}),
   };
 }
@@ -127,7 +131,8 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
       continue;
     }
     if (id) {
-      const body = parse(rows[i], wallet);
+      // an order stays with the wallet it was made for, whatever Settings lists first now
+      const body = parse(rows[i], known[id]?.wallet ?? wallet);
       if (typeof body === "string") problem = body;
       else if (!states.has(id) || JSON.stringify(body) !== JSON.stringify(known[id])) {
         try {
