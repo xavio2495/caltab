@@ -204,12 +204,26 @@ export function relay(
     return { wallet, slot: null, subaccounts: [], positions };
   }
 
+  // A row's deposit can only be returned from its own page, so the row stays as it is while one is held.
+  async function holdsDeposit(id: string, change?: { wallet?: unknown; mode?: unknown }) {
+    const old = rows.get(id);
+    if (!old || !rpc) return; // without an RPC no deposit was ever made here
+    if (change && change.wallet === old.wallet && change.mode === old.mode) return;
+    const account = await (old.mode === "sign" ? onceAddress : nonceAddress)(old.wallet, id);
+    const { value } = await rpc.getBalance(account, { commitment: "confirmed" }).send();
+    if (value) throw new RowError(409, "get this row's deposit back first, from its link");
+  }
+
   async function route(method: string, url: URL, req: IncomingMessage) {
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
-    if (row && method === "DELETE") return rows.delete(row[1]);
+    if (row && method === "DELETE") {
+      await holdsDeposit(row[1]);
+      return rows.delete(row[1]);
+    }
     if (row && method === "PUT") {
       const body = await json(req);
       const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
+      await holdsDeposit(row[1], body ?? {});
       return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
