@@ -11,6 +11,7 @@ test("every column a Named function reads is the one it means", () => {
   const caltab = (c: string) => header("_caltab!A4:Y4")[column(c)];
   const reads: Record<string, string[]> = {
     PERP_PRICE: ["market", "mark"],
+    PERP_QUOTE: ["market", "mark", "index", "price time"],
     FUNDING: ["market", "funding %", "next funding", "interval h"],
     POSITIONS: ["subaccount", "liq price", "wallet"],
     LIQ_DISTANCE: ["liq distance %", "wallet", "market"],

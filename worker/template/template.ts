@@ -38,6 +38,12 @@ export const NAMED_FUNCTIONS = [
     formula: `=IFS(${STALE}, ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, TRUE, LET(val, INDEX(${col("B")}, XMATCH(market, ${MARKET})), IF(val="", "#N/A: no mark for "&market, val)))`,
   },
   {
+    name: "PERP_QUOTE",
+    args: ["market"],
+    description: "Mark, index, price time (UTC)",
+    formula: `=ARRAYFORMULA(IFS(${STALE}, ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, TRUE, LET(line, XMATCH(market, ${MARKET}), val, INDEX(${col("B")}, line), IF(val="", "#N/A: no mark for "&market, HSTACK(val, INDEX(${col("C")}, line), INDEX(${col("D")}, line))))))`,
+  },
+  {
     name: "FUNDING",
     args: ["market"],
     description: "Funding percent per interval, next funding time (UTC), interval in hours",
