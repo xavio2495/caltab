@@ -91,7 +91,7 @@ async function world() {
     const value = () => getNonceDecoder().decode(vm.getAccount(nonceAccount.address).data).blockhash as string;
     const nonce = value();
     const account = await duty.dutyAddress(program, nonceAccount.address, nonce);
-    const opening = duty.openDuty(program, { user, keeper, pool, duty: account, nonceAccount: nonceAccount.address, instant, sla, payout, order: o });
+    const opening = duty.openDuty(program, { user, keeper, pool, duty: account, nonceAccount: nonceAccount.address, instant, sla, payout, hash: await duty.orderHash(o) });
     await ok([opening], [user, keeper]);
     const landing = await sign(keeper, [duty.land(program, { keeper, user, pool, duty: account, order: o })], [keeper, user], { account: nonceAccount.address, value: nonce });
     const state = () => duty.readDuty(vm.getAccount(account).data);

@@ -1,16 +1,17 @@
 // Instructions and account layouts of the duty program (guard/).
-import { createHash } from "node:crypto";
 import { AccountRole, getAddressDecoder, getAddressEncoder, getProgramDerivedAddress, type Address, type Instruction, type TransactionSigner } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 
 export const STATES = ["", "open", "landed", "late", "early", "cancelled", "claimed", "released"] as const;
 
+const concat = (...parts: ArrayLike<number>[]) => new Uint8Array(parts.flatMap((p) => Array.from(p)));
 const u64 = (...values: bigint[]) => {
-  const b = Buffer.alloc(values.length * 8);
-  values.forEach((v, i) => b.writeBigInt64LE(v, i * 8));
+  const b = new Uint8Array(values.length * 8);
+  const view = new DataView(b.buffer);
+  values.forEach((v, i) => view.setBigUint64(i * 8, BigInt.asUintN(64, v), true));
   return b;
 };
-const ix = (program: Address, tag: number, accounts: Instruction["accounts"], ...data: Uint8Array[]) => ({ programAddress: program, accounts, data: new Uint8Array(Buffer.concat([Buffer.from([tag]), ...data])) });
+const ix = (program: Address, tag: number, accounts: Instruction["accounts"], ...data: Uint8Array[]) => ({ programAddress: program, accounts, data: concat([tag], ...data) });
 const w = (address: Address) => ({ address, role: AccountRole.WRITABLE });
 const r = (address: Address) => ({ address, role: AccountRole.READONLY });
 const sw = (signer: TransactionSigner) => ({ address: signer.address, role: AccountRole.WRITABLE_SIGNER, signer });
@@ -22,16 +23,16 @@ export const poolAddress = (program: Address, keeper: Address) => pda(program, [
 export const dutyAddress = (program: Address, nonceAccount: Address, nonce: string) => pda(program, ["duty", bytes(nonceAccount), bytes(nonce as Address)]);
 
 // What a duty binds: the venue, the order's accounts and its bytes.
-export const orderHash = (order: Instruction) =>
-  createHash("sha256").update(bytes(order.programAddress)).update(Buffer.concat(order.accounts!.map((a) => bytes(a.address)))).update(order.data as Uint8Array).digest();
+export const orderHash = async (order: Instruction) =>
+  new Uint8Array(await crypto.subtle.digest("SHA-256", concat(bytes(order.programAddress), ...order.accounts!.map((a) => bytes(a.address)), order.data!)));
 
 export const initPool = (program: Address, keeper: TransactionSigner, pool: Address, t: { maxPayout: bigint; fee: bigint; maxReserved: bigint }) =>
   ix(program, 0, [sw(keeper), w(pool), r(SYSTEM_PROGRAM_ADDRESS)], u64(t.maxPayout, t.fee, t.maxReserved));
 export const withdraw = (program: Address, keeper: TransactionSigner, pool: Address, amount: bigint) => ix(program, 1, [sw(keeper), w(pool)], u64(amount));
 export const openDuty = (
   program: Address,
-  d: { user: TransactionSigner; keeper: TransactionSigner; pool: Address; duty: Address; nonceAccount: Address; instant: bigint; sla: bigint; payout: bigint; order: Instruction },
-) => ix(program, 2, [sw(d.user), sr(d.keeper), w(d.pool), w(d.duty), r(d.nonceAccount), r(SYSTEM_PROGRAM_ADDRESS)], u64(d.instant, d.sla, d.payout), orderHash(d.order));
+  d: { user: TransactionSigner; keeper: TransactionSigner; pool: Address; duty: Address; nonceAccount: Address; instant: bigint; sla: bigint; payout: bigint; hash: Uint8Array },
+) => ix(program, 2, [sw(d.user), sr(d.keeper), w(d.pool), w(d.duty), r(d.nonceAccount), r(SYSTEM_PROGRAM_ADDRESS)], u64(d.instant, d.sla, d.payout), d.hash);
 // the venue order, wrapped: its accounts keep their roles
 export const land = (program: Address, d: { keeper: TransactionSigner; user: TransactionSigner; pool: Address; duty: Address; order: Instruction }) =>
   ix(program, 3, [sr(d.keeper), sr(d.user), w(d.pool), w(d.duty), r(d.order.programAddress), ...d.order.accounts!.map((a) => (a.address === d.user.address ? { ...a, signer: d.user } : a))], d.order.data as Uint8Array);
@@ -40,19 +41,21 @@ export const release = (program: Address, duty: Address, pool: Address, nonceAcc
 export const cancel = (program: Address, duty: Address, pool: Address, nonceAccount: Address, user: TransactionSigner) => ix(program, 6, [w(duty), w(pool), r(nonceAccount), sr(user)]);
 export const closeDuty = (program: Address, duty: Address, user: Address) => ix(program, 7, [w(duty), w(user)]);
 
+const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLength);
+
 export function readPool(data: Uint8Array) {
-  const d = Buffer.from(data);
-  return { keeper: getAddressDecoder().decode(d.subarray(0, 32)), maxPayout: d.readBigUInt64LE(32), fee: d.readBigUInt64LE(40), maxReserved: d.readBigUInt64LE(48), reserved: d.readBigUInt64LE(56) };
+  const v = view(data);
+  return { keeper: getAddressDecoder().decode(data.subarray(0, 32)), maxPayout: v.getBigUint64(32, true), fee: v.getBigUint64(40, true), maxReserved: v.getBigUint64(48, true), reserved: v.getBigUint64(56, true) };
 }
 export function readDuty(data: Uint8Array) {
-  const d = Buffer.from(data);
+  const v = view(data);
   return {
-    state: STATES[d[0]],
-    instant: d.readBigInt64LE(129),
-    sla: d.readBigInt64LE(137),
-    payout: d.readBigUInt64LE(145),
-    fee: d.readBigUInt64LE(153),
-    baseLots: d.readBigUInt64LE(193),
-    quoteLots: d.readBigUInt64LE(201),
+    state: STATES[data[0]],
+    instant: v.getBigInt64(129, true),
+    sla: v.getBigInt64(137, true),
+    payout: v.getBigUint64(145, true),
+    fee: v.getBigUint64(153, true),
+    baseLots: v.getBigUint64(193, true),
+    quoteLots: v.getBigUint64(201, true),
   };
 }

@@ -3,6 +3,7 @@ import { flight, getPlaceMarketOrderDecoder, getPlaceMarketOrderEncoder, getPhoe
 import { MEMO_PROGRAM_ADDRESS } from "@solana-program/memo";
 import {
   decompileTransactionMessage,
+  type Address,
   getCompiledTransactionMessageDecoder,
   type Instruction,
   type Transaction,
@@ -15,6 +16,39 @@ import {
 import { ONCE_LAMPORTS, onceAddress, onceSeed } from "./once.ts";
 import type { Row, Venue } from "./order.ts";
 import { LIGHTHOUSE } from "./tx.ts";
+
+// The venue order itself: which market, which way, how much, at what limit, for which account.
+export async function orderView(ix: Instruction, wallet: Address, venue: Venue) {
+  let accounts = ix.accounts!.map((a) => a.address as string);
+  let data = ix.data as Uint8Array;
+  if (venue.builder) {
+    // Flight's proxy: its own 8-byte tag and 6 accounts, then the venue order unchanged
+    const tag = [0x18, 0x9a, 0x38, 0x68, 0x6a, 0x08, 0x23, 0x07];
+    const collector = await getPhoenixTraderAddress(venue.builder as never, 0, 0, venue.exchange.programId as never);
+    if (tag.some((b, i) => data[i] !== b)) throw new Error("not a plain builder-routed order");
+    if (accounts[1] !== venue.exchange.programId || accounts[2] !== venue.builder || accounts[3] !== collector) throw new Error("wrong builder");
+    accounts = accounts.slice(6);
+    data = data.subarray(8);
+  }
+  const packet = getPlaceMarketOrderDecoder().decode(data);
+  // the packet must be all of the data, and each account in its place
+  const encoded = getPlaceMarketOrderEncoder().encode(packet);
+  if (data.length !== encoded.length || data.some((b, i) => b !== encoded[i])) throw new Error("unexpected bytes in the order");
+  const market = venue.markets.find((m) => accounts[8] === m.marketPubkey);
+  if (!market) throw new Error("unknown market account");
+  const trader = await getPhoenixTraderAddress(wallet as never, 0, 0, venue.exchange.programId as never);
+  if (accounts[3] !== wallet || accounts[4] !== trader) throw new Error("order is not for this wallet's account");
+  if (packet.priceInTicks === null || packet.numQuoteLots !== null) throw new Error("order has no price limit");
+  if (packet.orderFlags !== OrderFlags.None && packet.orderFlags !== OrderFlags.ReduceOnly) throw new Error("unexpected order flags");
+  return {
+    market: market.symbol,
+    side: packet.side === Side.Bid ? ("buy" as const) : ("sell" as const),
+    units: Number(packet.numBaseLots) / 10 ** market.baseLotsDecimals,
+    // a tick is tickSize quote millionths per base lot
+    limit: (Number(packet.priceInTicks) * market.tickSize * 10 ** market.baseLotsDecimals) / 1e6,
+    reduceOnly: packet.orderFlags === OrderFlags.ReduceOnly,
+  };
+}
 
 // Throws on anything that is not: nonce advance, or after the clock checks the run-once account;
 // two clock checks, one venue order, one memo.
@@ -44,27 +78,7 @@ export async function describe(tx: Transaction, venue: Venue) {
     if (assertion.__kind !== "UnixTimestamp" || assertion.operator !== operator) throw new Error("unexpected time check");
     return Number(assertion.value);
   };
-  let accounts = ixs[2].accounts!.map((a) => a.address as string);
-  let data = ixs[2].data as Uint8Array;
-  if (venue.builder) {
-    // Flight's proxy: its own 8-byte tag and 6 accounts, then the venue order unchanged
-    const tag = [0x18, 0x9a, 0x38, 0x68, 0x6a, 0x08, 0x23, 0x07];
-    const collector = await getPhoenixTraderAddress(venue.builder as never, 0, 0, venue.exchange.programId as never);
-    if (tag.some((b, i) => data[i] !== b)) throw new Error("not a plain builder-routed order");
-    if (accounts[1] !== venue.exchange.programId || accounts[2] !== venue.builder || accounts[3] !== collector) throw new Error("wrong builder");
-    accounts = accounts.slice(6);
-    data = data.subarray(8);
-  }
-  const packet = getPlaceMarketOrderDecoder().decode(data);
-  // the packet must be all of the data, and each account in its place
-  const encoded = getPlaceMarketOrderEncoder().encode(packet);
-  if (data.length !== encoded.length || data.some((b, i) => b !== encoded[i])) throw new Error("unexpected bytes in the order");
-  const market = venue.markets.find((m) => accounts[8] === m.marketPubkey);
-  if (!market) throw new Error("unknown market account");
-  const trader = await getPhoenixTraderAddress(wallet as never, 0, 0, venue.exchange.programId as never);
-  if (accounts[3] !== wallet || accounts[4] !== trader) throw new Error("order is not for this wallet's account");
-  if (packet.priceInTicks === null || packet.numQuoteLots !== null) throw new Error("order has no price limit");
-  if (packet.orderFlags !== OrderFlags.None && packet.orderFlags !== OrderFlags.ReduceOnly) throw new Error("unexpected order flags");
+  const order = await orderView(ixs[2], wallet, venue);
 
   const memo = new TextDecoder().decode(ixs[3].data as Uint8Array);
   if (once) {
@@ -79,12 +93,7 @@ export async function describe(tx: Transaction, venue: Venue) {
 
   return {
     wallet: wallet as string,
-    market: market.symbol,
-    side: packet.side === Side.Bid ? ("buy" as const) : ("sell" as const),
-    units: Number(packet.numBaseLots) / 10 ** market.baseLotsDecimals,
-    // a tick is tickSize quote millionths per base lot
-    limit: (Number(packet.priceInTicks) * market.tickSize * 10 ** market.baseLotsDecimals) / 1e6,
-    reduceOnly: packet.orderFlags === OrderFlags.ReduceOnly,
+    ...order,
     notBefore: clock(0, IntegerOperator.GreaterThanOrEqual),
     notAfter: clock(1, IntegerOperator.LessThanOrEqual),
     builder: venue.builder ?? null,
