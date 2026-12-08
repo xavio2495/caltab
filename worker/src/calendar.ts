@@ -1,12 +1,17 @@
-// Mirrors order rows into the user's calendar. Events carry an action code and a link only,
-// have no attendees, and nothing is ever read back from them.
+// Mirrors order rows into the user's own calendar: the order as the title, "Caltab · status" under
+// it, the private sign link in the body. No attendees, and nothing is ever read back from them.
 import { api, ApiError } from "./google.ts";
 
-export type Action = { id: string; status: string; link: string; receipt?: string; notBefore: number; notAfter: number };
+export type Action = { id: string; status: string; link: string; receipt?: string; order?: { side: string; units: number; market: string; limitPrice: number }; notBefore: number; notAfter: number };
 
 /** Shorter windows are too tight for a calendar reminder. */
 const MIN_WINDOW_MS = 15 * 60_000;
-const PREFIX: Record<string, string> = { filled: "[FILLED] ", missed: "[MISSED] ", cancelled: "[CANCELLED] ", "ran on chain, fill not read": "[DONE] " };
+// a calendar has no subtitle: the line under the title is the location
+const SAYS: Record<string, string> = {
+  pending: "due, sign", signed: "signed, waiting for its time", sent: "sent", filled: "filled", missed: "missed", cancelled: "cancelled",
+  "ran on chain, fill not read": "done", "NEEDS FIX": "needs fix", REPEATS: "repeats", REMOVED: "removed", PENDING: "due, sign",
+};
+const subtitle = (state: string) => `Caltab · ${SAYS[state] ?? state}`;
 
 export type Calendar = ReturnType<typeof calendar>;
 
@@ -90,7 +95,8 @@ const eventId = (id: string) => `ca1${id}`;
 const eventFor = (a: Action) => ({
   id: eventId(a.id),
   status: "confirmed",
-  summary: `${PREFIX[a.status] ?? ""}Caltab action ${a.id.slice(0, 4)} due`,
+  summary: a.order ? `${a.order.side === "buy" ? "Buy" : "Sell"} ${a.order.units} ${a.order.market} at ${a.order.limitPrice} or better` : `Caltab order ${a.id.slice(0, 4)}`,
+  location: subtitle(a.status),
   // links only: the explorer page of the run is added once there is one
   description: a.receipt ? `${a.link}\n${a.receipt}` : a.link,
   start: { dateTime: new Date(a.notBefore).toISOString() },
@@ -102,6 +108,7 @@ const eventFor = (a: Action) => ({
 
 const same = (a: ReturnType<typeof eventFor>, b: any) =>
   a.summary === b.summary &&
+  a.location === b.location &&
   a.description === b.description &&
   Date.parse(a.start.dateTime) === Date.parse(b.start?.dateTime) &&
   Date.parse(a.end.dateTime) === Date.parse(b.end?.dateTime);
@@ -123,6 +130,7 @@ export async function mirror(cal: Calendar, actions: Action[], keep: string[] = 
 export type Written = {
   id: string;
   summary?: string;
+  location?: string;
   description?: string;
   start?: { dateTime?: string; date?: string };
   end?: { dateTime?: string; date?: string };
@@ -130,17 +138,17 @@ export type Written = {
   extendedProperties?: { private?: Record<string, string> };
 };
 
-const TAG: Record<string, string> = { pending: "PENDING", signed: "SIGNED", sent: "SENT", ...Object.fromEntries(Object.entries(PREFIX).map(([k, v]) => [k, v.slice(1, -2)])) };
 const MARK = "\n— Caltab —\n";
 
 export const words = (title = "") => title.replace(/^\[[A-Z ]+\] /, "");
 
-/** The person's own event with its status in the title and Caltab's lines under their text. */
-export function annotated(e: Written, tag: string, lines: string[]) {
+/** The person's own event: their title stays, the status goes under it, our lines under their text. */
+export function annotated(e: Written, state: string, lines: string[]) {
   const [theirs] = (e.description ?? "").split(MARK.trim());
-  const summary = `[${tag}] ${words(e.summary)}`;
+  const summary = words(e.summary);
+  // a place they typed themselves is kept after ours
+  const place = (e.location ?? "").replace(/^Caltab · [^·]*(?:· |$)/, "").trim();
+  const location = place ? `${subtitle(state)} · ${place}` : subtitle(state);
   const description = `${theirs.trimEnd()}${MARK}${lines.filter(Boolean).join("\n")}`;
-  return summary === e.summary && description === e.description ? null : { summary, description };
+  return summary === e.summary && description === e.description && location === e.location ? null : { summary, description, location };
 }
-
-export const tagFor = (status: string) => TAG[status] ?? "PENDING";

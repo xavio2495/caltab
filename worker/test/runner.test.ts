@@ -144,7 +144,7 @@ test("the owner's event title becomes one order on that event; deleting it withd
   await runSurface(w.surface, w.relay, w.cal, now);
   await runSurface(w.surface, w.relay, w.cal, now + 1000);
   assert.equal(w.puts.length, 1);
-  assert.equal(written.get("e1").summary, "[PENDING] Sell 2 SOL");
+  assert.deepEqual([written.get("e1").summary, written.get("e1").location], ["Sell 2 SOL", "Caltab · due, sign"]);
   assert.equal(w.events.size, 0, "no second event");
   // a guest takes the event out of what is read; the order stays
   written.get("e1").attendees = [{}];
@@ -207,7 +207,7 @@ test("a recurring line and a repeating event each make one order per period", as
   for (const minute of [0, 1, 2, 90]) await runSurface(w.surface, w.relay, w.cal, now + minute * 60_000);
   assert.deepEqual(w.puts.map((id) => [w.rows.get(id).units, new Date(w.rows.get(id).notBefore).toISOString().slice(11, 16)]).sort(), [[0.17, "10:30"], [0.17, "10:40"]]);
   assert.match(w.told.get("L1")!, /^added for 2026-12-08 10:30/);
-  assert.match(written.get("r1").summary, /^\[REPEATS\] /);
+  assert.equal(written.get("r1").location, "Caltab · repeats");
   // the next day: the open ones have ended, one new order each
   for (const r of w.rows.values()) r.status = "missed";
   await runSurface(w.surface, w.relay, w.cal, now + 86_400_000);

@@ -20,13 +20,13 @@ function fake() {
   return { cal, calls, live };
 }
 
-const row: Action = { id: "a1b2c3d4e5f6", status: "pending", link: "https://relay.example/r/xyz", notBefore: 1_800_000_000_000, notAfter: 1_800_003_600_000 };
+const row: Action = { id: "a1b2c3d4e5f6", status: "pending", link: "https://relay.example/r/xyz", order: { side: "buy", units: 0.1, market: "SOL", limitPrice: 59.64 }, notBefore: 1_800_000_000_000, notAfter: 1_800_003_600_000 };
 
 test("create, move, retitle, delete and revive one event per row", async () => {
   const { cal, calls, live } = fake();
   await mirror(cal, [row]);
   assert.equal(live().length, 1);
-  assert.equal(live()[0].summary, "Caltab action a1b2 due");
+  assert.deepEqual([live()[0].summary, live()[0].location], ["Buy 0.1 SOL at 59.64 or better", "Caltab · due, sign"]);
   assert.equal(live()[0].description, row.link);
   assert.equal(live()[0].attendees, undefined);
 
@@ -35,7 +35,7 @@ test("create, move, retitle, delete and revive one event per row", async () => {
   assert.deepEqual(calls, ["GET"]);
 
   await mirror(cal, [{ ...row, notBefore: row.notBefore + 60_000, status: "filled" }]);
-  assert.equal(live()[0].summary, "[FILLED] Caltab action a1b2 due");
+  assert.deepEqual([live()[0].summary, live()[0].location], ["Buy 0.1 SOL at 59.64 or better", "Caltab · filled"]);
   assert.equal(Date.parse(live()[0].start.dateTime), row.notBefore + 60_000);
 
   await mirror(cal, []);
