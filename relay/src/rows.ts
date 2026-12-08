@@ -1,10 +1,11 @@
 // Row store. A row link carries its own key, so a phone can open it without the relay token.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { address } from "@solana/kit";
+import { address, type Base64EncodedWireTransaction, type Signature } from "@solana/kit";
 import { invalid, type Row, type Venue } from "./order.ts";
 
-export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: object | null };
+export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
+export type Stored = Row & { mode: "sign" | "presigned"; status: string; fill: object | null; signed?: Signed };
 
 export class RowError extends Error {
   status: number;
@@ -76,6 +77,20 @@ export function rowStore(file: string, token: string, publicUrl: string, bandPct
       if (why) throw new RowError(400, why);
       db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));
       return view(row);
+    },
+
+    // Rows the watcher still has to follow.
+    active: () =>
+      (db.prepare("SELECT body FROM rows").all() as { body: string }[])
+        .map((x) => JSON.parse(x.body) as Stored)
+        .filter((r) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && r.mode === "sign")),
+
+    // Applies a change only if the row has not moved on in the meantime.
+    save(id: string, from: string, change: Partial<Stored>) {
+      const row = load(id);
+      if (!row || row.status !== from) return false;
+      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, ...change }), id);
+      return true;
     },
 
     delete(id: string) {
