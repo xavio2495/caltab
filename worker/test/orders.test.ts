@@ -53,11 +53,12 @@ test("a row is put once, mirrored, written back, and removed with its event", as
   assert.deepEqual(calls, ["GET"]);
 
   rows.get(id).status = "filled";
-  rows.get(id).fill = { price: 58.6, units: 2, fee: 0.04, signature: "sig", time: 0 };
+  rows.get(id).fill = { price: 58.6, units: 2, fee: 0.04, signature: "sig", url: "https://explorer.example/tx/sig", time: 0 };
   await syncOrders(m.sheets, relay, cal, wallet);
   assert.equal(m.cells.get("Orders!K2"), "filled");
-  assert.equal(m.cells.get("Orders!Q2"), "https://solscan.io/tx/sig?cluster=devnet");
+  assert.equal(m.cells.get("Orders!Q2"), "https://explorer.example/tx/sig");
   assert.match([...events.values()][0].summary, /^\[FILLED\]/);
+  assert.equal([...events.values()][0].description, `https://relay.example/r/${id}\nhttps://explorer.example/tx/sig`);
 
   await m.sheets.set([["Orders!B2", [[""]]]]);
   await syncOrders(m.sheets, relay, cal, wallet);

@@ -2,7 +2,7 @@
 // have no attendees, and nothing is ever read back from them.
 import { api, ApiError } from "./google.ts";
 
-export type Action = { id: string; status: string; link: string; notBefore: number; notAfter: number };
+export type Action = { id: string; status: string; link: string; receipt?: string; notBefore: number; notAfter: number };
 
 /** Shorter windows are too tight for a calendar reminder. */
 const MIN_WINDOW_MS = 15 * 60_000;
@@ -40,7 +40,8 @@ const eventFor = (a: Action) => ({
   id: `ca1${a.id}`,
   status: "confirmed",
   summary: `${PREFIX[a.status] ?? ""}Caltab action ${a.id.slice(0, 4)} due`,
-  description: a.link,
+  // links only: the explorer page of a fill is added once there is one
+  description: a.receipt ? `${a.link}\n${a.receipt}` : a.link,
   start: { dateTime: new Date(a.notBefore).toISOString() },
   end: { dateTime: new Date(a.notAfter).toISOString() },
   // reminders are per person, so the user's own calendar defaults apply
