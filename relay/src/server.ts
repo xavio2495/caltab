@@ -115,20 +115,26 @@ export function relay(
     const nonceAccount = await nonceAddress(row.wallet, row.id);
     const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue, nonceAccount };
     const open = row.status === "pending" && Date.now() / 1000 < row.notAfter;
-    if (!open && row.status !== "signed" && row.status !== "sent") return { ...base, step: "done" as const };
+    const live = row.status === "signed" || row.status === "sent";
+    const account = await fetchMaybeNonce(rpc, nonceAccount, { commitment: "confirmed" });
+    if (!open && !live && !account.exists) return { ...base, step: "done" as const };
     const { value } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
     const latest = { blockhash: value.blockhash, lastValidBlockHeight: String(value.lastValidBlockHeight) };
-    const account = await fetchMaybeNonce(rpc, nonceAccount, { commitment: "confirmed" });
-    if (!open) return { ...base, ...latest, step: "cancel" as const };
+    if (live) return { ...base, ...latest, step: "cancel" as const };
+    // the row is over: its nonce account still holds the user's deposit
+    if (!open) {
+      const { value: lamports } = await rpc.getBalance(nonceAccount, { commitment: "confirmed" }).send();
+      return { ...base, ...latest, step: "reclaim" as const, lamports: String(lamports) };
+    }
     if (account.exists) return { ...base, step: "order" as const, nonce: account.data.blockhash as string };
     const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(getNonceSize())).send();
     return { ...base, ...latest, step: "setup" as const, lamports: String(lamports) };
   }
 
-  // A signed nonce setup or cancel comes back: it must be exactly what the page was given.
+  // A signed nonce setup, cancel or deposit return comes back: it must be exactly what the page was given.
   async function submit(id: string, k: string, req: IncomingMessage) {
     const next = await nextStep(id, k);
-    if (next.step !== "setup" && next.step !== "cancel") throw new RowError(409, `nothing to submit, next is ${next.step}`);
+    if (next.step === "order" || next.step === "done") throw new RowError(409, `nothing to submit, next is ${next.step}`);
     const { transaction, blockhash, lastValidBlockHeight } = (await json(req)) ?? {};
     const good = async () => {
       const asked = { ...next, blockhash, lastValidBlockHeight };

@@ -40,5 +40,5 @@ ${lines.map(([k, a, b]) => `<tr><th scope="row">${k}</th><td>${esc(a)}</td><td>$
 </tbody></table>
 ${wallet ? `<a class="go" href="${esc(wallet)}">Open in wallet</a><p>On a computer, scan with your phone wallet:</p>${await QRCode.toString(wallet, { type: "svg", margin: 1 })}` : ""}
 <p>${esc(note)}</p>
-${signUrl && !problems.length ? `<a class="go" href="${esc(signUrl)}">Sign ahead or cancel</a>` : ""}</html>`;
+${signUrl && !problems.length ? `<a class="go" href="${esc(signUrl)}">Sign ahead, cancel, or get your deposit back</a>` : ""}</html>`;
 }
