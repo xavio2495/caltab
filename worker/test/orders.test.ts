@@ -234,3 +234,24 @@ test("a 409 keeps the row and its event, says why, and is asked again", async ()
     assert.equal(m.cells.get("Settings!C2"), "");
   }
 });
+
+test("a row that ran without a read fill says so, links its account and is never put again", async () => {
+  const m = sheetWith(order);
+  const first = relayFake();
+  const { cal, events } = calFake();
+  await syncOrders(m.sheets, first.relay, cal, wallet);
+  Object.assign(first.rows.get(String(m.cells.get("Orders!A2"))), { status: "missed", ran: true, account: wallet });
+  const explorer = `https://explorer.solana.com/address/${wallet}?cluster=devnet`;
+  await syncOrders(m.sheets, first.relay, cal, wallet, {}, true);
+  assert.equal(m.cells.get("Orders!K2"), "ran on chain, fill not read");
+  assert.equal(m.cells.get("Orders!M2"), "open from your calendar");
+  assert.equal(m.cells.get("Orders!Q2"), explorer);
+  assert.equal(m.cells.get("Orders!S2"), "");
+  assert.match([...events.values()][0].summary, /^\[DONE\] /);
+  assert.ok([...events.values()][0].description.endsWith(explorer));
+
+  const other = relayFake();
+  await syncOrders(m.sheets, other.relay, cal, wallet);
+  assert.equal(other.rows.size, 0);
+  assert.equal(events.size, 1);
+});
