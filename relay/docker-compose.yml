@@ -21,6 +21,7 @@ services:
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
       VENUE_FILE: ${VENUE_FILE:-}
       ROW_BAND_PCT: ${ROW_BAND_PCT:-}
+      QUICK_KEY_VERSION: ${QUICK_KEY_VERSION:-}
       PHOENIX_BUILDER_CODE: ${PHOENIX_BUILDER_CODE:-}
       # only for the Excel add-in, e.g. https://localhost:3000 while developing it
       ADDIN_ORIGIN: ${ADDIN_ORIGIN:-}
