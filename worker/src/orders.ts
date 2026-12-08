@@ -42,7 +42,10 @@ export function parse(r: Cell[], wallet: string) {
   };
 }
 
-export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, wallet: string, markets: any = {}) {
+export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, wallet: string, markets: any = {}, hideLinks = false) {
+  // on a sheet others can view, the signing link stays in the calendar only
+  const shown = (i: number, link: string) =>
+    !hideLinks || !link ? link : Number(rows[i][6]) - Number(rows[i][5]) < 15 / 1440 ? "hidden (no calendar event under 15 minutes)" : "open from your calendar";
   const [rows, stored] = await s.get([L.orderStatus, L.known]);
   // what the relay last accepted from this sheet, by row id; only these are ever deleted
   const known: Record<string, any> = JSON.parse(String(stored[0]?.[0] || "{}"));
@@ -71,6 +74,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     if (id && lost(i)) {
       const kept = Array.from({ length: 8 }, (_, j) => rows[i][10 + j] ?? "");
       kept[1] = "unknown to this relay";
+      kept[2] = shown(i, String(kept[2]));
       out.push(kept);
       continue;
     }
@@ -94,7 +98,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const f = state?.fill;
     out.push([
       // a signed or finished row keeps its status: "refused" would let another relay take it again
-      problem && (!state || state.status === "pending") ? "refused" : (state?.status ?? ""), problem, state?.link ?? "",
+      problem && (!state || state.status === "pending") ? "refused" : (state?.status ?? ""), problem, shown(i, state?.link ?? ""),
       f?.price ?? "", f?.units ?? "", f?.fee ?? "", f?.url ?? "", f ? serial(f.time) : "",
     ]);
   }
@@ -121,13 +125,10 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   if (!cal) return;
   const actions: Action[] = Object.entries(known).flatMap(([id, body]) => {
     const state = states.get(id);
-    const when = { notBefore: body.notBefore, notAfter: body.notAfter };
-    if (state) return [{ id, status: state.status, link: state.link, receipt: state.fill?.url, ...when }];
-    // keep the event of a finished order this relay does not know
-    const i = ids.indexOf(id);
-    return i >= 0 && lost(i) ? [{ id, status: String(rows[i][10]), link: String(rows[i][12] ?? ""), receipt: String(rows[i][16] ?? "") || undefined, ...when }] : [];
+    return state ? [{ id, status: state.status, link: state.link, receipt: state.fill?.url, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
   });
-  await mirror(cal, actions);
+  // the events of finished orders this relay does not know stay as they are
+  await mirror(cal, actions, ids.filter((id, i) => id && lost(i)));
 }
 
 /** Turns each ticked, current hedge into an Orders row to review: sign-at-time, one hour. */
