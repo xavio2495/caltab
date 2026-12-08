@@ -28,37 +28,43 @@ const STALE = 'NOW()-_caltab!$B$1>10/1440, "#N/A: data older than 10 minutes"';
 const col = (c: string, last = 304) => `_caltab!$${c}$5:$${c}$${last}`;
 
 /** The Sheets API cannot create Named functions; these are entered once into the template sheet. */
+// LET names avoid r and c, which read as R1C1 notation. ARRAYFORMULA keeps multi-cell results whole.
 export const NAMED_FUNCTIONS = [
   {
     name: "PERP_PRICE",
     args: ["market"],
-    formula: `=IFS(${STALE}, ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, TRUE, LET(v, INDEX(${col("B")}, XMATCH(market, ${MARKET})), IF(v="", "#N/A: no mark for "&market, v)))`,
+    description: "Phoenix mark price in USD",
+    formula: `=IFS(${STALE}, ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, TRUE, LET(val, INDEX(${col("B")}, XMATCH(market, ${MARKET})), IF(val="", "#N/A: no mark for "&market, val)))`,
   },
   {
-    // percent per interval, next funding time (UTC), interval in hours
     name: "FUNDING",
     args: ["market"],
-    formula: `=IFS(${STALE}, ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, TRUE, LET(r, XMATCH(market, ${MARKET}), v, INDEX(${col("E")}, r), IF(v="", "#N/A: no funding for "&market, HSTACK(v, INDEX(${col("G")}, r), INDEX(${col("F")}, r)))))`,
+    description: "Funding percent per interval, next funding time (UTC), interval in hours",
+    formula: `=ARRAYFORMULA(IFS(${STALE}, ISNA(XMATCH(market, ${MARKET})), "#N/A: unknown market "&market, TRUE, LET(line, XMATCH(market, ${MARKET}), val, INDEX(${col("E")}, line), IF(val="", "#N/A: no funding for "&market, HSTACK(val, INDEX(${col("G")}, line), INDEX(${col("F")}, line))))))`,
   },
   {
-    // subaccount, market, size, entry, mark, uPnL, initial margin, liquidation price
     name: "POSITIONS",
     args: ["wallet"],
-    formula: `=IF(${STALE}, IFNA(FILTER(_caltab!$K$5:$R$104, ${col("J", 104)}=wallet), "#N/A: no positions for this wallet (set it in Settings)"))`,
+    description: "Subaccount, market, size, entry, mark, uPnL, initial margin, liquidation price",
+    formula: `=ARRAYFORMULA(IF(${STALE}, IFNA(FILTER(_caltab!$K$5:$R$104, ${col("J", 104)}=wallet), "#N/A: no positions for this wallet (set it in Settings)")))`,
   },
   {
-    // percent move from the mark to the liquidation price
     name: "LIQ_DISTANCE",
     args: ["wallet", "market"],
-    formula: `=IF(${STALE}, LET(v, IFNA(FILTER(${col("S", 104)}, ${col("J", 104)}=wallet, ${col("L", 104)}=market), ""), IF(INDEX(v, 1)="", "#N/A: no liquidation price", v)))`,
+    description: "Percent move from the mark to the liquidation price",
+    formula: `=ARRAYFORMULA(IF(${STALE}, LET(val, IFNA(FILTER(${col("S", 104)}, ${col("J", 104)}=wallet, ${col("L", 104)}=market), ""), IF(INDEX(val, 1)="", "#N/A: no liquidation price", val))))`,
   },
   {
-    // units, notional, average fill, residual swing
     name: "HEDGE",
     args: ["driver"],
-    formula: `=IFS(${STALE}, ISNA(XMATCH(driver, Drivers!$A$2:$A$51)), "#N/A: no driver "&driver, TRUE, LET(r, XMATCH(driver, Drivers!$A$2:$A$51), s, INDEX(Drivers!$O$2:$O$51, r), IF(s<>"ok", "#N/A: "&s, INDEX(Drivers!$K$2:$N$51, r, 0))))`,
+    description: "Units (+ buy, - sell), notional USD, average fill, residual swing",
+    formula: `=ARRAYFORMULA(IFS(${STALE}, ISNA(XMATCH(driver, Drivers!$A$2:$A$51)), "#N/A: no driver "&driver, TRUE, LET(line, XMATCH(driver, Drivers!$A$2:$A$51), state, INDEX(Drivers!$O$2:$O$51, line), IF(state<>"ok", "#N/A: "&state, INDEX(Drivers!$K$2:$N$51, line, 0)))))`,
   },
 ];
+
+/** What to type into Data > Named functions, one block per function. */
+export const paste = () =>
+  NAMED_FUNCTIONS.map((f) => `Function name: ${f.name}\nDescription: ${f.description}\nArgument placeholders: ${f.args.join(", ")}\nFormula definition:\n${f.formula}\n`).join("\n");
 
 const live = (expr: string) => `=ARRAYFORMULA(IF(B7:B106="", "", ${expr}))`;
 const lookup = (c: string) => `XLOOKUP(B7:B106, ${MARKET}, ${col(c)})`;

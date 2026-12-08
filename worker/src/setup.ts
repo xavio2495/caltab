@@ -1,5 +1,5 @@
 // Adds the worker's tabs to a sheet shared with it. Existing tabs are left untouched.
-import { CONTENT, NAMED_FUNCTIONS, TABS } from "../template/template.ts";
+import { CONTENT, paste, TABS } from "../template/template.ts";
 import type { Sheets } from "./google.ts";
 
 export async function setup(s: Sheets) {
@@ -58,6 +58,5 @@ export async function setup(s: Sheets) {
     }
     if (requests.length) await s.update(requests);
   }
-  console.log("Named functions (Data > Named functions, once per template):");
-  for (const f of NAMED_FUNCTIONS) console.log(`\n${f.name}(${f.args.join(", ")})\n${f.formula}`);
+  console.log(`Named functions (Data > Named functions > Add new function), once per template:\n\n${paste()}`);
 }
