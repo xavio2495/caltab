@@ -1,7 +1,7 @@
 // Flips or bumps a driver cell, reads the target, and puts the cell back.
 import type { Cell, Sheets } from "./google.ts";
 
-const JOURNAL = "_caltab!AF1";
+export const JOURNAL = "_caltab!AF1";
 const PROBE = 1_000_000;
 type Entry = { cell: string; original: Cell; written: number[] };
 

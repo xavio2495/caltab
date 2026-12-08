@@ -43,7 +43,7 @@ export function parse(r: Cell[], wallet: string) {
 }
 
 export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, wallet: string, markets: any = {}) {
-  const [rows, stored] = await s.get([L.orders, L.known]);
+  const [rows, stored] = await s.get([L.orderStatus, L.known]);
   // what the relay last accepted from this sheet, by row id; only these are ever deleted
   const known: Record<string, any> = JSON.parse(String(stored[0]?.[0] || "{}"));
   const states = new Map<string, any>((await relay("/v1/rows")).rows.map((x: any) => [x.id, x]));
@@ -61,9 +61,19 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   // ids are saved before the relay hears of them, so a crash cannot duplicate an order
   await s.set([[L.orderIds, ids.map((id) => [id])]]);
 
+  // A row the sheet saw signed or finished, that this relay does not know (another relay, or a
+  // lost database). Putting it again would offer the same order for signing twice.
+  const lost = (i: number) => !states.has(ids[i]) && String(rows[i]?.[0]) === ids[i] && ["signed", "sent", "filled", "missed", "cancelled"].includes(String(rows[i]?.[10]));
+
   const out: Cell[][] = [];
   for (const [i, id] of ids.entries()) {
     let problem = "";
+    if (id && lost(i)) {
+      const kept = Array.from({ length: 8 }, (_, j) => rows[i][10 + j] ?? "");
+      kept[1] = "unknown to this relay";
+      out.push(kept);
+      continue;
+    }
     if (id) {
       const body = parse(rows[i], wallet);
       if (typeof body === "string") problem = body;
@@ -83,7 +93,8 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const state = states.get(id);
     const f = state?.fill;
     out.push([
-      problem ? "refused" : (state?.status ?? ""), problem, state?.link ?? "",
+      // a signed or finished row keeps its status: "refused" would let another relay take it again
+      problem && (!state || state.status === "pending") ? "refused" : (state?.status ?? ""), problem, state?.link ?? "",
       f?.price ?? "", f?.units ?? "", f?.fee ?? "", f?.url ?? "", f ? serial(f.time) : "",
     ]);
   }
@@ -108,7 +119,11 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   if (!cal) return;
   const actions: Action[] = Object.entries(known).flatMap(([id, body]) => {
     const state = states.get(id);
-    return state ? [{ id, status: state.status, link: state.link, receipt: state.fill?.url, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
+    const when = { notBefore: body.notBefore, notAfter: body.notAfter };
+    if (state) return [{ id, status: state.status, link: state.link, receipt: state.fill?.url, ...when }];
+    // keep the event of a finished order this relay does not know
+    const i = ids.indexOf(id);
+    return i >= 0 && lost(i) ? [{ id, status: String(rows[i][10]), link: String(rows[i][12] ?? ""), receipt: String(rows[i][16] ?? "") || undefined, ...when }] : [];
   });
   await mirror(cal, actions);
 }

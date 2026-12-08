@@ -1,16 +1,27 @@
 // Adds the worker's tabs to a sheet shared with it. Existing tabs are left untouched.
-import { CONTENT, paste, TABS } from "../template/template.ts";
+import { CONTENT, GRID, paste, TABS } from "../template/template.ts";
 import type { Sheets } from "./google.ts";
 
 export async function setup(s: Sheets) {
-  const existing: string[] = (await s.meta()).sheets.map((x: any) => x.properties.title);
+  const found: any[] = (await s.meta()).sheets.map((x: any) => x.properties);
+  const existing: string[] = found.map((p) => p.title);
+  // grows a worker tab that is too small; nothing is ever shrunk
+  const small = found.filter((p) => TABS.includes(p.title) && p.gridProperties && (p.gridProperties.rowCount < GRID.rowCount || p.gridProperties.columnCount < GRID.columnCount));
+  if (small.length) {
+    await s.update(small.map((p) => ({
+      updateSheetProperties: {
+        properties: { sheetId: p.sheetId, gridProperties: { rowCount: Math.max(p.gridProperties.rowCount, GRID.rowCount), columnCount: Math.max(p.gridProperties.columnCount, GRID.columnCount) } },
+        fields: "gridProperties(rowCount,columnCount)",
+      },
+    })));
+  }
   const missing = TABS.filter((t) => !existing.includes(t));
   if (missing.length) {
     await s.update([
       // every minute, or NOW() would not move once the worker stops and nothing would read as stale
       { updateSpreadsheetProperties: { properties: { timeZone: "Etc/GMT", autoRecalc: "MINUTE" }, fields: "timeZone,autoRecalc" } },
       ...missing.map((title) => ({
-        addSheet: { properties: { title, hidden: title === "_caltab", gridProperties: { rowCount: 320, columnCount: 32 } } },
+        addSheet: { properties: { title, hidden: title === "_caltab", gridProperties: GRID } },
       })),
     ]);
     // only into tabs we just created, so a second run never resets the wallet or the shocks
@@ -77,5 +88,14 @@ export async function setup(s: Sheets) {
     }
     if (requests.length) await s.update(requests);
   }
+  // dates are written as numbers; this only sets how the "as of" cell shows, so it is safe to repeat
+  const risk = (await s.meta()).sheets.find((x: any) => x.properties.title === "Risk")?.properties.sheetId;
+  await s.update([{
+    repeatCell: {
+      range: { sheetId: risk, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 1, endColumnIndex: 2 },
+      cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME", pattern: "yyyy-mm-dd hh:mm:ss" } } },
+      fields: "userEnteredFormat.numberFormat",
+    },
+  }]);
   console.log(`Named functions (Data > Named functions > Add new function), once per template:\n\n${paste()}`);
 }
