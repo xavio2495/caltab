@@ -126,7 +126,7 @@ export function relay(
     const good = await signedForRow(transaction, row, testVenue, lifetime).catch(() => false);
     if (!good) throw new RowError(400, "not this row's order signed by its wallet");
     const signature = getSignatureFromTransaction(getTransactionDecoder().decode(getBase64Encoder().encode(transaction)));
-    if (!rows.save(id, "pending", { status: "signed", signed: { wire: transaction, nonceAccount, nonce, signature } })) throw new RowError(409, "row changed");
+    if (!rows.save(id, "pending", { status: "signed", signed: { wire: transaction, nonceAccount, nonce, signature } }, row.v)) throw new RowError(409, "row changed");
     return { status: "signed" };
   }
 

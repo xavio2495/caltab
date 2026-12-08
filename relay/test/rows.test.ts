@@ -70,3 +70,15 @@ test("row links survive a token change and die with the link secret", async () =
   assert.equal(await link("b".repeat(32), "s".repeat(32)), first);
   assert.notEqual(await link("a".repeat(32), "z".repeat(32)), first);
 });
+
+test("a change made from a stale read is dropped", () => {
+  const rows = rowStore(":memory:", token, "", 100);
+  const start = Date.now() + 60_000;
+  const body = { wallet: "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN", market: "SOL", side: "buy", units: 0.1, limitPrice: 60, notBefore: start, notAfter: start + 600_000, mode: "presigned", reduceOnly: false };
+  rows.put("0123456789ab", body, venue, () => 60);
+  const read = rows.get("0123456789ab")!;
+  rows.put("0123456789ab", { ...body, units: 0.2 }, venue, () => 60); // edited while signed bytes were on their way
+  assert.equal(rows.save("0123456789ab", "pending", { status: "signed" }, read.v), false);
+  assert.equal(rows.get("0123456789ab")!.status, "pending");
+  assert.equal(rows.save("0123456789ab", "pending", { status: "signed" }, rows.get("0123456789ab")!.v), true);
+});

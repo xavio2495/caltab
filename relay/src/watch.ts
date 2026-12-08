@@ -121,7 +121,7 @@ export async function tick(
           row.status === "pending"
             ? await scan(row, rpc, venue, now > row.notAfter + GRACE)
             : await advance(row, rpc, venue, now, chain!.seen.get(row.id), chain!.nonces.get(row.id)!);
-        if (change) rows.save(row.id, row.status, change as Partial<Stored>);
+        if (change) rows.save(row.id, row.status, change as Partial<Stored>, row.v);
       } catch (e) {
         console.error(`row ${row.id}: ${(e as Error).message}`);
       }
