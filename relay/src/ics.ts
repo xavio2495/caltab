@@ -1,13 +1,15 @@
 // A read-only calendar feed of the order rows, for Outlook, Apple and other calendar apps.
-// Events carry an action code and the row link only: no size, no price, no attendees, no METHOD.
+// Titled like the Google Calendar events: the order, "Caltab · status" under it, the row link in the
+// body. No attendees, no METHOD.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { RowError } from "./rows.ts";
 
-type Scheduled = { id: string; status: string; link: string; notBefore: number; notAfter: number };
+type Scheduled = { id: string; status: string; ran?: boolean; link: string; side: string; units: number; market: string; limitPrice: number; notBefore: number; notAfter: number };
 
 // the same rules as the worker's Google Calendar mirror
 const MIN_WINDOW_MS = 15 * 60_000;
-const PREFIX: Record<string, string> = { filled: "[FILLED] ", missed: "[MISSED] ", cancelled: "[CANCELLED] " };
+const SAYS: Record<string, string> = { pending: "due, sign", signed: "signed, waiting for its time" };
+const OVER = ["filled", "missed", "cancelled", "done"];
 const KEEP_MS = 7 * 86_400_000;
 
 const text = (s: string) => s.replace(/[\\;,]/g, "\\$&").replace(/\r?\n/g, "\\n");
@@ -33,12 +35,13 @@ export function calendarFile(rows: Scheduled[], now: number) {
   const events = rows
     .filter((r) => r.notAfter - r.notBefore >= MIN_WINDOW_MS && r.notAfter >= now - KEEP_MS)
     .flatMap((r) => {
-      const title = text(`${PREFIX[r.status] ?? ""}Caltab action ${r.id.slice(0, 4)} due`);
+      const status = r.ran ? "done" : r.status; // ran is set only when no fill was read
+      const title = text(`${r.side === "buy" ? "Buy" : "Sell"} ${r.units} ${r.market} at ${r.limitPrice} or better`);
       return [
         "BEGIN:VEVENT", `UID:ca1${r.id}@caltab`, `DTSTAMP:${stamp(now)}`, `DTSTART:${stamp(r.notBefore)}`, `DTEND:${stamp(r.notAfter)}`,
-        `SUMMARY:${title}`, `DESCRIPTION:${text(r.link)}`, `URL:${r.link}`, "TRANSP:TRANSPARENT",
+        `SUMMARY:${title}`, `LOCATION:${text(`Caltab · ${SAYS[status] ?? status}`)}`, `DESCRIPTION:${text(r.link)}`, `URL:${r.link}`, "TRANSP:TRANSPARENT",
         // a finished row has nothing left to be reminded of
-        ...(PREFIX[r.status] ? [] : ["BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${title}`, "TRIGGER:PT0M", "END:VALARM"]),
+        ...(OVER.includes(status) ? [] : ["BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${title}`, "TRIGGER:PT0M", "END:VALARM"]),
         "END:VEVENT",
       ];
     });

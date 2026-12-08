@@ -6,7 +6,7 @@ import { relay } from "../src/server.ts";
 
 const venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta.url), "utf8"));
 const NOW = Date.UTC(2027, 0, 8, 12);
-const row = (change: object = {}) => ({ id: "0123456789ab", status: "pending", link: "https://relay.example.com/r/0123456789ab?k=abc", notBefore: NOW, notAfter: NOW + 3_600_000, ...change });
+const row = (change: object = {}) => ({ id: "0123456789ab", status: "pending", link: "https://relay.example.com/r/0123456789ab?k=abc", side: "buy", units: 5, market: "SOL", limitPrice: 150, notBefore: NOW, notAfter: NOW + 3_600_000, ...change });
 const unfold = (s: string) => s.replace(/\r\n /g, "");
 
 test("lines fold at 75 bytes without splitting a character, and unfold to the original", () => {
@@ -21,20 +21,20 @@ test("lines fold at 75 bytes without splitting a character, and unfold to the or
   assert.equal(fold("a".repeat(75)), "a".repeat(75));
 });
 
-test("text is escaped, and an event carries the code and link only", () => {
+test("text is escaped, and an event is titled with its order, the status under it", () => {
   const file = unfold(calendarFile([row({ link: "https://x/r/1?a=1;b,c\\d\ne" })], NOW));
   assert.ok(file.includes("DESCRIPTION:https://x/r/1?a=1\\;b\\,c\\\\d\\ne\r\n"));
-  const plain = unfold(calendarFile([row({ units: 5, limit: 150, market: "SOL" })], NOW));
+  const plain = unfold(calendarFile([row({})], NOW));
   assert.ok(plain.includes("UID:ca10123456789ab@caltab\r\n"));
-  assert.ok(plain.includes("SUMMARY:Caltab action 0123 due\r\n"));
+  assert.ok(plain.includes("SUMMARY:Buy 5 SOL at 150 or better\r\nLOCATION:Caltab · due\\, sign\r\n"));
   assert.ok(plain.includes("DTSTART:20270108T120000Z\r\nDTEND:20270108T130000Z\r\n"));
-  assert.doesNotMatch(plain, /ATTENDEE|ORGANIZER|METHOD|SOL|150/);
+  assert.doesNotMatch(plain, /ATTENDEE|ORGANIZER|METHOD/);
 });
 
-test("prefixes, the 7-day cut and short windows follow the Google mirror", () => {
-  for (const [status, prefix] of [["filled", "[FILLED] "], ["missed", "[MISSED] "], ["cancelled", "[CANCELLED] "]]) {
-    const file = calendarFile([row({ status })], NOW);
-    assert.ok(file.includes(`SUMMARY:${prefix}Caltab`));
+test("statuses, the 7-day cut and short windows follow the Google mirror", () => {
+  for (const [change, says] of [[{ status: "filled" }, "filled"], [{ status: "missed" }, "missed"], [{ status: "cancelled" }, "cancelled"], [{ status: "missed", ran: true }, "done"]] as const) {
+    const file = calendarFile([row(change)], NOW);
+    assert.ok(file.includes(`LOCATION:Caltab · ${says}\r\n`));
     assert.ok(!file.includes("VALARM"));
   }
   const old = row({ notBefore: NOW - 9 * 86_400_000, notAfter: NOW - 8 * 86_400_000 });
