@@ -101,5 +101,7 @@ export async function withdraw(relay: Relay, states: States, known: Known, keep:
 export const actionsFor = (states: States, known: Known): Action[] =>
   Object.entries(known).flatMap(([id, body]) => {
     const state = states.get(id);
-    return state ? [{ id, status: state.status, link: state.link, receipt: state.receipt || undefined, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
+    return state
+      ? [{ id, status: state.status, link: state.link, receipt: state.receipt || undefined, notBefore: body.notBefore, notAfter: body.notAfter, order: { side: body.side, units: body.units, market: body.market, limitPrice: body.limitPrice } }]
+      : [];
   });

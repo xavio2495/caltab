@@ -58,7 +58,7 @@ test("a row is put once, mirrored, written back, and removed with its event", as
   await syncOrders(m.sheets, relay, cal, wallet);
   assert.equal(m.cells.get("Orders!K2"), "filled");
   assert.equal(m.cells.get("Orders!Q2"), "https://explorer.example/tx/sig");
-  assert.match([...events.values()][0].summary, /^\[FILLED\]/);
+  assert.deepEqual([[...events.values()][0].summary, [...events.values()][0].location], ["Sell 2 SOL at 58.5 or better", "Caltab · filled"]);
   assert.equal([...events.values()][0].description, `https://relay.example/r/${id}\nhttps://explorer.example/tx/sig`);
 
   await m.sheets.set([["Orders!B2", [[""]]]]);
@@ -247,7 +247,7 @@ test("a row that ran without a read fill says so, links its account and is never
   assert.equal(m.cells.get("Orders!M2"), "open from your calendar");
   assert.equal(m.cells.get("Orders!Q2"), explorer);
   assert.equal(m.cells.get("Orders!S2"), "");
-  assert.match([...events.values()][0].summary, /^\[DONE\] /);
+  assert.equal([...events.values()][0].location, "Caltab · done");
   assert.ok([...events.values()][0].description.endsWith(explorer));
 
   const other = relayFake();

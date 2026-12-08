@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { LAYOUT as L } from "../template/template.ts";
-import { annotated, mirror, tagFor, type Calendar } from "./calendar.ts";
+import { annotated, mirror, type Calendar } from "./calendar.ts";
 import type { Cell, Sheets } from "./google.ts";
 import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay } from "./orders-core.ts";
 
@@ -141,7 +141,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   const written = (await cal.written?.(Date.now() - 86_400_000)) ?? [];
   for (const a of actions) {
     const event = written.find((e) => e.id === from.get(a.id));
-    const change = event && annotated(event, tagFor(a.status), [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
+    const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
     if (change) await cal.change(event!.id, change);
   }
 }

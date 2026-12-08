@@ -101,7 +101,8 @@ async function driverResults(s: Sheets, rows: Cell[][], stored: Cell[][], flippe
       cell: d.cell, to: d.target,
     }];
   });
-  const refs = shareValues ? list.flatMap((h) => [h.cell, h.to]).filter((c) => CELL.test(c) && !managed.has(c.split("!")[0].replaceAll("'", "").toLowerCase())) : [];
+  // each cell once: the target is usually the same for every driver
+  const refs = shareValues ? [...new Set(list.flatMap((h) => [h.cell, h.to]).filter((c) => CELL.test(c) && !managed.has(c.split("!")[0].replaceAll("'", "").toLowerCase())))] : [];
   // one mistyped tab makes Google refuse the whole batch: then each is read alone, and only it is null
   const got = !refs.length ? [] : await s.get(refs).catch(() => Promise.all(refs.map((ref) => s.get([ref]).then(([g]) => g, () => []))));
   const values = new Map(refs.map((ref, i) => [ref, n(got[i][0]?.[0])]));

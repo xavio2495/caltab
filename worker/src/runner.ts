@@ -1,7 +1,7 @@
 // One tick for a surface with no spreadsheet behind it. The relay is the order book: orders are
 // put there from the owner's words, and everything shown is read back from it.
 import { verdict } from "./audit.ts";
-import { annotated, mirror, tagFor, words, type Calendar, type Written } from "./calendar.ts";
+import { annotated, mirror, words, type Calendar, type Written } from "./calendar.ts";
 import type { ApiError } from "./google.ts";
 import { model, run } from "./engine.ts";
 import { key } from "./formula.ts";
@@ -259,7 +259,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   await mirror(cal, actions.filter((a) => !onEvent[a.id] && !old(a.id)), [...states.keys()].filter((id) => !held[id] || old(id)));
   for (const a of actions) {
     const event = written?.find((e) => e.id === onEvent[a.id]);
-    const change = event && annotated(event, tagFor(a.status), [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
+    const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
     if (change) await cal.change(event!.id, change);
   }
 }

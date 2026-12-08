@@ -49,13 +49,13 @@ test("the owner's title becomes one pending order shown on that same event", asy
   assert.equal(w.rows.size, 1);
   assert.equal(w.store.size, 2, "no second event for the order");
   const e = w.store.get("e1");
-  assert.equal(e.summary, "[PENDING] Sell 2 SOL at 58.6");
+  assert.deepEqual([e.summary, e.location], ["Sell 2 SOL at 58.6", "Caltab · due, sign"]);
   assert.match(e.description, /^my note\n— Caltab —\nSell 2 SOL \(about \$118\.00\), at least 58\.6, .* UTC\nhttps:\/\/relay\.example\/r\/[0-9a-f]{12}$/);
   assert.equal(w.m.cells.get("Orders!T2"), "calendar:e1");
   assert.equal(w.store.get("e2").summary, "Dentist");
 
   // editing the words changes the same unsigned order; deleting the event withdraws it
-  e.summary = "[PENDING] Sell 3 SOL at 58.6";
+  e.summary = "Sell 3 SOL at 58.6";
   await w.tick();
   assert.equal(w.m.cells.get("Orders!D2"), 3);
   w.store.delete("e1");
@@ -77,8 +77,8 @@ test("invitations, other authors and tricks create nothing", async () => {
   );
   await w.tick();
   assert.equal(w.rows.size, 0);
-  for (const id of ["other", "invite", "guests", "note"]) assert.ok(!w.store.get(id).summary.startsWith("["), id);
-  for (const id of ["hidden", "inject", "day", "repeat", "monthly"]) assert.match(w.store.get(id).summary, /^\[NEEDS FIX\] /, id);
+  for (const id of ["other", "invite", "guests", "note"]) assert.equal(w.store.get(id).location, undefined, id);
+  for (const id of ["hidden", "inject", "day", "repeat", "monthly"]) assert.equal(w.store.get(id).location, "Caltab · needs fix", id);
 });
 
 test("without an owner address no title is read", async () => {
@@ -96,7 +96,7 @@ test("a daily or weekly event becomes a recurring line, switched off when the ev
   assert.match(String(line[0]), /^[0-9a-f]{12}$/);
   assert.deepEqual(line.slice(1), ["SOL", "reduce", 25, "mon", "04:00", 30, 60, 0.5, "sign", true]);
   assert.equal(w.m.cells.get("Recurring!A3"), undefined);
-  assert.match(w.store.get("r1").summary, /^\[REPEATS\] /);
+  assert.equal(w.store.get("r1").location, "Caltab · repeats");
 
   w.store.delete("r1");
   await w.tick();
@@ -110,9 +110,9 @@ test('the weekly "Swap 10 USDC to …" event: a recurring perp buy, or a questio
   await w.tick();
   assert.deepEqual(["B", "C", "D", "E", "F", "G", "I"].map((c) => w.m.cells.get(`Recurring!${c}2`)), ["SOL", "buy", "$10", "sun", "06:00", 60, 1]);
   assert.equal(w.m.cells.get("Recurring!B3"), undefined);
-  assert.equal(w.store.get("ok").summary, "[REPEATS] Swap 10 USDC to SOL");
+  assert.deepEqual([w.store.get("ok").summary, w.store.get("ok").location], ["Swap 10 USDC to SOL", "Caltab · repeats"]);
   assert.match(w.store.get("ok").description, /Each sun at 06:00 UTC for 60 minutes: buy \$10 of SOL, no price written, so at market, within 1% of the mark\. This opens a perp position, not a spot swap/);
-  assert.equal(w.store.get("rbtc").summary, "[NEEDS FIX] Swap 10 USDC to RBTC");
+  assert.deepEqual([w.store.get("rbtc").summary, w.store.get("rbtc").location], ["Swap 10 USDC to RBTC", "Caltab · needs fix"]);
   assert.match(w.store.get("rbtc").description, /unknown market RBTC; markets: SOL/);
 });
 
@@ -123,5 +123,13 @@ test("a one-off swap or priceless title is a pending order at market, in the eve
   const row = (n: number) => ["C", "D", "E"].map((c) => w.m.cells.get(`Orders!${c}${n}`));
   assert.deepEqual([row(2), row(3)], [["sell", 2, 58.41], ["buy", 0.16, 59.59]]);
   assert.match(w.store.get("e2").description, /No price written: at market, within 1% of the mark\. This opens a perp position, not a spot swap/);
-  assert.match(w.store.get("e3").summary, /^\[NEEDS FIX\]/);
+  assert.equal(w.store.get("e3").location, "Caltab · needs fix");
+});
+
+test("an event retitled by the old format gets its words back, and a typed place is kept", async () => {
+  const w = world(event("old", "[PENDING] Sell 2 SOL at 58.6", { location: "Room 4" }));
+  await w.tick();
+  await w.tick();
+  assert.deepEqual([w.store.get("old").summary, w.store.get("old").location], ["Sell 2 SOL at 58.6", "Caltab · due, sign · Room 4"]);
+  assert.equal(w.rows.size, 1);
 });
