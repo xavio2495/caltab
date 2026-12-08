@@ -10,3 +10,4 @@ dist/
 relay/data/
 relay/testvenue/target/
 relay/public/
+web/public/excel/

@@ -44,3 +44,15 @@ test("the build serves every file the manifest points at", async () => {
   const manifest = readFileSync(new URL("../manifest.xml", import.meta.url), "utf8");
   for (const [, file] of manifest.matchAll(/https:\/\/localhost:3000\/([\w.-]+)/g)) assert.ok(built.includes(file), file);
 });
+
+test("a hosted build points its manifest only at where it is served", async () => {
+  const dir = mkdtempSync(`${tmpdir()}/caltab-excel-`);
+  await dist(dir, "https://example.com/excel/");
+  const manifest = readFileSync(`${dir}/manifest.xml`, "utf8");
+  assert.doesNotMatch(manifest, /localhost/);
+  const built = readdirSync(dir);
+  const files = [...manifest.matchAll(/https:\/\/example\.com\/excel\/([\w.-]+)/g)];
+  assert.ok(files.length > 5);
+  for (const [, file] of files) assert.ok(built.includes(file), file);
+  await assert.rejects(dist(dir, "http://example.com/excel"), /https/);
+});
