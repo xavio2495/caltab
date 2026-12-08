@@ -39,6 +39,12 @@ export async function setup(s: Sheets) {
       requests.push({ setDataValidation: { range: range("Settings", 2, 1, 1), rule: { condition: oneOf, strict: true, showCustomUi: true } } });
     }
     if (missing.includes("Drivers")) requests.push({ setDataValidation: { range: range("Drivers", 1, 50, 15), rule: checkbox } });
+    if (missing.includes("Recurring")) {
+      const format = (col: number, type: string, pattern: string) => ({
+        repeatCell: { range: range("Recurring", 1, 50, col), cell: { userEnteredFormat: { numberFormat: { type, pattern } } }, fields: "userEnteredFormat.numberFormat" },
+      });
+      requests.push({ setDataValidation: { range: range("Recurring", 1, 50, 11), rule: checkbox } }, format(5, "TIME", "hh:mm"), format(12, "DATE_TIME", "yyyy-mm-dd hh:mm"));
+    }
     if (missing.includes("Risk")) {
       requests.push({
         addConditionalFormatRule: {
