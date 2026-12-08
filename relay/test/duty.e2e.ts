@@ -212,3 +212,39 @@ test("neither side can cheat the other", async () => {
   await assert.rejects(w.bond(w.order("1"), { instant: w.now() + 100n }), /0x3|PoolFull|must be refused|InstructionError/);
   w.covered();
 });
+
+// B7: whatever happens in whatever order, the pool holds every reserved payout
+test("the pool invariant holds under random sequences", async () => {
+  const w = await world();
+  let seed = 11;
+  const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+  const open: Awaited<ReturnType<typeof w.bond>>[] = [];
+  const counts: Record<string, number> = {};
+  const rent = BigInt(w.vm.minimumBalanceForRentExemption(64n));
+  for (let step = 0; step < 400; step++) {
+    const what = ["bond", "land", "claim", "release", "cancel", "withdraw", "time", "fund", "abandon"][rand(9)];
+    const b = open[rand(open.length || 1)];
+    let done = false;
+    if (what === "bond") {
+      try {
+        open.push(await w.bond(w.order("0.1"), { instant: w.now() + BigInt(1 + rand(50)), sla: BigInt(30 + rand(60)), payout: BigInt(1 + rand(Number(P))) }));
+        done = true;
+      } catch { /* a full pool refuses */ }
+    } else if (what === "land" && b) done = w.submit(b.landing).ok;
+    else if (what === "claim" && b) done = (await w.send([b.claim()])).ok;
+    else if (what === "release" && b) done = (await w.send([duty.release(w.program, b.account, w.pool, b.nonceAccount)])).ok;
+    else if (what === "cancel" && b) done = (await w.send([getAdvanceNonceAccountInstruction({ nonceAccount: b.nonceAccount, nonceAuthority: w.user }), duty.cancel(w.program, b.account, w.pool, b.nonceAccount, w.user)], [w.user])).ok;
+    else if (what === "abandon" && b && w.lamports(b.nonceAccount) > 0n) done = (await w.send([getWithdrawNonceAccountInstruction({ nonceAccount: b.nonceAccount, recipientAccount: w.user.address, nonceAuthority: w.user, withdrawAmount: w.lamports(b.nonceAccount) as never })], [w.user])).ok;
+    else if (what === "withdraw") done = (await w.send([duty.withdraw(w.program, w.keeper, w.pool, BigInt(rand(Number(3n * P))))], [w.keeper])).ok;
+    else if (what === "time") { w.at(w.now() + BigInt(rand(60))); done = true; }
+    else if (what === "fund") done = (await w.send([getTransferSolInstruction({ source: w.keeper, destination: w.pool, amount: BigInt(rand(Number(P))) as never })], [w.keeper])).ok;
+    if (done) counts[what] = (counts[what] ?? 0) + 1;
+    w.covered();
+    // reserved is exactly what the unfinished duties promise
+    const owed = open.reduce((sum, x) => sum + (["open", "late", "early"].includes(x.state().state) ? x.state().payout : 0n), 0n);
+    assert.equal(w.reserved(), owed, `step ${step}: ${what}`);
+    assert.ok(w.lamports(w.pool) >= rent);
+  }
+  console.log("done:", JSON.stringify(counts));
+  assert.ok(["bond", "land", "claim", "release", "cancel", "withdraw"].every((k) => counts[k]), `not every action happened: ${JSON.stringify(counts)}`);
+});
