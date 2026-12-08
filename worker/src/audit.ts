@@ -21,6 +21,8 @@ export async function audit(s: Sheets, relay: Relay, markets: any) {
   const lines = new Map<string, Cell[]>(logged.filter((r) => r[0]).map((r) => [String(r[0]), r]));
   const redo = again[0]?.[0] === true;
   const filled = orders.filter((r) => r[10] === "filled").map((r) => String(r[0]));
+  // the explorer link the relay gave with the fill
+  const links = new Map(orders.map((r) => [String(r[0]), r[16]]));
   const todo = [...new Set([...(redo ? lines.keys() : []), ...filled.filter((id) => lines.get(id)?.[1] !== "verified")])];
   if (redo) await s.set([[L.reverify, [[false]]]]);
   if (!todo.length) return;
@@ -33,7 +35,7 @@ export async function audit(s: Sheets, relay: Relay, markets: any) {
       const o = got.order ?? {};
       lines.set(id, [
         id, verdict(id, want, got, markets[want?.market]?.tickSizeUsd ?? 0), o.market ?? "", o.side ?? "", o.units ?? "", o.limitPrice ?? "",
-        `https://solscan.io/tx/${got.signature}?cluster=devnet`, got.memo ?? "",
+        links.get(id) || old[6] || got.signature, got.memo ?? "",
       ]);
     } catch (e) {
       // not a verdict either way: say it could not be checked

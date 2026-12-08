@@ -84,7 +84,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const f = state?.fill;
     out.push([
       problem ? "refused" : (state?.status ?? ""), problem, state?.link ?? "",
-      f?.price ?? "", f?.units ?? "", f?.fee ?? "", f ? `https://solscan.io/tx/${f.signature}?cluster=devnet` : "", f ? serial(f.time) : "",
+      f?.price ?? "", f?.units ?? "", f?.fee ?? "", f?.url ?? "", f ? serial(f.time) : "",
     ]);
   }
 
@@ -108,7 +108,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   if (!cal) return;
   const actions: Action[] = Object.entries(known).flatMap(([id, body]) => {
     const state = states.get(id);
-    return state ? [{ id, status: state.status, link: state.link, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
+    return state ? [{ id, status: state.status, link: state.link, receipt: state.fill?.url, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
   });
   await mirror(cal, actions);
 }

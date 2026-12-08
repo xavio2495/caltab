@@ -9,7 +9,7 @@ const id = "a1b2c3d4e5f6";
 const order = { wallet: "W", market: "SOL", side: "sell", units: 2, limitPrice: 58.5, reduceOnly: false };
 
 test("a filled row is verified once, re-checked on request, and a changed order shows", async () => {
-  const m = fake({ "Orders!A2": id, "Orders!K2": "filled", "_caltab!AH1": JSON.stringify({ [id]: order }) });
+  const m = fake({ "Orders!A2": id, "Orders!K2": "filled", "Orders!Q2": "https://explorer.example/tx/sig", "_caltab!AH1": JSON.stringify({ [id]: order }) });
   let onChain: object = order;
   let calls = 0;
   let down = false;
@@ -33,7 +33,7 @@ test("a filled row is verified once, re-checked on request, and a changed order 
   down = true;
   await run();
   assert.equal(m.cells.get("Audit!B3"), "not checked: upstream error");
-  assert.equal(m.cells.get("Audit!G3"), "https://solscan.io/tx/sig?cluster=devnet");
+  assert.equal(m.cells.get("Audit!G3"), "https://explorer.example/tx/sig");
 });
 
 // Recorded from the relay's audit of a real devnet fill.
