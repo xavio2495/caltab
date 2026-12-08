@@ -1,9 +1,14 @@
 // One refresh: the worker's tick over this workbook, then what the functions show.
+import { LAYOUT as L } from "../../worker/template/template.ts";
 import type { Cell, Sheets } from "../../worker/src/google.ts";
 import type { Relay } from "../../worker/src/orders.ts";
 import { restore } from "../../worker/src/sensitivity.ts";
 import { tick } from "../../worker/src/sync.ts";
 import type { Snapshot } from "./functions.ts";
+
+// Live data the Google Sheet's formulas read. Here the functions hold it in memory, and
+// writing it every refresh would wipe the undo history.
+const UNREAD = new Set([L.meta, L.markets, L.positions, L.accounts]);
 
 export function session(sheets: Sheets, relay: () => Relay) {
   let snapshot: Snapshot | null = null;
@@ -20,7 +25,8 @@ export function session(sheets: Sheets, relay: () => Relay) {
     };
     // Excel is testnet only
     await sheets.set([["Settings!B3", [["testnet"]]]]);
-    await tick(sheets, capture, null);
+    const quiet: Sheets = { ...sheets, set: (data, input) => sheets.set(data.filter(([range]) => !UNREAD.has(range)), input) };
+    await tick(quiet, capture, null);
     const [names, hedges] = await sheets.get(["Drivers!A2:A51", "Drivers!K2:O51"]);
     snapshot = {
       asOf: seen[0].state.asOf,

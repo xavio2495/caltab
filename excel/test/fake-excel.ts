@@ -13,6 +13,7 @@ export function fakeExcel(tabs: string[] = []) {
   const spills = new Map<string, [number, number]>();
   const hidden = new Set<string>();
   const formats = new Map<string, string>();
+  const writes: string[] = [];
 
   const read = (tab: string, r: number, c: number): Value => {
     const v = sheets.get(tab)!.get(`${r},${c}`) ?? "";
@@ -33,6 +34,7 @@ export function fakeExcel(tabs: string[] = []) {
       },
       set values(rows: Value[][]) {
         if (rows.length !== r2 - r1 + 1 || rows.some((row) => row.length !== c2 - c1 + 1)) throw new Error("size mismatch");
+        writes.push(`${tab}!${r1},${c1}`);
         rows.forEach((row, i) => row.forEach((v, j) => {
           const key = `${r1 + i},${c1 + j}`;
           // as typing would: a leading apostrophe keeps text, a bare "=" would be a formula
@@ -47,7 +49,10 @@ export function fakeExcel(tabs: string[] = []) {
       set numberFormat(v: string[][]) {
         formats.set(`${tab}!${r1},${c1}`, v[0][0]);
       },
-      clear: () => grid((r, c) => sheets.get(tab)!.delete(`${r},${c}`)),
+      clear() {
+        writes.push(`${tab}!${r1},${c1}`);
+        grid((r, c) => sheets.get(tab)!.delete(`${r},${c}`));
+      },
       getCell: (i: number, j: number) => range(tab, r1 + i, c1 + j, r1 + i, c1 + j),
       getResizedRange: (dr: number, dc: number) => range(tab, r1, c1, r2 + dr, c2 + dc),
       getBoundingRect: (o: any) => range(tab, Math.min(r1, o.r1), Math.min(c1, o.c1), Math.max(r2, o.r2), Math.max(c2, o.c2)),
@@ -119,5 +124,6 @@ export function fakeExcel(tabs: string[] = []) {
     sheets,
     hidden,
     formats,
+    writes,
   };
 }

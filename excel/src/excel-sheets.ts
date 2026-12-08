@@ -45,6 +45,10 @@ export function excelSheets(excel: any): Sheets {
     return grid;
   }
 
+  /** Excel keeps 15 significant digits, so a number read back may differ in the last one. */
+  const same = (a: Cell, b: Cell) =>
+    a === b || (typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= Math.abs(b) * 1e-14);
+
   const recalculate = (context: any) => context.workbook.application.calculate("Recalculate");
 
   return {
@@ -64,22 +68,41 @@ export function excelSheets(excel: any): Sheets {
         }
         return out;
       }),
+    // Only cells that differ are written: every write costs the user their undo history.
     set: (data: Write[], input = "RAW") =>
       run(async (context) => {
-        for (const [ref, values] of data) {
+        const blocks = data.map(([ref, values]) => {
           // the written block may be smaller than the named range
-          const first = at(context, ref).getCell(0, 0);
-          const range = first.getResizedRange(values.length - 1, values[0].length - 1);
-          range.values = input === "RAW" ? values.map((row) => row.map(literal)) : values;
+          const range = at(context, ref).getCell(0, 0).getResizedRange(values.length - 1, values[0].length - 1);
+          range.load("values,formulas");
+          return { range, values };
+        });
+        await context.sync();
+        let changed = false;
+        for (const { range, values } of blocks) {
+          const [now, formulas] = [range.values, range.formulas];
+          values.forEach((row, i) => row.forEach((v, j) => {
+            // raw text equal to a formula's source still has to replace the formula
+            if (same(formulas[i][j], v) && (input !== "RAW" || same(now[i][j], v))) return;
+            range.getCell(i, j).values = [[input === "RAW" ? literal(v) : v]];
+            changed = true;
+          }));
         }
         // so a driver flip is read back recalculated, in manual calculation mode too
-        recalculate(context);
+        if (changed) recalculate(context);
         await context.sync();
       }),
     clear: (ranges) =>
       run(async (context) => {
-        for (const ref of ranges) at(context, ref).clear("Contents");
-        recalculate(context);
+        const targets = ranges.map((ref) => {
+          const range = at(context, ref);
+          range.load("formulas");
+          return range;
+        });
+        await context.sync();
+        const filled = targets.filter((r) => r.formulas.some((row: Cell[]) => row.some((v) => v !== "")));
+        for (const range of filled) range.clear("Contents");
+        if (filled.length) recalculate(context);
         await context.sync();
       }),
     meta: () =>
