@@ -10,6 +10,7 @@ import { describe, differences, page, STYLE } from "./review.ts";
 import { sendIfSimulates } from "./send.ts";
 import { nonceAddress, stepTransaction } from "./steps.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
+import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { run } from "./watch.ts";
@@ -47,6 +48,7 @@ export function relay(
   const want = sha(`Bearer ${token}`);
   if (builder) address(builder); // refuse to start with a malformed code
   const rows = rowStore(db, linkSecret, publicUrl, bandPct);
+  const ics = icsFeed(linkSecret, publicUrl, rows.schedule);
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
   const cached = (path: string, ms: number) => {
@@ -196,6 +198,7 @@ export function relay(
       return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
+    if (url.pathname === "/v1/ics") return { url: ics.url };
     if (url.pathname === "/v1/rows") return { rows: rows.list() };
     const audited = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})\/audit$/);
     if (audited) return audit(audited[1]);
@@ -250,6 +253,8 @@ export function relay(
       if (url.pathname === "/health") return send(200, { ok: true, network: "testnet", signing: Boolean(testVenue && rpc) });
       if (url.pathname === "/sign.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL("../public/sign.js", import.meta.url), "utf8"));
       if (url.pathname === "/icon.svg") return reply(200, "image/svg+xml", ICON);
+      const feed = url.pathname.match(/^\/v1\/ics\/([A-Za-z0-9_-]{1,64})\.ics$/);
+      if (feed && (req.method === "GET" || req.method === "HEAD")) return reply(200, "text/calendar; charset=utf-8", ics.read(feed[1]));
       if (open) {
         const [, kind, id, step] = open;
         const k = url.searchParams.get("k") ?? "";

@@ -48,6 +48,13 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
 
     list: () => (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[]).map((x) => view(JSON.parse(x.body))),
 
+    // every row with its window, for the calendar feed
+    schedule: () =>
+      (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[]).map((x) => {
+        const r = JSON.parse(x.body) as Stored;
+        return { ...view(r), notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000 };
+      }),
+
     put(id: string, body: any, venue: Venue, mark: (market: string) => number) {
       const old = load(id);
       if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
