@@ -120,7 +120,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         throw new RowError(400, "bad wallet");
       }
       // otherwise anyone could make a signing link here for somebody else's wallet
-      if (tenant && wallet !== tenant) throw new RowError(400, `orders here are for your own wallet, ${tenant}`);
+      if (tenant && wallet !== tenant) throw new RowError(400, `this account takes orders for its own wallet ${tenant} only, not ${wallet}: change the wallet, or sign in as that one`);
       for (const [name, v] of Object.entries({ units, limitPrice, notBefore, notAfter }))
         if (typeof v !== "number") throw new RowError(400, `${name} must be a number`);
       if (maxUnits !== undefined && !(typeof maxUnits === "number" && maxUnits > 0)) throw new RowError(400, "maxUnits must be positive");

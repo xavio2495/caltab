@@ -55,7 +55,7 @@ test("one tenant can neither see nor change another's anything, on any route", a
   assert.equal((await b("PUT", "/v1/watches/aaaaaaaaaaaa", watch)).status, 409);
   assert.equal((await b("POST", "/v1/watches/aaaaaaaaaaaa/fired", { at: Date.now(), value: 2 })).status, 404);
   assert.equal((await bot("PUT", "/v1/rows/bbbbbbbbbbbb", { hedge: { surface: "sheet", driver: "a's driver" } })).status, 404);
-  assert.equal((await b("PUT", "/v1/rows/bbbbbbbbbbbb", order(A))).body.error, `orders here are for your own wallet, ${B}`);
+  assert.equal((await b("PUT", "/v1/rows/bbbbbbbbbbbb", order(A))).body.error, `this account takes orders for its own wallet ${B} only, not ${A}: change the wallet, or sign in as that one`);
   assert.equal((await a("GET", "/v1/rows")).body.rows.length, 1);
   assert.equal((await a("GET", "/v1/watches")).body.watches.length, 1);
   server.close();

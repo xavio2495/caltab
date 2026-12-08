@@ -11,6 +11,8 @@ const TABLES: Record<string, string> = {
   drafts: "at INTEGER NOT NULL, tenant TEXT NOT NULL DEFAULT ''",
   hedges: "tenant TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (tenant, surface)",
   policy: "tenant TEXT PRIMARY KEY, body TEXT NOT NULL",
+  sessions: "hash TEXT PRIMARY KEY, tenant TEXT NOT NULL, expires INTEGER NOT NULL",
+  tokens: "id TEXT PRIMARY KEY, tenant TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, created INTEGER NOT NULL",
 };
 
 /** `home`: the tenant that data from before tenants goes to, once. */
@@ -31,6 +33,7 @@ export function openDb(file: string, home = "") {
     } else db.exec(`ALTER TABLE ${table} ADD COLUMN tenant TEXT NOT NULL DEFAULT ''`);
   }
   for (const [table, shape] of Object.entries(TABLES)) db.exec(`CREATE TABLE IF NOT EXISTS ${table} (${shape})`);
+  db.exec("CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)");
   if (home) for (const table of Object.keys(TABLES)) db.prepare(`UPDATE OR IGNORE ${table} SET tenant = ? WHERE tenant = ''`).run(home);
   db.exec("COMMIT");
   return db;

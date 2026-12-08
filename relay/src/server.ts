@@ -16,6 +16,7 @@ import { pmReader } from "./pm.ts";
 import { agentMay, workerMay, checkAgent, drafts, type Agent } from "./agent.ts";
 import { watchStore } from "./watches.ts";
 import { openDb } from "./db.ts";
+import { accounts as userAccounts } from "./auth.ts";
 import { hedgeStore } from "./hedges.ts";
 import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
 import { DUTY_SIZE, poolAddress, readPool } from "./duty.ts";
@@ -70,6 +71,8 @@ export function relay(
     mcpToken = "",
     // other tenants allowed a keeper's bond, which ties up the keeper's money
     bondedTenants = [] as string[],
+    // where people sign in with their wallet; without it there are no sessions or user tokens
+    site = "",
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
@@ -85,6 +88,7 @@ export function relay(
   const wantWorker = workerToken ? sha(`Bearer ${workerToken}`) : null;
   const wantMcp = mcpToken ? sha(`Bearer ${mcpToken}`) : null;
   const store = openDb(db, home);
+  const users = site ? userAccounts(store, linkSecret, site) : null;
   // every tenant's rows, for the watcher and for pages that carry a row's own key
   const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null);
   // Made for each request and not kept: a URL can name any tenant.
@@ -502,6 +506,41 @@ export function relay(
       }
       const given = sha(req.headers.authorization ?? "");
       const is = (want: Buffer | null) => want !== null && timingSafeEqual(given, want);
+      const method = req.method ?? "GET";
+      // a browser sends the cookie by itself, so a change must also come from the site's own pages
+      const fromSite = () => {
+        if (method !== "GET" && req.headers.origin !== users!.site) throw new RowError(403, "not from the site");
+      };
+      if (users && url.pathname.startsWith("/v1/auth/")) {
+        fromSite();
+        if (method !== "POST") throw new RowError(405, "method not allowed");
+        const body = await json(req);
+        if (url.pathname === "/v1/auth/challenge") return send(200, users.challenge(body?.wallet));
+        if (url.pathname === "/v1/auth/verify") {
+          const { wallet, cookie } = users.signIn(body?.ticket, body?.signature);
+          res.setHeader("set-cookie", cookie);
+          return send(200, { wallet });
+        }
+        if (url.pathname === "/v1/auth/logout") {
+          res.setHeader("set-cookie", users.signOut(req.headers.cookie, body?.everywhere === true).cookie);
+          return send(200, { ok: true });
+        }
+        throw new RowError(404, "not found");
+      }
+      const signedIn = users && !req.headers.authorization ? users.session(req.headers.cookie) : null;
+      if (signedIn) {
+        fromSite();
+        // what only a person at the site may do: who they are, and the tokens that act for them
+        if (url.pathname === "/v1/me" && method === "GET") return send(200, { wallet: signedIn });
+        if (url.pathname === "/v1/tokens" && method === "GET") return send(200, { tokens: users!.tokens(signedIn) });
+        if (url.pathname === "/v1/tokens" && method === "POST") return send(200, users!.makeToken(signedIn, (await json(req))?.label));
+        const token = url.pathname.match(/^\/v1\/tokens\/([0-9a-f]{12})$/);
+        if (token && method === "DELETE") return send(200, users!.removeToken(signedIn, token[1]));
+        return send(200, await route(method, url, req, signedIn, "owner"));
+      }
+      const theirs = users?.tokenTenant(req.headers.authorization);
+      // a user's own client has the worker's reach: orders and watches, never the limits
+      if (theirs) return send(200, await route(method, url, req, theirs, "worker"));
       const role: Role | null = is(want) ? "owner" : is(wantAgent) || is(wantMcp) ? "agent" : is(wantWorker) ? "worker" : null;
       if (!role) throw new RowError(401, "unauthorized");
       let tenant = home;
@@ -509,7 +548,7 @@ export function relay(
         tenant = String(req.headers["x-tenant"] ?? "");
         if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tenant)) throw new RowError(400, "x-tenant names the wallet to act for");
       }
-      send(200, await route(req.method ?? "GET", url, req, tenant, role));
+      send(200, await route(method, url, req, tenant, role));
     } catch (e) {
       const err = e as RowError;
       if (!err.status) console.error(err.message);
@@ -582,6 +621,7 @@ if (import.meta.main) {
     rpc,
     db: `${dir}/rows.db`,
     home: process.env.HOME_TENANT || "",
+    site: process.env.SITE_ORIGIN || "",
     workerToken: process.env.WORKER_SERVICE_TOKEN || "",
     mcpToken: process.env.MCP_SERVICE_TOKEN || "",
     bondedTenants: process.env.BONDED_TENANTS?.split(",").filter(Boolean) ?? [],
