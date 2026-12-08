@@ -1,0 +1,131 @@
+// Plain words to one exact pending order. A fixed grammar: the whole sentence must match,
+// and anything else is a question back to the writer, never a guess.
+
+export type Parsed = {
+  side: "buy" | "sell" | "close";
+  size: { units: number } | { usd: number } | { pct: number };
+  market: string;
+  price: { limit: number; bound?: "<=" | ">=" } | { within: number };
+  from: number;
+  to: number;
+};
+export type Outcome = { ignore: true } | { fix: string } | Parsed;
+
+const NUM = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
+const HHMM = "([01]?\\d|2[0-3]):([0-5]\\d)";
+const DAY = "(today|tomorrow|\\d{4}-\\d{2}-\\d{2})";
+const OFFSET: Record<string, number> = { utc: 0, ist: 330 };
+const AT_MARKET_PCT = 1;
+
+const SIZE = `(?:(?<usd>\\$)?(?<n>${NUM}))`;
+const MARKET = "(?<market>[a-z0-9]+)(?:-perp)?";
+const PRICE = `(?:(?:at |@ ?)\\$?(?<at>${NUM})|(?<bound><=|>=) ?\\$?(?<bounded>${NUM})|(?<mkt>at market)(?: within (?<mktpct>${NUM}) ?%)?|within (?<pct>${NUM}) ?%)`;
+const TIME = `(?: (?<d1>${DAY}))?(?: (?:between ${HHMM} and ${HHMM}|(?:at|from) ${HHMM}))?(?: (?<tz>utc|ist))?(?: (?<d2>${DAY}))?`;
+const TRADE = new RegExp(`^(?<verb>buy|sell|long|short) ${SIZE} ${MARKET} ${PRICE}${TIME}$`);
+const CLOSE = new RegExp(`^close (?<share>all|half|${NUM} ?%)(?: of)? (?:my )?${MARKET}(?: position)? ${PRICE}${TIME}$`);
+
+const num = (s: string) => Number(s.replaceAll(",", ""));
+
+/** `window` is set when the surface itself says when (a calendar event, a Notion date). */
+export function parseIntent(text: string, ctx: { now: number; markets: string[]; window?: { from: number; to: number } }): Outcome {
+  const raw = text.trim().replace(/≤/g, "<=").replace(/≥/g, ">=");
+  // only sentences that start like an order are ours to answer
+  if (!/^\W*(buy|sell|long|short|close)\b/i.test(raw.normalize("NFKC").replace(/\p{Cf}/gu, ""))) return { ignore: true };
+  if (/[^\x20-\x7e]/.test(raw)) return { fix: "the text has characters that are not plain letters; type it again" };
+  const s = raw.toLowerCase().replace(/\s+/g, " ").replace(/[.!]$/, "");
+  if (/\b(if|when|unless|once)\b/.test(s)) return { fix: "conditions are not orders; make a watch instead" };
+  if (/\bevery\b/.test(s)) return { fix: "for repeats use a repeating calendar event or the Recurring tab" };
+  const g = (TRADE.exec(s) ?? CLOSE.exec(s))?.groups;
+  if (!g) return { fix: 'write it like "buy 0.5 SOL at 59 between 14:00 and 14:30 UTC" or "close half SOL at market"' };
+
+  const found = ctx.markets.filter((m) => m.toLowerCase() === g.market);
+  if (found.length !== 1) return { fix: found.length ? `which market is "${g.market}"?` : `no market called "${g.market}"` };
+
+  let size: Parsed["size"];
+  if (g.share) {
+    const pct = g.share === "all" ? 100 : g.share === "half" ? 50 : num(g.share.replace(/ ?%/, ""));
+    if (!(pct > 0 && pct <= 100)) return { fix: "close takes a share above 0, up to 100%" };
+    size = { pct };
+  } else {
+    const n = num(g.n);
+    if (!(n > 0)) return { fix: "the size must be above 0" };
+    size = g.usd ? { usd: n } : { units: n };
+  }
+
+  let price: Parsed["price"];
+  if (g.at ?? g.bounded) {
+    const limit = num(g.at ?? g.bounded);
+    if (!(limit > 0)) return { fix: "the price must be above 0" };
+    price = { limit, ...(g.bound ? { bound: g.bound as "<=" | ">=" } : {}) };
+  } else price = { within: num(g.mktpct ?? g.pct ?? String(AT_MARKET_PCT)) };
+
+  // the time groups are positional: the day words, then HH MM pairs
+  const times = [...s.matchAll(new RegExp(` (?:between ${HHMM} and ${HHMM}|(?:at|from) ${HHMM})(?= |$)`, "g"))].at(-1);
+  const hasTime = times !== undefined;
+  if (g.d1 && g.d2) return { fix: "say the day once" };
+  const day = g.d1 ?? g.d2;
+  let from: number;
+  let to: number;
+  if (ctx.window) {
+    if (hasTime || day || g.tz) return { fix: "the date already says when; leave the time out of the words" };
+    ({ from, to } = ctx.window);
+  } else if (!hasTime) {
+    if (day || g.tz) return { fix: "say the time too, like 14:00" };
+    from = Math.ceil((ctx.now + 5 * 60_000) / 60_000) * 60_000;
+    to = from + 3_600_000;
+  } else {
+    const offset = OFFSET[g.tz ?? "utc"] * 60_000;
+    const local = ctx.now + offset;
+    let date = Math.floor(local / 86_400_000) * 86_400_000;
+    if (day === "tomorrow") date += 86_400_000;
+    else if (day && day !== "today") {
+      date = Date.parse(`${day}T00:00:00Z`);
+      if (Number.isNaN(date) || new Date(date).toISOString().slice(0, 10) !== day) return { fix: `${day} is not a date` };
+    }
+    const [, h1, m1, h2, m2, h3, m3] = times;
+    const at = (h: string, m: string) => date + (Number(h) * 60 + Number(m)) * 60_000 - offset;
+    from = at(h1 ?? h3, m1 ?? m3);
+    to = h1 ? at(h2, m2) : from + 3_600_000;
+    if (to <= from) return { fix: "the window ends before it starts" };
+  }
+  if (to <= ctx.now) return { fix: "that time has passed; say a later one, or tomorrow" };
+  if (to - Math.max(from, ctx.now) < 300_000) return { fix: "the window must still have at least 5 minutes" };
+
+  const side = g.share ? "close" : g.verb === "buy" || g.verb === "long" ? "buy" : "sell";
+  return { side, size, market: found[0], price, from, to };
+}
+
+export type Order = { side: "buy" | "sell"; market: string; units: number; limit: number; reduceOnly: boolean; from: number; to: number; readback: string };
+type Info = { mark: number | null; lotSize: number; tickSizeUsd: number };
+
+const BAND_PCT = 2;
+const when = (t: number) => new Date(t).toISOString().slice(0, 16).replace("T", " ");
+
+/** Turns a parsed sentence into exact numbers. `position` is the testnet position, for closes. */
+export function resolveIntent(p: Parsed, m: Info, position = 0): Order | { fix: string } {
+  if (!m.mark) return { fix: `no price for ${p.market} right now` };
+  if (p.side === "close" && !position) return { fix: `no ${p.market} position to close` };
+  const side = p.side === "close" ? (position > 0 ? "sell" : "buy") : p.side;
+  const buy = side === "buy";
+
+  let limit: number;
+  if ("within" in p.price) {
+    if (!(p.price.within >= 0 && p.price.within <= BAND_PCT)) return { fix: `"within" can be at most ${BAND_PCT}%` };
+    const raw = m.mark * (1 + ((buy ? 1 : -1) * p.price.within) / 100);
+    limit = Number(((buy ? Math.floor : Math.ceil)(raw / m.tickSizeUsd) * m.tickSizeUsd).toFixed(8));
+  } else {
+    if (p.price.bound && p.price.bound !== (buy ? "<=" : ">=")) return { fix: `a ${side} takes ${buy ? "<=" : ">="} a price` };
+    limit = p.price.limit;
+    // also catches a slipped digit
+    if (Math.abs(limit / m.mark - 1) * 100 > BAND_PCT) return { fix: `limit ${limit} is more than ${BAND_PCT}% from the mark ${m.mark}` };
+  }
+
+  const raw = "units" in p.size ? p.size.units : "usd" in p.size ? p.size.usd / m.mark : (Math.abs(position) * p.size.pct) / 100;
+  const units = Number((Math.floor(raw / m.lotSize + 1e-9) * m.lotSize).toFixed(10));
+  if (!units) return { fix: `the size is below the smallest step of ${m.lotSize} ${p.market}` };
+  if ("units" in p.size && Math.abs(units - p.size.units) > 1e-9) return { fix: `${p.market} trades in steps of ${m.lotSize}` };
+
+  const usd = (units * m.mark).toFixed(2);
+  const readback = `${buy ? "Buy" : "Sell"} ${units} ${p.market} (about $${usd}), ${buy ? "at most" : "at least"} ${limit}, ${when(p.from)} to ${when(p.to)} UTC${p.side === "close" ? ", reduce only" : ""}`;
+  return { side, market: p.market, units, limit, reduceOnly: p.side === "close", from: p.from, to: p.to, readback };
+}
