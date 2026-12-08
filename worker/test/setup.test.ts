@@ -109,3 +109,18 @@ test("the mark charts plot the change, against times shown as HH:mm", async () =
   assert.match(lines[0].title, /% change .*UTC/);
   assert.match(String(w.m.cells.get("_caltab!I400")), /B400:G519\/B400:G400-1/);
 });
+
+test("each group of tabs has its colour, states are coloured, and only Caltab's tabs are touched", async () => {
+  const w = sheet();
+  await setup(w.m.sheets);
+  const requests = w.batches.flat() as any[];
+  const id = (title: string) => w.sheets.find((x) => x.properties.title === title)!.properties.sheetId;
+  const colour = (title: string) => JSON.stringify(requests.find((r) => r.updateSheetProperties?.properties.sheetId === id(title) && r.updateSheetProperties.properties.tabColorStyle)!.updateSheetProperties.properties.tabColorStyle);
+  assert.equal(colour("Orders"), colour("Intents"));
+  assert.equal(new Set(["Orders", "Risk", "Drivers", "Watches", "Audit", "Settings"].map(colour)).size, 6);
+  const rules = requests.flatMap((r) => (r.addConditionalFormatRule ? [r.addConditionalFormatRule.rule] : []));
+  for (const state of ["pending", "signed", "sent", "filled", "missed", "cancelled"]) assert.ok(rules.some((r) => r.booleanRule?.condition.values[0].userEnteredValue === `=$K2="${state}"`), state);
+  assert.ok(rules.filter((r) => r.gradientRule).length >= 3);
+  const theirs = id("Sheet1");
+  assert.ok(requests.every((r) => !JSON.stringify(r).includes(`"sheetId":${theirs},`) && !JSON.stringify(r).includes(`"sheetId":${theirs}}`)), "the user's own tab is never styled");
+});

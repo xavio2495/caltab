@@ -50,7 +50,7 @@ test("a stopped worker shows: the sheet recalculates each minute and the risk ta
   };
   await setup(s);
   assert.equal(sent[0].updateSpreadsheetProperties.properties.autoRecalc, "MINUTE");
-  assert.ok(sent.some((r) => r.addConditionalFormatRule?.rule.booleanRule.format.textFormat?.strikethrough));
+  assert.ok(sent.some((r) => r.addConditionalFormatRule?.rule.booleanRule?.format.textFormat?.strikethrough));
 });
 
 test("setup writes each cell once and the risk formulas read the columns they head", () => {
