@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { LAYOUT as L } from "../template/template.ts";
-import { mirror, type Action, type Calendar } from "./calendar.ts";
+import { annotated, mirror, tagFor, type Action, type Calendar } from "./calendar.ts";
 import { ApiError, type Cell, type Sheets } from "./google.ts";
 
 export type Relay = (path: string, method?: string, body?: unknown) => Promise<any>;
@@ -67,9 +67,30 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   const shown = (i: number, link: string) =>
     !hideLinks || !link ? link : Number(rows[i][6]) - Number(rows[i][5]) < 15 / 1440 ? "hidden (no calendar event under 15 minutes)" : "open from your calendar";
   const [rows, stored] = await s.get([L.orderStatus, L.known]);
+  for (let i = 0; i < rows.length; i++) rows[i] ??= [];
   // what the relay last accepted from this sheet, by row id; only these are ever deleted
   const known: Record<string, any> = JSON.parse(String(stored[0]?.[0] || "{}"));
   const states = new Map<string, any>((await relay("/v1/rows")).rows.map((x: any) => [x.id, checked(x)]));
+
+  // orders drafted by the owner's AI exist only on the relay until they are written here
+  const here = new Set(rows.filter((r) => r[1]).map((r) => String(r[0])));
+  for (const x of states.values()) {
+    if (x.source !== "agent" || x.status !== "pending" || x.wallet !== wallet || here.has(x.id) || known[x.id]) continue;
+    let slot = 0;
+    while (rows[slot]?.[1]) slot++;
+    if (slot >= 100) break;
+    const row: Cell[] = [
+      x.id, String(x.market), x.side, x.units, x.limitPrice, serial(x.notBefore), serial(x.notAfter), "sign", x.reduceOnly === true, "",
+      "", "", "", "", "", "", "", "", "", "drafted by your AI",
+    ];
+    const body = parse(row, wallet);
+    if (typeof body === "string") continue;
+    await s.set([[`Orders!A${slot + 2}:T${slot + 2}`, [row]]]);
+    while (rows.length < slot) rows.push([]);
+    rows[slot] = row;
+    // the relay already holds exactly this, so it is not put again
+    known[x.id] = body;
+  }
 
   const seen = new Set<string>();
   const ids = Array.from({ length: 100 }, (_, i) => {
@@ -161,8 +182,17 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     const state = states.get(id);
     return state ? [{ id, status: state.status, link: state.link, receipt: state.receipt || undefined, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
   });
+  // an order written as a calendar event lives on that event, not on a second one
+  const from = new Map(ids.flatMap((id, i) => (String(rows[i]?.[19] ?? "").startsWith("calendar:") ? [[id, String(rows[i][19]).slice(9)] as const] : [])));
   // the events of finished orders this relay does not know stay as they are
-  await mirror(cal, actions, ids.filter((id, i) => id && lost(i)));
+  await mirror(cal, actions.filter((a) => !from.has(a.id)), ids.filter((id, i) => id && lost(i)));
+  if (!from.size) return;
+  const written = (await cal.written?.(Date.now() - 86_400_000)) ?? [];
+  for (const a of actions) {
+    const event = written.find((e) => e.id === from.get(a.id));
+    const change = event && annotated(event, tagFor(a.status), [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
+    if (change) await cal.change(event!.id, change);
+  }
 }
 
 /** Turns each ticked, current hedge into an Orders row to review: sign-at-time, one hour. */

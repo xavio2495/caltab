@@ -26,7 +26,8 @@ const PAGES = 5; // shortcut: 5,000 transactions since the window opened, then t
 // The fill in a landed transaction, or null unless it is this row's order signed by this row's wallet.
 export async function readFill(rpc: Rpc<SolanaRpcApi>, signature: Signature, row: Stored, venue: Venue) {
   const tx = await rpc.getTransaction(signature, { commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 0 }).send();
-  if (!tx?.meta || tx.meta.err) return null;
+  if (!tx?.meta) return undefined; // not served yet, so nothing is known about it
+  if (tx.meta.err) return null;
   const { messageBytes } = getTransactionDecoder().decode(getBase64Encoder().encode(tx.transaction[0]));
   const message = decompileTransactionMessage(getCompiledTransactionMessageDecoder().decode(messageBytes), { lastValidBlockHeight: 0n });
   if (message.feePayer.address !== row.wallet) return null;
@@ -74,6 +75,8 @@ async function look(rpc: Rpc<SolanaRpcApi>, signed: Stored[]) {
   return { seen, nonces };
 }
 
+const others = new Set<string>();
+
 // A row the user's own wallet signs and sends: find it by its receipt. `complete` is false when the
 // history was not searched far enough to say there is none.
 export async function findFill(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue) {
@@ -82,9 +85,16 @@ export async function findFill(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue
   for (let page = 0; page < PAGES; page++) {
     const found = await rpc.getSignaturesForAddress(address(row.wallet), { limit: PAGE, commitment: "confirmed", ...(before && { before }) }).send();
     for (const s of found) {
-      if (s.err || !s.memo?.endsWith(`caltab:${row.id}`)) continue;
+      // Some RPC providers leave the memo out of this list. Then every transaction from the order's
+      // window is opened and checked; one that is not this order's is remembered and not opened again.
+      const time = Number(s.blockTime ?? 0);
+      const wanted = s.memo ? s.memo.endsWith(`caltab:${row.id}`) : time >= row.notBefore - GRACE && time <= row.notAfter + GRACE;
+      const seen = `${row.id}:${row.v}:${s.signature}`;
+      if (s.err || !wanted || others.has(seen)) continue;
       const fill = await readFill(rpc, s.signature, row, venue);
       if (fill) return { fill, complete: true };
+      if (fill === null) others.add(seen);
+      if (others.size > 10_000) others.clear();
     }
     const last = found.at(-1);
     if (found.length < PAGE || (last?.blockTime != null && Number(last.blockTime) < row.notBefore - GRACE)) return { fill: null, complete: true };

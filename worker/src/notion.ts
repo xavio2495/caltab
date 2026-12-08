@@ -1,0 +1,118 @@
+// A Notion data source as one more place to write orders. Only the owner's words count: the
+// owner must have created the page and written what is in it. Ticking "Create" drafts a pending
+// Orders row; status and links are written back.
+import { LAYOUT as L } from "../template/template.ts";
+import type { Cell, Sheets, Write } from "./google.ts";
+import { parseIntent, resolveIntent, type Order } from "./intent.ts";
+import { intentId, orderRow } from "./intents.ts";
+import { safeLink, type Relay } from "./orders.ts";
+import { testnetPositions } from "./recurring.ts";
+
+export type Notion = ReturnType<typeof notion>;
+
+export function notion(token: string, dataSource: string, owner: string, send: typeof fetch = fetch) {
+  const secret = token.trim();
+  // checked here without quoting it: fetch would put a bad header value into its error
+  if (!/^[\x21-\x7e]+$/.test(secret)) throw new Error("NOTION_TOKEN has characters a header cannot carry");
+  const call = async (method: string, path: string, body?: unknown): Promise<any> => {
+    const res = await send(`https://api.notion.com/v1${path}`, {
+      method,
+      headers: { authorization: `Bearer ${secret}`, "notion-version": "2025-09-03", "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) throw new Error(`notion ${res.status}`);
+    return res.json();
+  };
+  let bot = "";
+  return {
+    owner,
+    me: async () => (bot ||= (await call("GET", "/users/me")).id),
+    // shortcut: the 100 most recently edited pages, page through when someone keeps more open
+    pages: async (): Promise<any[]> =>
+      (await call("POST", `/data_sources/${encodeURIComponent(dataSource)}/query`, { page_size: 100, sorts: [{ timestamp: "last_edited_time", direction: "descending" }] })).results,
+    update: (page: string, properties: object) => call("PATCH", `/pages/${page}`, { properties }),
+  };
+}
+
+const text = (p: any) => (p?.title ?? p?.rich_text ?? []).map((t: any) => t.plain_text).join("");
+const rich = (value: string) => ({ rich_text: value ? [{ text: { content: value.slice(0, 2000) } }] : [] });
+
+export async function notionIntents(s: Sheets, relay: Relay, n: Notion, wallet: string, network: string, state: any, now: number) {
+  const [orders, stored] = await s.get([L.orderStatus, L.notionSeen]);
+  // per page: the words and date last written by the owner
+  const seen: Record<string, string> = JSON.parse(String(stored[0]?.[0] || "{}"));
+  const before = JSON.stringify(seen);
+  const rows = Array.from({ length: 100 }, (_, i) => orders[i] ?? []);
+  const bot = await n.me();
+  const position = testnetPositions(relay, wallet, network, state);
+  const writes: Write[] = [];
+  const updates: [string, object][] = [];
+
+  for (const page of await n.pages()) {
+    const p = page.properties;
+    const words = text(p.Intent).trim();
+    if (!words || page.created_by?.id !== n.owner) continue;
+    const date = p.When?.date;
+    const hash = intentId(words, date?.start ?? "", date?.end ?? "");
+    // our own write-backs make us the last editor; then only unchanged words are still the owner's
+    if (page.last_edited_by?.id === n.owner) seen[page.id] = hash;
+    else if (page.last_edited_by?.id !== bot || seen[page.id] !== hash) continue;
+
+    const id = text(p["Row id"]);
+    const set: Record<string, any> = {};
+    const say = (name: "Readback" | "Status" | "Row id", value: string) => {
+      if (text(p[name]) !== value) set[name] = rich(value);
+    };
+    const link = (name: "Sign link" | "Tx", cell: Cell | undefined) => {
+      const url = safeLink(cell) || null;
+      if ((p[name]?.url ?? null) !== url) set[name] = { url };
+    };
+
+    if (id && p.Create?.checkbox !== true) {
+      const row = rows.find((r) => r[0] === id && r[1]);
+      say("Status", row ? String(row[10] || "drafted") : "removed");
+      if (row) {
+        link("Sign link", row[12]);
+        link("Tx", row[16]);
+      }
+    } else {
+      let order: Order | undefined;
+      let readback = "";
+      try {
+        const from = date?.start?.includes("T") ? Date.parse(date.start) : undefined;
+        if (date && from === undefined) readback = "[NEEDS FIX] give the date a time of day";
+        else {
+          const window = from === undefined ? undefined : { from, to: date.end ? Date.parse(date.end) : from + 3_600_000 };
+          const parsed = parseIntent(words, { now, markets: Object.keys(state.markets), window });
+          if ("ignore" in parsed) continue;
+          const got = "fix" in parsed ? parsed : resolveIntent(parsed, state.markets[parsed.market], parsed.side === "close" ? await position(parsed.market) : 0);
+          if ("fix" in got) readback = `[NEEDS FIX] ${got.fix}`;
+          else readback = (order = got).readback;
+        }
+      } catch (e) {
+        readback = `[NEEDS FIX] ${(e as Error).message}`;
+      }
+      say("Readback", readback);
+      if (p.Create?.checkbox === true) {
+        const slot = rows.findIndex((r) => !r[1]);
+        if (order && wallet && slot >= 0) {
+          const row = intentId("notion", page.id, order.from);
+          if (!rows.some((r) => r[0] === row)) {
+            rows[slot] = orderRow(row, order, "notion");
+            writes.push([`Orders!A${slot + 2}:T${slot + 2}`, [rows[slot]]]);
+          }
+          say("Row id", row);
+          say("Status", "drafted");
+        } else say("Status", !order ? "needs fix" : wallet ? "Orders tab is full" : "set the wallet in Settings");
+        set.Create = { checkbox: false };
+      }
+    }
+    if (Object.keys(set).length) updates.push([page.id, set]);
+  }
+
+  if (JSON.stringify(seen) !== before) writes.push([L.notionSeen, [[JSON.stringify(seen)]]]);
+  // rows first: a page says it is drafted only once its row exists
+  if (writes.length) await s.set(writes);
+  for (const [page, properties] of updates) await n.update(page, properties);
+}

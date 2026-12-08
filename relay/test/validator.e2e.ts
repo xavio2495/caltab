@@ -375,7 +375,14 @@ test("the websocket brings a wallet-sent fill into the row within two seconds of
   const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
   const store = rowStore(":memory:", "s".repeat(32), "", 100);
   const start = Number(await chainTime()) - 30;
-  const stop = run(store, rpc, venue, "ws://127.0.0.1:18900");
+  // like Helius: the signature list carries no memo
+  const noMemo = new Proxy(rpc, {
+    get: (target: any, name: string) =>
+      name === "getSignaturesForAddress"
+        ? (...args: unknown[]) => ({ send: async () => (await target[name](...args).send()).map((s: any) => ({ ...s, memo: null })) })
+        : (...args: unknown[]) => target[name](...args),
+  }) as typeof rpc;
+  const stop = run(store, noMemo, venue, "ws://127.0.0.1:18900");
   const took: number[] = [];
   for (const id of ["f00000000001", "f00000000002", "f00000000003"]) {
     store.put(id, { wallet: owner.address, market: "SOL", side: "buy", units: 0.1, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 600) * 1000, mode: "sign", reduceOnly: false }, venue, () => 59);
