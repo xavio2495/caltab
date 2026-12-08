@@ -2,10 +2,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
-import { createSolanaRpc } from "@solana/kit";
-import { buildTransaction, wire, type Venue } from "./order.ts";
+import { createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address } from "@solana/kit";
+import { buildTransaction, signedForRow, wire, type Venue } from "./order.ts";
 import { describe, differences, page } from "./review.ts";
 import { RowError, rowStore } from "./rows.ts";
+import { tick } from "./watch.ts";
 import { account, markets } from "./state.ts";
 
 const PHOENIX = process.env.PHOENIX_API_URL || "https://perp-api.phoenix.trade";
@@ -80,6 +81,22 @@ export function relay(
     return { transaction: wire(tx), message: `Caltab ${row.side} ${row.units} ${row.market}` };
   }
 
+  // The wallet hands back a pre-signed order. It is stored only if it is exactly this row's.
+  async function accept(id: string, k: string, method: string, req: IncomingMessage) {
+    if (method !== "POST") throw new RowError(405, "method not allowed");
+    const row = rows.open(id, k);
+    if (row.mode !== "presigned" || row.status !== "pending") throw new RowError(409, `a ${row.mode} row that is ${row.status}`);
+    const { transaction, nonceAccount, nonce } = (await json(req)) ?? {};
+    if (!testVenue) throw new RowError(409, "no testnet venue");
+    if (![transaction, nonceAccount, nonce].every((v) => typeof v === "string")) throw new RowError(400, "transaction, nonceAccount and nonce are required");
+    const lifetime = { nonceAccount: nonceAccount as Address, nonce };
+    const good = await signedForRow(transaction, row, testVenue, lifetime).catch(() => false);
+    if (!good) throw new RowError(400, "not this row's order signed by its wallet");
+    const signature = getSignatureFromTransaction(getTransactionDecoder().decode(getBase64Encoder().encode(transaction)));
+    if (!rows.save(id, "pending", { status: "signed", signed: { wire: transaction, nonceAccount, nonce, signature } })) throw new RowError(409, "row changed");
+    return { status: "signed" };
+  }
+
   async function route(method: string, url: URL, req: IncomingMessage) {
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
     if (row && method === "DELETE") return rows.delete(row[1]);
@@ -113,7 +130,7 @@ export function relay(
     throw new RowError(404, "not found");
   }
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     const reply = (status: number, type: string, body: string) => {
       res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer" });
       res.end(body);
@@ -121,11 +138,12 @@ export function relay(
     const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
     try {
       const url = new URL(req.url ?? "/", "http://relay");
-      const open = url.pathname.match(/^\/(r|pay)\/([0-9a-f]{12})$/);
+      const open = url.pathname.match(/^\/(r|pay|signed)\/([0-9a-f]{12})$/);
       if (url.pathname === "/icon.svg") return reply(200, "image/svg+xml", ICON);
       if (open) {
         const [, kind, id] = open;
         const k = url.searchParams.get("k") ?? "";
+        if (kind === "signed") return send(200, await accept(id, k, req.method ?? "GET", req));
         if (kind === "pay") {
           // wallets call this from their own origin
           res.setHeader("access-control-allow-origin", "*");
@@ -136,6 +154,8 @@ export function relay(
         }
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
+        res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed));
       }
       if (!timingSafeEqual(sha(req.headers.authorization ?? ""), want)) throw new RowError(401, "unauthorized");
@@ -148,6 +168,7 @@ export function relay(
       send(err.status ?? 502, { error: text, message: text });
     }
   });
+  return Object.assign(server, { rows });
 }
 
 async function json(req: IncomingMessage) {
@@ -174,11 +195,18 @@ if (import.meta.main) {
   const dir = process.env.DATA_DIR || "data";
   mkdirSync(dir, { recursive: true });
   const rpc = createSolanaRpc(process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com");
-  relay(process.env.RELAY_TOKEN ?? "", phoenix, {
-    testVenue: process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null,
+  const venue: Venue | null = process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null;
+  const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {
+    testVenue: venue,
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
     db: `${dir}/rows.db`,
     publicUrl: process.env.PUBLIC_URL || `http://localhost:${port}`,
     bandPct: Number(process.env.ROW_BAND_PCT || 2),
-  }).listen(port, () => console.log(`relay on :${port}`));
+  });
+  server.listen(port, () => console.log(`relay on :${port}`));
+  // One pass at a time, a second apart. This loop, not the sheet, decides when orders go out.
+  if (venue) {
+    const loop = () => tick(server.rows, rpc, venue).finally(() => setTimeout(loop, 1000));
+    loop();
+  }
 }

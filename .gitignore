@@ -8,3 +8,4 @@ dist/
 .next/
 .clasprc.json
 relay/data/
+relay/testvenue/target/

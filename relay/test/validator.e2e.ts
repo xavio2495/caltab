@@ -18,6 +18,7 @@ import {
   getBase64EncodedWireTransaction,
   getSignatureFromTransaction,
   lamports,
+  partiallySignTransaction,
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
@@ -27,7 +28,12 @@ import {
   type Signature,
   type Transaction,
 } from "@solana/kit";
+import { buildTransaction, signedForRow, wire, type Row } from "../src/order.ts";
+import { describe, differences } from "../src/review.ts";
 import { sendIfSimulates } from "../src/send.ts";
+import { relay } from "../src/server.ts";
+import { tick } from "../src/watch.ts";
+import { createMarketInstructions, MARKET_SIZE, setPriceInstruction, testVenue } from "../src/testvenue.ts";
 import { guardedMessage } from "../src/tx.ts";
 
 const rpc = createSolanaRpc(process.env.RPC_URL!);
@@ -68,8 +74,7 @@ async function sendNow(instructions: Instruction[]) {
 
 const chainTime = async () => (await rpc.getBlockTime(await rpc.getSlot({ commitment: "confirmed" }).send()).send()) as bigint;
 
-// One nonce account per order, and the signed bytes for a window given relative to the chain clock.
-async function presign(fromNow: number, toNow: number) {
+async function createNonce() {
   const nonceAccount = await generateKeyPairSigner();
   const space = BigInt(getNonceSize());
   const rent = await rpc.getMinimumBalanceForRentExemption(space).send();
@@ -78,19 +83,24 @@ async function presign(fromNow: number, toNow: number) {
     getInitializeNonceAccountInstruction({ nonceAccount: nonceAccount.address, nonceAuthority: owner.address }),
   ]);
   const read = async () => (await fetchNonce(rpc, nonceAccount.address, { commitment: "confirmed" })).data.blockhash as string;
-  const nonce = await read();
+  return { nonceAccount: nonceAccount.address, nonce: await read(), read, rent };
+}
+
+// One nonce account per order, and the signed bytes for a window given relative to the chain clock.
+async function presign(fromNow: number, toNow: number) {
+  const { nonceAccount, nonce, read, rent } = await createNonce();
   const now = await chainTime();
   const tx = await signTransactionMessageWithSigners(
     guardedMessage({
       owner,
-      lifetime: { nonceAccount: nonceAccount.address, nonce },
+      lifetime: { nonceAccount, nonce },
       notBefore: now + BigInt(fromNow),
       notAfter: now + BigInt(toNow),
       order: [], // the venue order goes here
       memo: "caltab row test",
     }),
   );
-  return { tx, nonce, read, nonceAccount: nonceAccount.address, rent };
+  return { tx, nonce, read, nonceAccount, rent };
 }
 
 const rejected = (p: Promise<unknown>, pattern: RegExp) =>
@@ -155,4 +165,89 @@ test("cancelled: advancing the nonce kills the stored bytes", async () => {
   const { tx, nonceAccount } = await presign(-30, 600);
   await sendNow([getAdvanceNonceAccountInstruction({ nonceAccount, nonceAuthority: owner })]);
   await rejected(send(tx), /Blockhash not found|BlockhashNotFound|nonce/i);
+});
+
+test("a row signed ahead fills on the test venue, and not outside its limit", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const market = await generateKeyPairSigner();
+  const marketRent = await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send();
+  await sendNow(createMarketInstructions(programId, owner, market, marketRent, 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+
+  const sign = async (side: "buy" | "sell", limit: string) => {
+    const { nonceAccount, nonce, read } = await createNonce();
+    const now = Number(await chainTime());
+    const row: Row = { id: "0123456789ab", wallet: owner.address, market: "SOL", side, units: "0.5", limit, notBefore: now - 30, notAfter: now + 600, reduceOnly: false };
+    const lifetime = { nonceAccount, nonce };
+    const unsigned = await buildTransaction(row, venue, lifetime);
+    assert.deepEqual(differences(await describe(unsigned, venue), row, 0.01), []);
+    const signed = wire(await partiallySignTransaction([owner.keyPair], unsigned));
+    assert.ok(await signedForRow(signed, row, venue, lifetime));
+    return { signed, nonce, read };
+  };
+
+  const under = await sign("buy", "58.5");
+  assert.equal((await sendIfSimulates(rpc, under.signed)).sent, false);
+  assert.equal(await under.read(), under.nonce);
+
+  const good = await sign("sell", "58.5");
+  const result = await sendIfSimulates(rpc, good.signed);
+  assert.ok(result.sent);
+  assert.equal((await confirmed(result.signature)).err, null);
+  const landed = await until("transaction", () => rpc.getTransaction(result.signature, { commitment: "confirmed", encoding: "json", maxSupportedTransactionVersion: 0 }).send());
+  const logs = landed.meta!.logMessages!.join("\n");
+  assert.match(logs, new RegExp(`caltab-fill market=${market.address} side=1 lots=50 ticks=5900`));
+  assert.match(logs, /caltab:0123456789ab/);
+
+  // only the market's authority may move its price
+  const stranger = await generateKeyPairSigner();
+  await assert.rejects(sendNow([setPriceInstruction(programId, stranger, market.address, 1n)]));
+  await sendNow([setPriceInstruction(programId, owner, market.address, 5800n)]);
+});
+
+test("the relay stores a signed row, sends it in its window, records the fill, and sees a cancel", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const market = await generateKeyPairSigner();
+  await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 59 }] }), { testVenue: venue }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const auth = { authorization: `Bearer ${token}` };
+
+  // puts a row, signs it ahead and hands the bytes to the relay
+  async function signedRow(id: string, mode: "presigned" | "sign" = "presigned") {
+    const start = Number(await chainTime()) - 30;
+    const put = await fetch(`${base}/v1/rows/${id}`, { method: "PUT", headers: auth, body: JSON.stringify({ wallet: owner.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 600) * 1000, mode, reduceOnly: false }) });
+    const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
+    const row: Row = { id, wallet: owner.address, market: "SOL", side: "buy", units: "0.5", limit: "59.5", notBefore: start, notAfter: start + 600, reduceOnly: false };
+    if (mode === "sign") return { row, nonceAccount: undefined };
+    const { nonceAccount, nonce } = await createNonce();
+    const transaction = wire(await partiallySignTransaction([owner.keyPair], await buildTransaction(row, venue, { nonceAccount, nonce })));
+    const post = (body: object) => fetch(`${base}/signed/${id}?k=${k}`, { method: "POST", body: JSON.stringify(body) });
+    assert.equal((await post({ transaction, nonceAccount, nonce: "11111111111111111111111111111111" })).status, 400);
+    assert.equal((await post({ transaction, nonceAccount, nonce })).status, 200);
+    return { row, nonceAccount };
+  }
+  const state = async (id: string) => ((await (await fetch(`${base}/v1/rows`, { headers: auth })).json()) as any).rows.find((r: any) => r.id === id);
+  const settle = (id: string, status: string) => until(status, async () => (await tick(server.rows, rpc, venue), (await state(id)).status === status && (await state(id))));
+
+  const first = await signedRow("aaaaaaaaaaaa");
+  await tick(server.rows, rpc, venue, first.row.notBefore - 1);
+  assert.equal((await state("aaaaaaaaaaaa")).status, "signed");
+  const filled = await settle("aaaaaaaaaaaa", "filled");
+  assert.deepEqual([filled.fill.price, filled.fill.units], [59, 0.5]);
+  assert.equal((await fetch(`${base}/v1/rows/aaaaaaaaaaaa`, { method: "DELETE", headers: auth })).status, 409);
+
+  const second = await signedRow("bbbbbbbbbbbb");
+  await sendNow([getAdvanceNonceAccountInstruction({ nonceAccount: second.nonceAccount!, nonceAuthority: owner })]);
+  await settle("bbbbbbbbbbbb", "cancelled");
+
+  // a row the wallet signs and sends itself is found by its receipt
+  const third = await signedRow("cccccccccccc", "sign");
+  const latest = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
+  const { err } = await send((await partiallySignTransaction([owner.keyPair], await buildTransaction(third.row, venue, latest))) as Transaction);
+  assert.equal(err, null);
+  await settle("cccccccccccc", "filled");
+  server.close();
 });

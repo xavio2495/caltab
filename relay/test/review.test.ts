@@ -50,7 +50,10 @@ test("link, page and Solana Pay request", async () => {
   });
   const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
 
-  const html = await (await fetch(`${base}/r/${row.id}?k=${k}`)).text();
+  const res = await fetch(`${base}/r/${row.id}?k=${k}`);
+  assert.match(res.headers.get("content-security-policy")!, /^default-src 'none'; style-src 'unsafe-inline'; img-src data:/);
+  assert.equal(res.headers.get("x-frame-options"), "DENY");
+  const html = await res.text();
   assert.match(html, /Open in wallet/);
   assert.match(html, /<svg/);
   assert.equal((await fetch(`${base}/r/${row.id}?k=${"A".repeat(43)}`)).status, 404);
