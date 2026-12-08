@@ -29,7 +29,7 @@ import {
   type Signature,
   type Transaction,
 } from "@solana/kit";
-import { buildTransaction, signedForRow, wire, type Row } from "../src/order.ts";
+import { buildTransaction, orderInstruction, signedForRow, wire, type Row } from "../src/order.ts";
 import { describe, differences } from "../src/review.ts";
 import { sendIfSimulates } from "../src/send.ts";
 import { relay } from "../src/server.ts";
@@ -459,4 +459,32 @@ test("a tap row stays put until tapped, then fills; a cancelled one cannot be ta
   await until("cancelled", async () => (await tick(server.rows, rpc, venue, (ahead += 31)), server.rows.get("eeeeeeeeee02")!.status === "cancelled"));
   assert.equal((await fetch(`${base}/quick/tap/eeeeeeeeee02?k=${k}`, { method: "POST" })).status, 409);
   server.close();
+});
+
+test("the test venue matches Phoenix on minimum fill and answers with its matching response", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const market = await generateKeyPairSigner();
+  await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+  const row = { id: "r", wallet: owner.address, market: "SOL", side: "buy" as const, units: "0.5", limit: "58", notBefore: 0, notAfter: 1, reduceOnly: false };
+  const simulate = async (r: Row, allowNoFill: boolean) => {
+    const { value } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
+    const message = pipe(
+      createTransactionMessage({ version: 0 }),
+      (m) => setTransactionMessageFeePayerSigner(owner, m),
+      (m) => setTransactionMessageLifetimeUsingBlockhash(value, m),
+      async (m) => appendTransactionMessageInstructions([await orderInstruction(r, venue, allowNoFill)], m),
+    );
+    const tx = await signTransactionMessageWithSigners(await message);
+    return (await rpc.simulateTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", commitment: "confirmed" }).send()).value;
+  };
+  assert.ok((await simulate(row, false)).err, "below the price with a minimum: an error");
+  const none = await simulate(row, true);
+  assert.equal(none.err, null);
+  const response = (v: any) => Buffer.from(v.returnData.data[0], "base64");
+  assert.ok(!none.returnData || response(none).every((b) => b === 0));
+  const buy = response(await simulate({ ...row, limit: "59.5" }, true));
+  assert.deepEqual([buy.length, buy.readBigUInt64LE(40), buy.readBigUInt64LE(16)], [64, 50n, 50n * 5900n]);
+  const sell = response(await simulate({ ...row, side: "sell", limit: "58" }, false));
+  assert.deepEqual([sell.readBigUInt64LE(24), sell.readBigUInt64LE(32)], [50n, 50n * 5900n]);
 });

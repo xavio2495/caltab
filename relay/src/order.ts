@@ -82,7 +82,8 @@ export function invalid(
   return null;
 }
 
-export async function orderInstruction(row: Row, venue: Venue): Promise<Instruction> {
+// allowNoFill: the order may fill nothing and still succeed, which a bonded order needs.
+export async function orderInstruction(row: Row, venue: Venue, allowNoFill = false): Promise<Instruction> {
   const market = venue.markets.find((m) => m.symbol === row.market);
   if (!market) throw new Error(`unknown market ${row.market}`);
   const x = venue.exchange;
@@ -93,6 +94,7 @@ export async function orderInstruction(row: Row, venue: Venue): Promise<Instruct
       baseUnits: row.units,
       priceLimitUsd: row.limit,
       orderFlags: row.reduceOnly ? OrderFlags.ReduceOnly : OrderFlags.None,
+      ...(allowNoFill && { minBaseUnitsToFill: 0, minQuoteLotsToFill: 0n as never }),
     },
     market,
   );
