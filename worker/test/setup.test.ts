@@ -61,7 +61,7 @@ test("marks are recorded for the charts only where setup made a Dashboard, oldes
   const w = sheet();
   await setup(w.m.sheets);
   let asOf = 0;
-  const relay = async (path: string) => (path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : { asOf: (asOf += 60_000), markets: { SOL: { mark: 59 + asOf / 60_000, fundingIntervalSeconds: 3600 } }, account: null });
+  const relay = async (path: string) => (path.startsWith("/v1/hedges/") ? {} : path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : { asOf: (asOf += 60_000), markets: { SOL: { mark: 59 + asOf / 60_000, fundingIntervalSeconds: 3600 } }, account: null });
   await tick(w.m.sheets, relay);
   await tick(w.m.sheets, relay);
   assert.deepEqual([w.m.cells.get("_caltab!B400"), w.m.cells.get("_caltab!B401")], [60, 61]);
