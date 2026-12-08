@@ -15,16 +15,15 @@ type Watch = {
 };
 
 export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: ReturnType<typeof drafts>) {
-  const { db } = rows;
-  db.exec("CREATE TABLE IF NOT EXISTS watches (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
-  db.exec("CREATE TABLE IF NOT EXISTS fired (watch TEXT NOT NULL, at INTEGER NOT NULL, value REAL, row TEXT)");
+  const { db, tenant } = rows;
   const load = (id: string): Watch | null => {
-    const hit = db.prepare("SELECT body FROM watches WHERE id = ?").get(id) as { body: string } | undefined;
+    const hit = db.prepare("SELECT body FROM watches WHERE id = ? AND tenant = ?").get(id, tenant) as { body: string } | undefined;
     return hit ? JSON.parse(hit.body) : null;
   };
-  const store = (w: Watch) => db.prepare("INSERT OR REPLACE INTO watches (id, body) VALUES (?, ?)").run(w.id, JSON.stringify(w));
+  const store = (w: Watch) => db.prepare("INSERT OR REPLACE INTO watches (id, body, tenant) VALUES (?, ?, ?)").run(w.id, JSON.stringify(w), tenant);
   const own = (id: string, source: Watch["source"]) => {
     const old = load(id);
+    if (!old && db.prepare("SELECT 1 FROM watches WHERE id = ?").get(id)) throw new RowError(409, "this id is taken; make a new one");
     // the agent's token changes only what an agent made
     if (old && source === "mcp" && old.source !== "mcp") throw new RowError(403, "an agent can only change its own watches");
     return old;
@@ -32,7 +31,7 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
   const bad = (why: string) => new RowError(400, why);
 
   return {
-    list: () => (db.prepare("SELECT body FROM watches ORDER BY id").all() as { body: string }[]).map((x) => JSON.parse(x.body) as Watch),
+    list: () => (db.prepare("SELECT body FROM watches WHERE tenant = ? ORDER BY id").all(tenant) as { body: string }[]).map((x) => JSON.parse(x.body) as Watch),
 
     put(id: string, body: any, source: Watch["source"]) {
       const old = own(id, source);
@@ -63,7 +62,7 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
       // each firing can cost the user a notification and an agent a draft, so an agent's watches are bounded
       if (source === "mcp") {
         if (cooldownMinutes < 15) throw bad("an agent's watch has a cooldown of at least 15 minutes");
-        const mine = (db.prepare("SELECT body FROM watches").all() as { body: string }[]).filter((x) => JSON.parse(x.body).source === "mcp").length;
+        const mine = (db.prepare("SELECT body FROM watches WHERE tenant = ?").all(tenant) as { body: string }[]).filter((x) => JSON.parse(x.body).source === "mcp").length;
         if (!old && mine >= 20) throw new RowError(429, "the agent already has 20 watches; delete one first");
       }
       const watch: Watch = { id, source: old?.source ?? source, market, condition, value, wallet, cooldownMinutes, paused, note, action, lastFired: old?.lastFired ?? null, lastValue: old?.lastValue ?? null };
@@ -73,7 +72,7 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
 
     delete(id: string, source: Watch["source"]) {
       if (!own(id, source)) throw new RowError(404, "no such watch");
-      db.prepare("DELETE FROM watches WHERE id = ?").run(id);
+      db.prepare("DELETE FROM watches WHERE id = ? AND tenant = ?").run(id, tenant);
       return { deleted: true };
     },
 
@@ -105,11 +104,11 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
       }
       const updated = { ...watch, lastFired: at, lastValue: value };
       store(updated);
-      db.prepare("INSERT INTO fired (watch, at, value, row) VALUES (?, ?, ?, ?)").run(id, at, value, rowId);
+      db.prepare("INSERT INTO fired (watch, at, value, row, tenant) VALUES (?, ?, ?, ?, ?)").run(id, at, value, rowId, tenant);
       return { ...updated, rowId, ...(draftError && { draftError }) };
     },
 
     since: (ms: number) =>
-      db.prepare("SELECT watch AS watchId, at, value, row AS rowId FROM fired WHERE at > ? ORDER BY at LIMIT 500").all(ms) as object[],
+      db.prepare("SELECT watch AS watchId, at, value, row AS rowId FROM fired WHERE tenant = ? AND at > ? ORDER BY at LIMIT 500").all(tenant, ms) as object[],
   };
 }

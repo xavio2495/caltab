@@ -16,10 +16,9 @@ const text = (v: unknown, max: number) => typeof v === "string" && v.length <= m
 const num = (v: unknown) => v === null || (typeof v === "number" && Number.isFinite(v));
 
 export function hedgeStore(rows: ReturnType<typeof rowStore>, agentDrafts: ReturnType<typeof drafts>) {
-  const { db } = rows;
-  db.exec("CREATE TABLE IF NOT EXISTS hedges (surface TEXT PRIMARY KEY, body TEXT NOT NULL)");
+  const { db, tenant } = rows;
   const list = () =>
-    (db.prepare("SELECT surface, body FROM hedges ORDER BY surface").all() as { surface: string; body: string }[]).map((x) => ({ surface: x.surface, ...JSON.parse(x.body) }));
+    (db.prepare("SELECT surface, body FROM hedges WHERE tenant = ? ORDER BY surface").all(tenant) as { surface: string; body: string }[]).map((x) => ({ surface: x.surface, ...JSON.parse(x.body) }));
 
   return {
     list,
@@ -43,7 +42,7 @@ export function hedgeStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
         if (target !== undefined && !(text(target?.name, 100) && num(target.value))) throw bad(`${d.driver}: target has a name and a value`);
         return { ...result, ...(value !== undefined && { value }), ...(target && { target: { name: target.name, value: target.value } }) };
       });
-      db.prepare("INSERT OR REPLACE INTO hedges (surface, body) VALUES (?, ?)").run(surface, JSON.stringify({ asOf, shareValues, drivers: kept }));
+      db.prepare("INSERT OR REPLACE INTO hedges (tenant, surface, body) VALUES (?, ?, ?)").run(tenant, surface, JSON.stringify({ asOf, shareValues, drivers: kept }));
       return { stored: kept.length };
     },
 

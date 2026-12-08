@@ -10,15 +10,15 @@ export const MAX_TAP_SECONDS = 86_400;
 /** How long a tapped order is resent before its button comes back. A tap means now, not later. */
 export const TAP_SECONDS = 60;
 
-export function quickTrade(linkSecret: string, publicUrl: string, rows: ReturnType<typeof rowStore>, version = "1") {
+export function quickTrade(linkSecret: string, publicUrl: string, rows: ReturnType<typeof rowStore>, version = "1", tenant = "") {
   // a new version retires the old address without touching the row links
-  const key = createHmac("sha256", linkSecret).update(`quick-trade:${version}`).digest("base64url");
+  const key = createHmac("sha256", linkSecret).update(`quick-trade:${version}${tenant && `:${tenant}`}`).digest("base64url");
   const check = (given: string) => {
     const [want, got] = [Buffer.from(key), Buffer.from(given)];
     if (got.length !== want.length || !timingSafeEqual(got, want)) throw new RowError(404, "no such page");
   };
   return {
-    url: `${publicUrl}/quick?k=${key}`,
+    url: `${publicUrl}/quick?${tenant && `t=${tenant}&`}k=${key}`,
     note: "anyone with this link can send your signed quick-trade orders: keep it on your own phone, and never put it in a sheet or calendar",
     check,
     list(k: string, mark: (market: string) => number | undefined) {

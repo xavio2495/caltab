@@ -13,8 +13,9 @@ import { ONCE_LAMPORTS, onceAddress } from "./once.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
 import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
-import { agentMay, checkAgent, drafts, type Agent } from "./agent.ts";
+import { agentMay, workerMay, checkAgent, drafts, type Agent } from "./agent.ts";
 import { watchStore } from "./watches.ts";
+import { openDb } from "./db.ts";
 import { hedgeStore } from "./hedges.ts";
 import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
 import { DUTY_SIZE, poolAddress, readPool } from "./duty.ts";
@@ -31,6 +32,7 @@ const signShell = `<!doctype html><html lang="en"><meta charset="utf-8"><meta na
 const quickShell = signShell.replace("Caltab signing", "Caltab quick trade").replace("/sign.js", "/quick.js");
 // served from here so no page asks another site for a font
 const FONT = readFileSync(new URL(import.meta.resolve("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")));
+type Role = "owner" | "worker" | "agent";
 const sha = (s: string) => createHash("sha256").update(s).digest();
 
 export function relay(
@@ -61,19 +63,51 @@ export function relay(
     agent = null as Agent | null,
     // the keeper service, when bonded rows are offered
     bonded = null as Bonded | null,
+    // the tenant RELAY_TOKEN and RELAY_AGENT_TOKEN stand for: "" when self-hosted
+    home = "",
+    // the hosted worker's and MCP server's own tokens; each names the tenant it acts for
+    workerToken = "",
+    mcpToken = "",
+    // other tenants allowed a keeper's bond, which ties up the keeper's money
+    bondedTenants = [] as string[],
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
   const want = sha(`Bearer ${token}`);
   if (agent) checkAgent(agent, token);
+  if (agent && home && agent.wallet !== home) throw new Error("AGENT_WALLET must be the HOME_TENANT wallet");
   const wantAgent = agent && sha(`Bearer ${agent.token}`);
   if (builder) address(builder); // refuse to start with a malformed code
-  const rows = rowStore(db, linkSecret, publicUrl, bandPct, bonded !== null);
-  const ics = icsFeed(linkSecret, publicUrl, rows.schedule, icsFeedVersion);
-  const agentDrafts = drafts(rows, agent);
-  const watches = watchStore(rows, agentDrafts);
-  const hedges = hedgeStore(rows, agentDrafts);
-  const quick = quickTrade(linkSecret, publicUrl, rows, quickKeyVersion);
+  const services = [workerToken, mcpToken].filter(Boolean);
+  const tokens = [token, ...(agent ? [agent.token] : []), ...services];
+  if (services.some((t) => t.length < 32) || new Set(tokens).size !== tokens.length)
+    throw new Error("service tokens must be at least 32 characters and differ from every other token");
+  const wantWorker = workerToken ? sha(`Bearer ${workerToken}`) : null;
+  const wantMcp = mcpToken ? sha(`Bearer ${mcpToken}`) : null;
+  const store = openDb(db, home);
+  // every tenant's rows, for the watcher and for pages that carry a row's own key
+  const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null);
+  // Made for each request and not kept: a URL can name any tenant.
+  function of(tenant: string) {
+    const own = tenant === home ? "" : tenant;
+    const mine = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null && (!own || bondedTenants.includes(own)), tenant);
+    // a tenant's AI has the same limits as the owner's, and drafts only for the tenant's own wallet
+    const agentDrafts = drafts(mine, tenant === home ? agent : { token: "", maxNotionalUsd: agent?.maxNotionalUsd, draftsPerDay: agent?.draftsPerDay, markets: agent?.markets, wallet: tenant });
+    return {
+      rows: mine,
+      agentDrafts,
+      watches: watchStore(mine, agentDrafts),
+      hedges: hedgeStore(mine, agentDrafts),
+      ics: icsFeed(linkSecret, publicUrl, mine.schedule, icsFeedVersion, own),
+      quick: quickTrade(linkSecret, publicUrl, mine, quickKeyVersion, own),
+    };
+  }
+  // a tenant named in a URL, or the home tenant when none is
+  const named = (tenant: string | null) => {
+    if (tenant === null || tenant === "") return home;
+    if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tenant)) throw new RowError(404, "not found");
+    return tenant;
+  };
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
   const cached = (path: string, ms: number) => {
@@ -264,8 +298,8 @@ export function relay(
   }
 
   // Re-reads a filled row's transaction from the chain; nothing here comes from the stored fill but its signature.
-  async function audit(id: string) {
-    const row = rows.get(id);
+  async function audit(id: string, mine: typeof rows) {
+    const row = mine.get(id);
     if (!row?.fill) throw new RowError(404, "no filled row with this id");
     if (!rpc || !testVenue) throw new RowError(409, "no testnet venue");
     const signature = row.fill.signature as Signature;
@@ -284,8 +318,8 @@ export function relay(
     };
   }
 
-  async function testnetAccount(wallet: string, stats: any[]) {
-    const positions = rows.positions(wallet).map(({ market, size, entry }) => {
+  async function testnetAccount(wallet: string, stats: any[], mine: typeof rows) {
+    const positions = mine.positions(wallet).map(({ market, size, entry }) => {
       const mark: number | null = stats.find((s) => s.symbol === market)?.mark_price ?? null;
       return { subaccount: 0, market, size, entry, mark, unrealizedPnl: mark === null ? null : size * (mark - entry), initialMargin: null, maintenanceMargin: null, liquidationPrice: null };
     });
@@ -293,8 +327,8 @@ export function relay(
   }
 
   // A row's deposit can only be returned from its own page, so the row stays as it is while one is held.
-  async function holdsDeposit(id: string, change?: { wallet?: unknown; mode?: unknown }) {
-    const old = rows.get(id);
+  async function holdsDeposit(mine: typeof rows, id: string, change?: { wallet?: unknown; mode?: unknown }) {
+    const old = mine.get(id);
     if (!old || !rpc) return; // without an RPC no deposit was ever made here
     if (change && change.wallet === old.wallet && change.mode === old.mode) return;
     const account = await (old.mode === "sign" ? onceAddress : nonceAddress)(old.wallet, id);
@@ -320,8 +354,12 @@ export function relay(
     return [v, (m: string) => stats.markets.find((s: any) => s.symbol === m)?.mark_price] as const;
   };
 
-  async function route(method: string, url: URL, req: IncomingMessage, byAgent: boolean) {
+  async function route(method: string, url: URL, req: IncomingMessage, tenant: string, role: Role) {
+    const { rows, agentDrafts, watches, hedges, ics, quick } = of(tenant);
+    const byAgent = role === "agent";
     if (byAgent && !agentMay(method, url.pathname)) throw new RowError(403, "not allowed for the agent token");
+    // the hosted worker reads and keeps orders; limits and capability links are the owner's alone
+    if (role === "worker" && !workerMay(method, url.pathname)) throw new RowError(403, "not allowed for the worker token");
     const surface = url.pathname.match(/^\/v1\/hedges\/([a-z]{1,16})$/);
     if (surface && method === "PUT") return hedges.put(surface[1], await json(req, 200_000));
     if (url.pathname === "/v1/policy" && method === "PUT") return rows.setPolicy(await json(req, 16_000));
@@ -338,14 +376,14 @@ export function relay(
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
     if (row && method === "DELETE") {
       if (byAgent && !rows.get(row[1])?.own) throw new RowError(403, "an agent can only remove its own drafts");
-      await holdsDeposit(row[1]);
+      await holdsDeposit(rows, row[1]);
       return rows.delete(row[1]);
     }
     if (row && method === "PUT") {
       const body = await json(req);
       if (byAgent) return body?.hedge === undefined ? agentDrafts.put(row[1], body, ...(await terms())) : hedges.draft(row[1], body, ...(await terms()));
       const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
-      await holdsDeposit(row[1], body ?? {});
+      await holdsDeposit(rows, row[1], body ?? {});
       return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
@@ -357,7 +395,7 @@ export function relay(
     if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };
     if (url.pathname === "/v1/quick") return { url: quick.url, note: quick.note };
     const audited = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})\/audit$/);
-    if (audited) return audit(audited[1]);
+    if (audited) return audit(audited[1], rows);
     if (url.pathname === "/v1/state") {
       const wallet = url.searchParams.get("wallet");
       if (wallet && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) throw new RowError(400, "bad wallet");
@@ -373,7 +411,7 @@ export function relay(
         asOf: Date.now(),
         network,
         markets: markets(list, stats.markets, symbols, Date.now()),
-        account: state ? account(state, list, stats.markets) : wallet && network === "testnet" ? await testnetAccount(wallet, stats.markets) : null,
+        account: state ? account(state, list, stats.markets) : wallet && network === "testnet" ? await testnetAccount(wallet, stats.markets, rows) : null,
       };
     }
     const book = url.pathname.match(/^\/v1\/book\/([A-Za-z0-9]{1,16})$/);
@@ -410,12 +448,13 @@ export function relay(
       if (url.pathname === "/health") return send(200, { ok: true, network: "testnet", signing: Boolean(testVenue && rpc) });
       if (url.pathname === "/sign.js" || url.pathname === "/quick.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL(`../public${url.pathname}`, import.meta.url), "utf8"));
       if (url.pathname === "/icon.svg") return reply(200, "image/svg+xml", ICON);
-      const feed = url.pathname.match(/^\/v1\/ics\/([A-Za-z0-9_-]{1,64})\.ics$/);
-      if (feed && (req.method === "GET" || req.method === "HEAD")) return reply(200, "text/calendar; charset=utf-8", ics.read(feed[1]));
+      const feed = url.pathname.match(/^\/v1\/ics\/(?:([1-9A-HJ-NP-Za-km-z]{32,44})\/)?([A-Za-z0-9_-]{1,64})\.ics$/);
+      if (feed && (req.method === "GET" || req.method === "HEAD")) return reply(200, "text/calendar; charset=utf-8", of(named(feed[1] ?? null)).ics.read(feed[2]));
       const quickPath = url.pathname.match(/^\/quick(\/rows|\/tap\/([0-9a-f]{12}))?$/);
       if (quickPath) {
         const k = url.searchParams.get("k") ?? "";
         const [, what, id] = quickPath;
+        const { quick } = of(named(url.searchParams.get("t")));
         if (id) {
           if (req.method !== "POST") throw new RowError(405, "method not allowed");
           quick.check(k);
@@ -462,9 +501,15 @@ export function relay(
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));
       }
       const given = sha(req.headers.authorization ?? "");
-      const byAgent = wantAgent !== null && timingSafeEqual(given, wantAgent);
-      if (!byAgent && !timingSafeEqual(given, want)) throw new RowError(401, "unauthorized");
-      send(200, await route(req.method ?? "GET", url, req, byAgent));
+      const is = (want: Buffer | null) => want !== null && timingSafeEqual(given, want);
+      const role: Role | null = is(want) ? "owner" : is(wantAgent) || is(wantMcp) ? "agent" : is(wantWorker) ? "worker" : null;
+      if (!role) throw new RowError(401, "unauthorized");
+      let tenant = home;
+      if (is(wantWorker) || is(wantMcp)) {
+        tenant = String(req.headers["x-tenant"] ?? "");
+        if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(tenant)) throw new RowError(400, "x-tenant names the wallet to act for");
+      }
+      send(200, await route(req.method ?? "GET", url, req, tenant, role));
     } catch (e) {
       const err = e as RowError;
       if (!err.status) console.error(err.message);
@@ -536,6 +581,10 @@ if (import.meta.main) {
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
     rpc,
     db: `${dir}/rows.db`,
+    home: process.env.HOME_TENANT || "",
+    workerToken: process.env.WORKER_SERVICE_TOKEN || "",
+    mcpToken: process.env.MCP_SERVICE_TOKEN || "",
+    bondedTenants: process.env.BONDED_TENANTS?.split(",").filter(Boolean) ?? [],
     publicUrl: process.env.PUBLIC_URL || `http://localhost:${port}`,
     bandPct: Number(process.env.ROW_BAND_PCT || 2),
   });

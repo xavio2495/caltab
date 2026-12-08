@@ -1,6 +1,7 @@
 // Row store. A row link carries its own key, so a phone can open it without the relay token.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { openDb } from "./db.ts";
 import { address, type Base64EncodedWireTransaction, type Signature } from "@solana/kit";
 import { invalid, type Row, type Venue } from "./order.ts";
 import { MAX_TAP_SECONDS } from "./quick.ts";
@@ -27,19 +28,20 @@ export class RowError extends Error {
 
 const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", "notAfter", "mode", "reduceOnly", "maxUnits"];
 
-export function rowStore(file: string, linkSecret: string, publicUrl: string, bandPct: number, bonded = false) {
-  const db = new DatabaseSync(file);
-  db.exec("PRAGMA busy_timeout = 5000"); // a replicator may hold the file for a moment
-  db.exec("CREATE TABLE IF NOT EXISTS rows (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+// Bound to one tenant, a store can neither read nor change another's rows. `tenant` null reaches all of
+// them: for the watcher and for pages opened by a row's own link.
+export function rowStore(file: string | DatabaseSync, linkSecret: string, publicUrl: string, bandPct: number, bonded = false, tenant: string | null = null) {
+  const db = typeof file === "string" ? openDb(file) : file;
+  const mine = tenant ?? "";
   const load = (id: string): Stored | null => {
-    const hit = db.prepare("SELECT body FROM rows WHERE id = ?").get(id) as { body: string } | undefined;
+    const hit = db.prepare("SELECT body FROM rows WHERE id = ?1 AND (?2 IS NULL OR tenant = ?2)").get(id, tenant) as { body: string } | undefined;
     return hit ? JSON.parse(hit.body) : null;
   };
+  const bodies = () => db.prepare("SELECT body FROM rows WHERE ?1 IS NULL OR tenant = ?1 ORDER BY id").all(tenant) as { body: string }[];
   // An unsigned row whose window has passed is missed.
   const status = (r: Stored) => (r.status === "pending" && r.notAfter * 1000 <= Date.now() ? "missed" : r.status);
-  db.exec("CREATE TABLE IF NOT EXISTS policy (id INTEGER PRIMARY KEY, body TEXT NOT NULL)");
   const policy = (): Policy => {
-    const hit = db.prepare("SELECT body FROM policy WHERE id = 1").get() as { body: string } | undefined;
+    const hit = db.prepare("SELECT body FROM policy WHERE tenant = ?").get(mine) as { body: string } | undefined;
     return hit ? JSON.parse(hit.body) : {};
   };
   const value = (r: Stored) => Number(r.units) * Number(r.limit);
@@ -47,7 +49,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
   const dayOf = (r: Stored) => utcDay(Math.max(r.notBefore * 1000, r.savedAt ?? 0));
   // what the rows already saved take from the daily limits
   const counted = (except?: string): Counted[] =>
-    (db.prepare("SELECT body FROM rows").all() as { body: string }[])
+    bodies()
       .map((x) => JSON.parse(x.body) as Stored)
       // an untapped button has traded nothing
       .filter((r) => r.id !== except && !r.reduceOnly && (r.ran || (r.mode === "tap" ? ["sent", "filled"] : ["pending", "signed", "sent", "filled"]).includes(status(r))))
@@ -74,6 +76,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
 
   return {
     db,
+    tenant: mine,
 
     // For the pages a phone opens: the key in the link stands in for the relay token.
     open(id: string, k: string) {
@@ -86,7 +89,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
 
     // A row's link is a capability, so the agent gets it only for what it drafted itself.
     list: (forAgent = false) =>
-      (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[]).map((x) => {
+      bodies().map((x) => {
         const r = JSON.parse(x.body) as Stored;
         const { link, ...rest } = view(r);
         // the owner's token reads every order's terms, for surfaces that hold no copy of their own
@@ -96,13 +99,15 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
 
     // every row with its window, for the calendar feed
     schedule: () =>
-      (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[]).map((x) => {
+      bodies().map((x) => {
         const r = JSON.parse(x.body) as Stored;
         return { ...view(r), ...terms(r) };
       }),
 
     put(id: string, body: any, venue: Venue, mark: (market: string) => number, source?: "agent", own = false) {
       const old = load(id);
+      const holder = db.prepare("SELECT tenant FROM rows WHERE id = ?").get(id) as { tenant: string } | undefined;
+      if (holder && !old) throw new RowError(409, "this id is taken; make a new one");
       if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
       if (old?.ran) throw new RowError(409, "this order has already run on chain; make a new row");
       if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
@@ -114,6 +119,8 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       } catch {
         throw new RowError(400, "bad wallet");
       }
+      // otherwise anyone could make a signing link here for somebody else's wallet
+      if (tenant && wallet !== tenant) throw new RowError(400, `orders here are for your own wallet, ${tenant}`);
       for (const [name, v] of Object.entries({ units, limitPrice, notBefore, notAfter }))
         if (typeof v !== "number") throw new RowError(400, `${name} must be a number`);
       if (maxUnits !== undefined && !(typeof maxUnits === "number" && maxUnits > 0)) throw new RowError(400, "maxUnits must be positive");
@@ -150,7 +157,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         const over = overPolicy(row, mode === "tap" ? null : dayOf(row));
         if (over) throw new RowError(400, over);
       }
-      db.prepare("INSERT OR REPLACE INTO rows (id, body) VALUES (?, ?)").run(id, JSON.stringify(row));
+      db.prepare("INSERT OR REPLACE INTO rows (id, body, tenant) VALUES (?, ?, ?)").run(id, JSON.stringify(row), holder?.tenant ?? mine);
       return view(row);
     },
 
@@ -162,7 +169,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     setPolicy(body: unknown) {
       const why = badPolicy(body);
       if (why) throw new RowError(400, why);
-      db.prepare("INSERT OR REPLACE INTO policy (id, body) VALUES (1, ?)").run(JSON.stringify(body));
+      db.prepare("INSERT OR REPLACE INTO policy (tenant, body) VALUES (?, ?)").run(mine, JSON.stringify(body));
       return { policy: body };
     },
 
@@ -172,7 +179,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
       if (row) db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, hedge }), id);
     },
     hedged: (key: string) =>
-      (db.prepare("SELECT body FROM rows").all() as { body: string }[])
+      bodies()
         .map((x) => JSON.parse(x.body) as Stored)
         .filter((r) => r.hedge?.key === key)
         .map((r) => ({ swing: r.hedge!.swing, open: ["pending", "signed", "sent"].includes(status(r)), done: r.status === "filled" || r.ran === true })),
@@ -195,7 +202,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
 
     // Testnet positions: the net of a wallet's fills, at average entry.
     positions(wallet: string) {
-      const filled = (db.prepare("SELECT body FROM rows").all() as { body: string }[])
+      const filled = bodies()
         .map((x) => JSON.parse(x.body) as Stored)
         .filter((r) => r.wallet === wallet && r.status === "filled")
         .sort((a, b) => a.fill!.time - b.fill!.time);
@@ -215,14 +222,14 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
 
     // the quick-trade buttons, each with the key of its own signing pages
     taps: () =>
-      (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[])
+      bodies()
         .map((x) => JSON.parse(x.body) as Stored)
         .filter((r) => r.mode === "tap")
         .map((r) => ({ ...r, status: status(r), key: key(r.id) })),
 
     // Rows the watcher still has to follow.
     active: () =>
-      (db.prepare("SELECT body FROM rows").all() as { body: string }[])
+      bodies()
         .map((x) => JSON.parse(x.body) as Stored)
         // a bonded row is followed until its duty is finished on chain, even after it reads missed
         .filter((r) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && r.mode === "sign") || (r.status === "missed" && (r.duty?.state === "open" || r.duty?.state === "spent"))),

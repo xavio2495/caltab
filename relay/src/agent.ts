@@ -15,13 +15,20 @@ export const agentMay = (method: string, path: string) =>
     ? /^\/v1\/(state|policy|hedges|rows|watches|watches\/fired|book\/[A-Za-z0-9]{1,16}|pm\/[A-Za-z0-9_-]{1,64}|rows\/[0-9a-f]{12}\/audit)$/.test(path)
     : (method === "PUT" || method === "DELETE") && /^\/v1\/(rows|watches)\/[0-9a-f]{12}$/.test(path);
 
+// The hosted worker: one tenant's orders, watches and hedge results. No limits, feed or button links.
+export const workerMay = (method: string, path: string) =>
+  agentMay("GET", path) && method === "GET"
+    ? true
+    : (/^\/v1\/(rows|watches)\/[0-9a-f]{12}$/.test(path) && (method === "PUT" || method === "DELETE")) ||
+      (/^\/v1\/watches\/[0-9a-f]{12}\/fired$/.test(path) && method === "POST") ||
+      (/^\/v1\/hedges\/[a-z]{1,16}$/.test(path) && method === "PUT");
+
 export function drafts(rows: ReturnType<typeof rowStore>, agent: Agent | null) {
-  const { db } = rows;
+  const { db, tenant } = rows;
   // an empty setting means no list, not an empty one
   const listed = agent?.markets?.map((m) => m.trim()).filter(Boolean);
   const markets = listed?.length ? listed : null;
-  db.exec("CREATE TABLE IF NOT EXISTS drafts (at INTEGER NOT NULL)");
-  const today = () => (db.prepare("SELECT count(*) AS n FROM drafts WHERE at > ?").get(Date.now() - 86_400_000) as { n: number }).n;
+  const today = () => (db.prepare("SELECT count(*) AS n FROM drafts WHERE tenant = ? AND at > ?").get(tenant, Date.now() - 86_400_000) as { n: number }).n;
 
   return {
     // A new pending sign-at-time row for the one agent wallet. The user still reviews and signs it.
@@ -40,7 +47,7 @@ export function drafts(rows: ReturnType<typeof rowStore>, agent: Agent | null) {
       // counted when made, so removing a row does not give the allowance back
       if (today() >= perDay) throw new RowError(429, `the agent has used its ${perDay} drafts for the last 24 hours`);
       const made = rows.put(id, { ...body, wallet: agent.wallet, mode: "sign" }, venue, mark, "agent", true);
-      db.prepare("INSERT INTO drafts (at) VALUES (?)").run(Date.now());
+      db.prepare("INSERT INTO drafts (at, tenant) VALUES (?, ?)").run(Date.now(), tenant);
       return made;
     },
     newId: () => randomBytes(6).toString("hex"),

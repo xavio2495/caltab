@@ -52,11 +52,12 @@ export function calendarFile(rows: Scheduled[], now: number) {
 }
 
 /** Calendar apps send no header, so the address carries its own key, made like the row links. */
-export function icsFeed(linkSecret: string, publicUrl: string, rows: () => Scheduled[], version = "1") {
+// `tenant` empty for the owner the relay's own token stands for, whose address stays as it was.
+export function icsFeed(linkSecret: string, publicUrl: string, rows: () => Scheduled[], version = "1", tenant = "") {
   // a new version retires the old address without touching the row links
-  const key = createHmac("sha256", linkSecret).update(`ics-feed:${version}`).digest("base64url");
+  const key = createHmac("sha256", linkSecret).update(`ics-feed:${version}${tenant && `:${tenant}`}`).digest("base64url");
   return {
-    url: `${publicUrl}/v1/ics/${key}.ics`,
+    url: `${publicUrl}/v1/ics/${tenant && `${tenant}/`}${key}.ics`,
     note: "this link opens every order's review page; anyone with it can see your orders, but only your wallet can sign them",
     read(given: string) {
       const [want, got] = [Buffer.from(key), Buffer.from(given)];

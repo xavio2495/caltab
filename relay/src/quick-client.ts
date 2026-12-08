@@ -6,7 +6,10 @@ import { el, signAll, table, wallets } from "./wallet-page.ts";
 declare const document: any, location: any;
 
 type Button = { id: string; status: string; wallet: string; market: string; side: string; units: string; limit: string; notBefore: number; notAfter: number; reduceOnly: boolean; mark: number | null; key: string };
-const k = new URLSearchParams(location.search).get("k")!;
+const query = new URLSearchParams(location.search);
+const k = query.get("k")!;
+// whose buttons, on a relay with more than one owner
+const whose = query.get("t") ? `t=${encodeURIComponent(query.get("t")!)}&` : "";
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function call(url: string, body?: object) {
@@ -15,7 +18,7 @@ async function call(url: string, body?: object) {
   if (!res.ok) throw new Error(data.error);
   return data;
 }
-const list = async (): Promise<Button[]> => (await call(`/quick/rows?k=${encodeURIComponent(k)}`)).rows;
+const list = async (): Promise<Button[]> => (await call(`/quick/rows?${whose}k=${encodeURIComponent(k)}`)).rows;
 
 /** The next step of every button whose step is one of `kinds`. */
 async function steps(buttons: Button[], kinds: Step["step"][]) {
@@ -124,7 +127,7 @@ async function show() {
     const ready = b.status === "signed" && now >= b.notBefore && now <= b.notAfter;
     const button = el("button", ready ? label : `${label} (${b.status === "pending" ? "not signed" : b.status === "signed" ? "window not open" : b.status})`);
     button.disabled = !ready || busy;
-    button.addEventListener("click", () => act(async () => (note = (await call(`/quick/tap/${b.id}?k=${encodeURIComponent(k)}`, {})).message)));
+    button.addEventListener("click", () => act(async () => (note = (await call(`/quick/tap/${b.id}?${whose}k=${encodeURIComponent(k)}`, {})).message)));
     const away = b.mark ? `${((Number(b.limit) / b.mark - 1) * 100).toFixed(2)}% from the mark ${b.mark}` : "mark unknown";
     nodes.push(button, el("p", `Limit ${away}. Until ${new Date(b.notAfter * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC.`));
   }
