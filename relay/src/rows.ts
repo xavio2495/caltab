@@ -7,7 +7,7 @@ import { MAX_TAP_SECONDS } from "./quick.ts";
 
 export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean };
+export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; hedge?: string };
 
 // own: the agent made this row and it still has the agent's terms
 const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const;
@@ -113,6 +113,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
         v: (old?.v ?? 0) + 1,
         source: old?.source ?? source,
         own: old ? old.own : own,
+        hedge: old?.hedge,
       };
       if (old && !TERMS.every((k) => old[k] === row[k])) row.own = false; // the owner changed it
       // an offered transaction carries the old terms, so they stay until it can no longer land
@@ -129,6 +130,14 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     },
 
     get: (id: string) => load(id),
+
+    // which hedge a drafted row came from, and whether one is still waiting or on its way
+    tag(id: string, hedge: string) {
+      const row = load(id);
+      if (row) db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, hedge }), id);
+    },
+    openDraftFor: (hedge: string) =>
+      (db.prepare("SELECT body FROM rows").all() as { body: string }[]).map((x) => JSON.parse(x.body) as Stored).some((r) => r.hedge === hedge && ["pending", "signed", "sent"].includes(status(r))),
 
     // False if the row changed, or stopped waiting, while its transaction was being built.
     offered(id: string, version: number | undefined) {

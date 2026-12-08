@@ -15,6 +15,7 @@ import { icsFeed } from "./ics.ts";
 import { pmReader } from "./pm.ts";
 import { agentMay, checkAgent, drafts, type Agent } from "./agent.ts";
 import { watchStore } from "./watches.ts";
+import { hedgeStore } from "./hedges.ts";
 import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
 import { DUTY_SIZE, poolAddress, readPool } from "./duty.ts";
 import { keeperClient } from "./keeper-client.ts";
@@ -69,6 +70,7 @@ export function relay(
   const ics = icsFeed(linkSecret, publicUrl, rows.schedule, icsFeedVersion);
   const agentDrafts = drafts(rows, agent);
   const watches = watchStore(rows, agentDrafts);
+  const hedges = hedgeStore(rows, agentDrafts);
   const quick = quickTrade(linkSecret, publicUrl, rows, quickKeyVersion);
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
@@ -318,6 +320,8 @@ export function relay(
 
   async function route(method: string, url: URL, req: IncomingMessage, byAgent: boolean) {
     if (byAgent && !agentMay(method, url.pathname)) throw new RowError(403, "not allowed for the agent token");
+    const surface = url.pathname.match(/^\/v1\/hedges\/([a-z]{1,16})$/);
+    if (surface && method === "PUT") return hedges.put(surface[1], await json(req, 200_000));
     const watched = url.pathname.match(/^\/v1\/watches\/([0-9a-f]{12})(\/fired)?$/);
     if (watched) {
       const [, id, fired] = watched;
@@ -336,7 +340,7 @@ export function relay(
     }
     if (row && method === "PUT") {
       const body = await json(req);
-      if (byAgent) return agentDrafts.put(row[1], body, ...(await terms()));
+      if (byAgent) return body?.hedge === undefined ? agentDrafts.put(row[1], body, ...(await terms())) : hedges.draft(row[1], body, ...(await terms()));
       const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
       await holdsDeposit(row[1], body ?? {});
       return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
@@ -344,6 +348,7 @@ export function relay(
     if (method !== "GET") throw new RowError(405, "method not allowed");
     if (url.pathname === "/v1/ics") return { url: ics.url, note: ics.note };
     if (url.pathname === "/v1/rows") return { rows: rows.list(byAgent) };
+    if (url.pathname === "/v1/hedges") return { hedges: hedges.list() };
     if (url.pathname === "/v1/watches") return { watches: watches.list() };
     if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };
     if (url.pathname === "/v1/quick") return { url: quick.url, note: quick.note };
@@ -466,11 +471,11 @@ export function relay(
   return Object.assign(server, { rows });
 }
 
-async function json(req: IncomingMessage) {
+async function json(req: IncomingMessage, max = 4096) {
   let text = "";
   for await (const chunk of req) {
     text += chunk;
-    if (text.length > 4096) throw new RowError(400, "body too large");
+    if (text.length > max) throw new RowError(400, "body too large");
   }
   try {
     return JSON.parse(text);

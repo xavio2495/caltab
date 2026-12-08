@@ -12,7 +12,7 @@ const FIELDS = ["market", "side", "units", "limitPrice", "notBefore", "notAfter"
 // Only reads, its own drafts and its own watches. Everything else, including the calendar feed, is refused.
 export const agentMay = (method: string, path: string) =>
   method === "GET"
-    ? /^\/v1\/(state|rows|watches|watches\/fired|book\/[A-Za-z0-9]{1,16}|pm\/[A-Za-z0-9_-]{1,64}|rows\/[0-9a-f]{12}\/audit)$/.test(path)
+    ? /^\/v1\/(state|hedges|rows|watches|watches\/fired|book\/[A-Za-z0-9]{1,16}|pm\/[A-Za-z0-9_-]{1,64}|rows\/[0-9a-f]{12}\/audit)$/.test(path)
     : (method === "PUT" || method === "DELETE") && /^\/v1\/(rows|watches)\/[0-9a-f]{12}$/.test(path);
 
 export function drafts(rows: ReturnType<typeof rowStore>, agent: Agent | null) {

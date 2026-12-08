@@ -156,3 +156,50 @@ test("the owner reads every row's terms; the agent sees what it saw before", asy
   assert.equal(seen["000000000001"].units, 1);
   server.close();
 });
+
+const result = (change: object = {}) => ({ driver: "SOL treasury", market: "SOL", kind: "continuous", swing: -100, units: -2.0004, notional: 120, avgFill: 59.999, residual: 0, status: "ok", value: 7, target: { name: "Model!B2", value: 900 }, ...change });
+const upload = (drivers: object[], change: object = {}) => ({ asOf: Date.now(), shareValues: false, drivers, ...change });
+
+test("hedge results: only the owner publishes them, and model values are kept only if shared", async () => {
+  const { server, agent, user } = serve();
+  assert.equal((await agent("PUT", "/v1/hedges/sheet", upload([result()]))).status, 403);
+  assert.equal((await user("PUT", "/v1/hedges/sheet", upload([result()]))).body.stored, 1);
+  for (const who of [agent, user]) {
+    const [set] = (await who("GET", "/v1/hedges")).body.hedges;
+    assert.deepEqual([set.surface, set.drivers[0].units, "value" in set.drivers[0], "target" in set.drivers[0]], ["sheet", -2.0004, false, false]);
+  }
+  await user("PUT", "/v1/hedges/sheet", upload([result()], { shareValues: true }));
+  assert.deepEqual((await agent("GET", "/v1/hedges")).body.hedges[0].drivers[0].target, { name: "Model!B2", value: 900 });
+  for (const body of [upload([result({ extra: 1 })]), upload([result({ units: "2" })]), upload([result({ kind: "other" })]), upload([result()], { shareValues: "yes" }), upload(Array(251).fill(result())), upload([result()], { asOf: Date.now() + 3_600_000 })])
+    assert.equal((await user("PUT", "/v1/hedges/sheet", body)).status, 400);
+  assert.equal((await user("PUT", "/v1/hedges/slack", upload([]))).status, 404);
+  server.close();
+});
+
+test("a hedge is drafted only when it is current, tradable and not already waiting", async () => {
+  const { server, agent, user } = serve({ draftsPerDay: 10, maxNotionalUsd: 500 });
+  let n = 0;
+  const draft = (driver: string, change: object = {}) => agent("PUT", `/v1/rows/${String(++n).padStart(12, "0")}`, { hedge: { surface: "sheet", driver }, ...change });
+  const publish = (drivers: object[], change: object = {}) => user("PUT", "/v1/hedges/sheet", upload(drivers, change));
+
+  await publish([result()], { asOf: Date.now() - 11 * 60_000 });
+  assert.match((await draft("SOL treasury")).body.error, /older than 10 minutes/);
+  await publish([result({ driver: "stale", status: "stale: model changed" }), result({ driver: "binary", kind: "binary", market: "0.38" }), result({ driver: "zero", units: 0 }), result({ driver: "gold", market: "NOPE" }), result({ driver: "big", units: -100 })]);
+  for (const [driver, why] of [["stale", /stale: model changed/], ["binary", /binary/], ["zero", /nothing to trade/], ["gold", /not a listed market/], ["big", /over the agent limit/], ["missing", /no hedge result/]] as const)
+    assert.match((await draft(driver)).body.error, why, driver);
+
+  await publish([result()]);
+  const made = await draft("  sol   TREASURY ");
+  assert.equal(made.status, 200, made.body.error);
+  // sell, floored to the lot, limit 1% under the average fill, on the tick
+  assert.deepEqual([made.body.side, made.body.units, made.body.limitPrice, made.body.source], ["sell", 2, 59.39, "agent"]);
+  assert.equal(server.rows.get(made.body.id)!.mode, "sign");
+  assert.match((await draft("SOL treasury")).body.error, /already waiting/);
+  assert.deepEqual((await agent("DELETE", `/v1/rows/${made.body.id}`)).body, { deleted: true });
+  const again = await draft("SOL treasury", { slippagePct: 0, windowMinutes: 5 });
+  assert.equal(again.body.limitPrice, 59.99);
+  assert.equal(again.body.notAfter - again.body.notBefore >= 300_000, true);
+  for (const change of [{ slippagePct: 3 }, { windowMinutes: 4 }, { wallet }, { units: 9 }])
+    assert.equal((await draft("SOL treasury", change)).status, 400, JSON.stringify(change));
+  server.close();
+});

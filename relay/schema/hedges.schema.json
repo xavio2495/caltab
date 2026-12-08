@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hedge results: PUT /v1/hedges/<sheet|excel|notion>, GET /v1/hedges, and drafting from one",
+  "description": "PUT (RELAY_TOKEN only) takes $defs/set, replaces that surface's results and answers {stored}. value and target are kept only when shareValues is true. GET (both tokens) answers {hedges: [{surface, asOf, shareValues, drivers}]}. The agent token drafts from one with PUT /v1/rows/<new id> {hedge: {surface, driver}, windowMinutes?: 5..1440 (60), slippagePct?: 0..2 (1)}: refused unless status is \"ok\", asOf is under 10 minutes old, units are not zero, the market is a listed perp (not a binary driver) and no order from that surface and driver is still waiting. Driver names match without regard to case or repeated spaces.",
+  "$defs": {
+    "set": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asOf", "shareValues", "drivers"],
+      "properties": {
+        "asOf": { "type": "integer", "description": "Unix ms the results were computed" },
+        "shareValues": { "type": "boolean", "description": "The user's setting \"Share model values with my AI\"; off by default" },
+        "drivers": {
+          "type": "array",
+          "maxItems": 250,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["driver", "market", "kind", "status"],
+            "properties": {
+              "driver": { "type": "string" },
+              "market": { "type": "string", "description": "Phoenix symbol; for a binary driver the YES price as text" },
+              "kind": { "enum": ["binary", "continuous"] },
+              "swing": { "type": ["number", "null"] },
+              "units": { "type": ["number", "null"], "description": "+ buy, - sell" },
+              "notional": { "type": ["number", "null"] },
+              "avgFill": { "type": ["number", "null"] },
+              "residual": { "type": ["number", "null"] },
+              "status": { "type": "string", "description": "\"ok\" only when current" },
+              "value": { "type": ["number", "null"] },
+              "target": { "type": "object", "required": ["name", "value"], "properties": { "name": { "type": "string" }, "value": { "type": ["number", "null"] } } }
+            }
+          }
+        }
+      }
+    }
+  }
+}
