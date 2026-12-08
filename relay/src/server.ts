@@ -42,13 +42,14 @@ export function relay(
     // Seconds on the clock the order's time check reads. It trails wall time by a second or more.
     chainTime = null as null | (() => Promise<number>),
     odds = pmReader(),
+    icsFeedVersion = "1",
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
   const want = sha(`Bearer ${token}`);
   if (builder) address(builder); // refuse to start with a malformed code
   const rows = rowStore(db, linkSecret, publicUrl, bandPct);
-  const ics = icsFeed(linkSecret, publicUrl, rows.schedule);
+  const ics = icsFeed(linkSecret, publicUrl, rows.schedule, icsFeedVersion);
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
   const cached = (path: string, ms: number) => {
@@ -198,7 +199,7 @@ export function relay(
       return rows.put(row[1], body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
     }
     if (method !== "GET") throw new RowError(405, "method not allowed");
-    if (url.pathname === "/v1/ics") return { url: ics.url };
+    if (url.pathname === "/v1/ics") return { url: ics.url, note: ics.note };
     if (url.pathname === "/v1/rows") return { rows: rows.list() };
     const audited = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})\/audit$/);
     if (audited) return audit(audited[1]);
@@ -330,6 +331,7 @@ if (import.meta.main) {
     testVenue: venue,
     builder: process.env.PHOENIX_BUILDER_CODE || "",
     addinOrigin: process.env.ADDIN_ORIGIN || "",
+    icsFeedVersion: process.env.ICS_FEED_VERSION || "1",
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
     rpc,
     db: `${dir}/rows.db`,

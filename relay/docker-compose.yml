@@ -19,6 +19,8 @@ services:
       # prediction-market odds (read only): mainnet RPC unless set; a Jupiter key is optional
       PREDICT_RPC: ${PREDICT_RPC:-}
       JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+      # change it to retire the calendar feed address; row links keep working
+      ICS_FEED_VERSION: ${ICS_FEED_VERSION:-}
     volumes:
       - rows:/app/data
   # HTTPS with an automatic certificate: docker compose --profile https up -d
