@@ -31,7 +31,7 @@ const rowOf = (w: any): Cell[] => [
 const mine = (w: any) => JSON.stringify(parseWatch(rowOf(w)));
 
 /** The number a watch looks at, or null when there is none to judge. */
-async function reading(w: any, state: any, positions: any[], relay: Relay, now: number): Promise<number | null> {
+export async function reading(w: any, state: any, positions: any[], relay: Relay, now: number): Promise<number | null> {
   if (w.condition === "time") return now;
   if (w.condition.startsWith("price")) return state.markets[w.market]?.mark ?? null;
   if (w.condition.startsWith("funding")) return state.markets[w.market]?.fundingRatePct ?? null;
@@ -45,7 +45,7 @@ async function reading(w: any, state: any, positions: any[], relay: Relay, now: 
   return pm.status === "live" ? pm.yes : null;
 }
 
-const holds = (w: any, x: number) => (w.condition === "time" || w.condition.endsWith("above") ? x >= w.value : x <= w.value);
+export const holds = (w: any, x: number) => (w.condition === "time" || w.condition.endsWith("above") ? x >= w.value : x <= w.value);
 
 export async function watches(s: Sheets, relay: Relay, cal: Calendar | null, state: any, positions: any[], sheetUrl: string, now: number) {
   const tabs = (await s.meta()).sheets.map((x: any) => x.properties.title);

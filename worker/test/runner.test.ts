@@ -18,6 +18,13 @@ function world() {
     if (path.startsWith("/v1/state")) return { asOf: now, markets: { SOL: { mark: 58.8, index: 58.8, lotSize: 0.01, tickSizeUsd: 0.01, fundingRatePct: 0.001, nextFundingTime: now } }, account: { positions: [] } };
     if (path.startsWith("/v1/book/")) return book;
     if (path === "/v1/rows") return { rows: [...rows.values()] };
+    if (path === "/v1/watches") return { watches: [...watches.values()] };
+    if (path.startsWith("/v1/watches/")) {
+      const [, , , id, verb] = path.split("/");
+      if (verb === "fired") return watches.get(id);
+      if (method === "DELETE") return watches.delete(id);
+      return watches.set(id, { ...body, id }).get(id);
+    }
     if (path.endsWith("/audit")) return { memo: `caltab:${path.split("/")[3]}`, matches: true, order: rows.get(path.split("/")[3]) };
     if (method === "DELETE") return rows.delete(path.split("/")[3]);
     assert.equal(method, "PUT");
@@ -35,6 +42,10 @@ function world() {
   const notes: string[] = [];
   let shown!: Published;
   let memory = "";
+  const lines: any[] = [];
+  const watching: any[] = [];
+  const told = new Map<string, string>();
+  const watches = new Map<string, any>();
   // pages of the Orders database: those answered with an order, and those publish made
   const pages = new Set<string>();
   const surface: Surface = {
@@ -52,13 +63,16 @@ function world() {
     placements: async () => [...placements],
     clearPlacement: async (driver, note) => void (placements.delete(driver), notes.push(note)),
     publish: async (p) => void ((shown = p), p.orders.forEach((o) => pages.add(o.id))),
+    lines: async () => structuredClone(lines),
+    watches: async () => structuredClone(watching),
+    note: async (id, text) => void told.set(id, text),
     orderPages: async () => [...pages],
     memory: async () => memory,
     remember: async (v) => void (memory = v),
   };
   const events = new Map<string, any>();
   const cal = { list: async () => [...events.values()], put: async (e: any) => void events.set(e.id, e), remove: async (id: string) => events.delete(id) } as unknown as Calendar;
-  return { relay, surface, cal, rows, puts, intents, answers, notes, events, pages, shown: () => shown };
+  return { relay, surface, cal, rows, puts, intents, answers, notes, events, pages, lines, watching, told, watches, shown: () => shown };
 }
 
 test("from words and a model to pending orders on the relay, with no spreadsheet", async () => {
@@ -179,4 +193,39 @@ test("what could not be read this time is not published as empty", async () => {
   w.surface.settings = async () => Promise.reject(new Error("notion 502"));
   await runSurface(w.surface, w.relay, w.cal, now);
   assert.deepEqual([w.shown().hedges, w.shown().positions], [null, null]);
+});
+
+test("a recurring line and a repeating event each make one order per period", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  w.lines.push({ id: "L1", market: "SOL", action: "buy", amount: "$10", every: "daily", time: "10:30", window: 30, before: 60, limitPct: 1, mode: "sign", on: true });
+  const event = { id: "r1", summary: "Swap 10 USDC to SOL", start: { dateTime: "2026-12-08T10:40:00Z" }, end: { dateTime: "2026-12-08T11:40:00Z" }, recurrence: ["RRULE:FREQ=DAILY"] };
+  const written = new Map<string, any>([["r1", event]]);
+  Object.assign(w.cal, { written: async () => [...written.values()], exists: async (id: string) => written.has(id), change: async (id: string, body: any) => void Object.assign(written.get(id), body) });
+  for (const minute of [0, 1, 2, 90]) await runSurface(w.surface, w.relay, w.cal, now + minute * 60_000);
+  assert.deepEqual(w.puts.map((id) => [w.rows.get(id).units, new Date(w.rows.get(id).notBefore).toISOString().slice(11, 16)]).sort(), [[0.17, "10:30"], [0.17, "10:40"]]);
+  assert.match(w.told.get("L1")!, /^added for 2026-12-08 10:30/);
+  assert.match(written.get("r1").summary, /^\[REPEATS\] /);
+  // the next day: the open ones have ended, one new order each
+  for (const r of w.rows.values()) r.status = "missed";
+  await runSurface(w.surface, w.relay, w.cal, now + 86_400_000);
+  assert.equal(w.puts.length, 4);
+});
+
+test("watches are kept on the relay, fire once on becoming true, and go with their page", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  const alerts: string[] = [];
+  Object.assign(w.cal, { alert: async (key: string) => void alerts.push(key) });
+  w.watching.push({ id: "W1", market: "SOL", condition: "price_below", value: 60, cooldownMinutes: 5, paused: false });
+  await runSurface(w.surface, w.relay, w.cal, now);
+  await runSurface(w.surface, w.relay, w.cal, now + 60_000);
+  assert.equal(w.watches.size, 1);
+  assert.equal(alerts.length, 1);
+  assert.match(w.told.get("W1")!, /^fired 2026-12-08 10:00 UTC at 58\.8/);
+  w.watching.length = 0;
+  await runSurface(w.surface, w.relay, w.cal, now + 120_000);
+  assert.equal(w.watches.size, 0);
 });

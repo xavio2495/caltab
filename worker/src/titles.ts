@@ -123,7 +123,7 @@ function read(e: Written, now: number, markets: string[]) {
 const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 /** A daily or weekly event as the columns B to L of a recurring line. */
-function repeating(e: Written, now: number, markets: string[]): null | { fix: string } | { line: (string | number | boolean)[]; says: string } {
+export function repeating(e: Written, now: number, markets: string[]): null | { fix: string } | { line: (string | number | boolean)[]; says: string } {
   // the first occurrence may be past: the words are checked as if it were ahead
   const parsed = parseIntent(words(e.summary), { now, markets, window: { from: now + 600_000, to: now + 4_200_000 }, priceOptional: true });
   if ("ignore" in parsed) return null;

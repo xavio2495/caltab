@@ -2,7 +2,7 @@
 // reads the owner's input and shows results. Anyone else's words are never read as the owner's: an
 // item counts only if the owner wrote it last, or the worker did and its signed mark still matches.
 import type { Call } from "./notion.ts";
-import { ownerMark, type Answer, type Intent, type ModelCell, type Published, type Surface } from "./surface.ts";
+import { ownerMark, type Answer, type Intent, type ModelCell, type Published, type RecurringLine, type Surface, type WatchSpec } from "./surface.ts";
 
 const text = (content: string) => (content ? [{ text: { content: content.slice(0, 2000) } }] : []);
 const title = (v: string) => ({ title: text(v) });
@@ -40,6 +40,14 @@ const SCHEMA: Record<string, Record<string, object>> = {
   Positions: { ...NAME, Wallet: words, Subaccount: num, Size: num, Entry: num, Mark: num, "Unrealized PnL": num, Liquidation: num },
   Hedges: { ...NAME, Market: words, Swing: num, Units: num, Notional: num, "Average fill": num, Residual: num, Status: words, Place: { checkbox: {} }, "Row id": words },
   Audit: { ...NAME, Verdict: words, Tx: { url: {} }, Memo: words },
+  Recurring: {
+    ...NAME, Market: words, Action: options("reduce", "buy", "sell", "target"), Amount: words, Every: options("daily", "mon", "tue", "wed", "thu", "fri", "sat", "sun"), "Time UTC": words,
+    "Window minutes": num, "Create minutes before": num, "Limit %": num, Mode: options("sign", "presigned"), "Cap units": num, On: { checkbox: {} }, Status: words, Mark: words,
+  },
+  Watches: {
+    ...NAME, Market: words, Condition: options("price_above", "price_below", "funding_above", "funding_below", "liq_below", "pm_yes_above", "pm_yes_below", "time"),
+    Value: num, At: { date: {} }, Wallet: words, "Cooldown minutes": num, Paused: { checkbox: {} }, Note: words, Status: words, Mark: words,
+  },
   [ORDERS]: { Intent: { title: {} }, When: { date: {} }, Create: { checkbox: {} }, Readback: words, Status: words, "Row id": words, "Sign link": { url: {} }, "Tx URL": { url: {} }, Mark: words },
 };
 export type Databases = Record<string, string>; // title -> data source id
@@ -151,6 +159,20 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     return value;
   }
   const ticked = new Map<string, any>(); // hedge pages seen ticked by the last placements()
+  const items = new Map<string, { page: any; mark: string; theirs: string[] }>(); // lines and watches last read
+
+  /** The owner's pages of one database, each checked like a model cell. */
+  async function owned(database: string, properties: string[]) {
+    const out: { id: string; get: (name: string) => unknown }[] = [];
+    for (const page of await pages(database)) {
+      const values = properties.map((k) => plain(page.properties[k]) as string | number | null);
+      if (values.every((v) => v === null || v === "" || (v as unknown) === false)) continue;
+      const mark = await typed(database.toLowerCase(), page, values);
+      items.set(page.id, { page, mark, theirs: properties });
+      out.push({ id: page.id, get: (name) => plain(page.properties[name]) });
+    }
+    return out;
+  }
 
   /** Makes the database show exactly `rows`, keyed by `key`; only pages the worker made are removed. */
   async function mirror(name: string, rows: Record<string, object>[], key: (p: any) => string, remove = true) {
@@ -206,6 +228,36 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         });
       }
       return list;
+    },
+
+    async lines() {
+      const fields = ["Market", "Action", "Amount", "Every", "Time UTC", "Window minutes", "Create minutes before", "Limit %", "Mode", "Cap units", "On"];
+      return (await owned("Recurring", fields)).map(({ id, get }): RecurringLine => {
+        const amount = String(get("Amount") ?? "").trim();
+        const cap = get("Cap units");
+        return {
+          id, market: String(get("Market") ?? ""), action: String(get("Action") ?? ""), amount: amount.startsWith("$") || !amount ? amount : Number(amount), every: String(get("Every") ?? ""),
+          time: String(get("Time UTC") ?? ""), window: get("Window minutes") as number, before: get("Create minutes before") as number, limitPct: get("Limit %") as number,
+          mode: String(get("Mode") ?? ""), ...(typeof cap === "number" && { cap }), on: get("On") === true,
+        };
+      });
+    },
+
+    async watches() {
+      const fields = ["Market", "Condition", "Value", "At", "Wallet", "Cooldown minutes", "Paused", "Note"];
+      return (await owned("Watches", fields)).map(({ id, get }): WatchSpec => {
+        const condition = String(get("Condition") ?? "");
+        const [wallet, note] = [String(get("Wallet") ?? "").trim(), String(get("Note") ?? "")];
+        return {
+          id, market: String(get("Market") ?? "").trim(), condition, value: condition === "time" ? Number(String(get("At") ?? "").split("/")[0]) : (get("Value") as number),
+          cooldownMinutes: get("Cooldown minutes") as number, paused: get("Paused") === true, ...(wallet && { wallet }), ...(note && { note }),
+        };
+      });
+    },
+
+    async note(itemId: string, value: string) {
+      const item = items.get(itemId);
+      if (item) await change(item.page, { Status: rich(value), Mark: rich(item.mark) }, item.theirs);
     },
 
     async orderPages() {

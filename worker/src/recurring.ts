@@ -64,6 +64,12 @@ export function sizeOrder(action: string, amount: number, position: number, lot:
   return units ? { side: delta > 0 ? "buy" : "sell", units } : null;
 }
 
+/** A past-the-mark limit on the tick, rounded back toward the mark so it stays inside the band. */
+export function limitPast(side: string, mark: number, pct: number, tick: number) {
+  const buy = side === "buy";
+  return Number(((buy ? Math.floor : Math.ceil)((mark * (1 + ((buy ? 1 : -1) * pct) / 100)) / tick) * tick).toFixed(8));
+}
+
 /** Orders go to testnet, so they are sized from testnet positions, whatever the sheet shows. */
 export function testnetPositions(relay: Relay, wallet: string, network: string, state: any) {
   let testnet: Promise<any> | null = network === "testnet" ? Promise.resolve(state.account) : null;
@@ -160,11 +166,9 @@ export async function recurring(s: Sheets, relay: Relay, wallet: string, network
       }
       const slot = rows.findIndex((o) => !o[1]);
       if (slot < 0) throw new Error("Orders tab is full");
-      const buy = order.side === "buy";
-      // past the mark in the order's direction, rounded back toward it so it stays inside the band
-      const limit = (buy ? Math.floor : Math.ceil)((m.mark * (1 + ((buy ? 1 : -1) * l.limitPct) / 100)) / m.tickSizeUsd) * m.tickSizeUsd;
+      const limit = limitPast(order.side, m.mark, l.limitPct, m.tickSizeUsd);
       const added: Cell[] = [
-        next, l.market, order.side, order.units, Number(limit.toFixed(8)), serial(when), serial(when + l.window * MINUTE),
+        next, l.market, order.side, order.units, limit, serial(when), serial(when + l.window * MINUTE),
         l.mode, l.action === "reduce", l.cap as Cell,
         // the status and estimate columns of whatever held this slot before
         "", "", "", "", "", "", "", "", "", id,

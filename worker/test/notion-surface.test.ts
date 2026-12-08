@@ -72,10 +72,10 @@ async function start() {
 
 test("setup makes the databases once and keeps the orders database it finds", async () => {
   const w = await start();
-  assert.deepEqual(w.databases.map((d) => d.title), ["Settings", "Model", "Markets", "Positions", "Hedges", "Audit", "Caltab orders"]);
+  assert.deepEqual(w.databases.map((d) => d.title), ["Settings", "Model", "Markets", "Positions", "Hedges", "Audit", "Recurring", "Watches", "Caltab orders"]);
   delete w.named("Caltab orders").properties.Mark;
   assert.deepEqual(await setupNotion(w.call, "page", SECRET), w.sources);
-  assert.equal(w.databases.length, 7);
+  assert.equal(w.databases.length, 9);
   assert.ok(w.named("Caltab orders").properties.Mark);
   assert.equal(w.rows("Settings").length, 2);
   assert.deepEqual(await w.surface.settings(), { wallets: [], positions: "testnet" });
@@ -238,4 +238,19 @@ test("a renamed \"Row id\" column withdraws nothing, adds no pages and says why,
   assert.equal(w.rows("Caltab orders").length, 1);
   const status = w.rows("Settings").find((p) => textOf(p.properties.Name) === "Status")!;
   assert.match(textOf(status.properties.Value), /"Row id" column .* missing or renamed/);
+});
+
+test("recurring lines and watches are read only as the owner wrote them, and notes keep them theirs", async () => {
+  const w = await start();
+  const text = (v: string) => ({ rich_text: [{ plain_text: v }] });
+  const line = w.type("Recurring", { Name: words("weekly"), Market: text("SOL"), Action: { select: { name: "buy" } }, Amount: text("$10"), Every: { select: { name: "sun" } }, "Time UTC": text("06:00"), "Window minutes": { number: 60 }, "Create minutes before": { number: 60 }, "Limit %": { number: 1 }, Mode: { select: { name: "sign" } }, On: { checkbox: true } });
+  w.type("Watches", { Name: words("dip"), Market: text("SOL"), Condition: { select: { name: "price_below" } }, Value: { number: 58 }, "Cooldown minutes": { number: 10 } });
+  const [l] = await w.surface.lines();
+  assert.deepEqual([l.market, l.action, l.amount, l.every, l.time, l.on], ["SOL", "buy", "$10", "sun", "06:00", true]);
+  const [watch] = await w.surface.watches();
+  assert.deepEqual([watch.condition, watch.value, watch.cooldownMinutes, watch.paused], ["price_below", 58, 10, false]);
+  await w.surface.note(l.id, "added");
+  assert.equal((await w.surface.lines()).length, 1, "our note leaves it the owner's");
+  w.edit(w.rows("Recurring")[0] ?? line, { Amount: text("$999") }, "stranger");
+  await assert.rejects(w.surface.lines(), /someone else/);
 });
