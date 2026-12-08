@@ -2,10 +2,11 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { LAYOUT as L } from "../template/template.ts";
-import { annotated, mirror, tagFor, type Action, type Calendar } from "./calendar.ts";
-import { ApiError, type Cell, type Sheets } from "./google.ts";
+import { annotated, mirror, tagFor, type Calendar } from "./calendar.ts";
+import type { Cell, Sheets } from "./google.ts";
+import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay } from "./orders-core.ts";
 
-export type Relay = (path: string, method?: string, body?: unknown) => Promise<any>;
+export { RAN, safeLink, type Relay } from "./orders-core.ts";
 
 const ms = (serial: number) => Math.round((serial - 25_569) * 86_400) * 1000;
 const serial = (t: number) => t / 86_400_000 + 25_569;
@@ -25,30 +26,10 @@ export function fillEstimate(r: Cell[], mark: number | null | undefined, now: nu
   return band < 0 || !rates ? "" : rates[1][band];
 }
 
-/** A link from the relay, or nothing: only https (or this computer) goes into the sheet and calendar. */
-export function safeLink(link: unknown) {
-  try {
-    const url = new URL(String(link));
-    return url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "localhost") ? url.href : "";
-  } catch {
-    return "";
-  }
-}
-
-export const RAN = "ran on chain, fill not read";
-
-/** A relay row as the sheet shows it: safe links, and a run without a read fill said as such. */
-function checked(state: any) {
-  const ran = state.ran === true && state.status !== "filled";
-  // with no fill to link to, the account that only a run of this order creates
-  const account = ran && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(state.account) ? `https://explorer.solana.com/address/${state.account}?cluster=devnet` : "";
-  return { ...state, status: ran ? RAN : state.status, link: safeLink(state.link), receipt: account || safeLink(state.fill?.url) };
-}
-
 export const TAP_LABEL = "tap (quick button)";
 
 /** The relay row for one sheet row, or the reason it cannot be one. */
-export function parse(r: Cell[], wallet: string) {
+export function parse(r: Cell[], wallet: string): OrderBody | string {
   const [, market, side, units, limitPrice, from, to, mode, reduceOnly, cap] = r;
   if (!wallet) return "set the wallet in Settings";
   if (side !== "buy" && side !== "sell") return "side must be buy or sell";
@@ -73,8 +54,8 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   const [rows, stored] = await s.get([L.orderStatus, L.known]);
   for (let i = 0; i < rows.length; i++) rows[i] ??= [];
   // what the relay last accepted from this sheet, by row id; only these are ever deleted
-  const known: Record<string, any> = JSON.parse(String(stored[0]?.[0] || "{}"));
-  const states = new Map<string, any>((await relay("/v1/rows")).rows.map((x: any) => [x.id, checked(x)]));
+  const known: Known = JSON.parse(String(stored[0]?.[0] || "{}"));
+  const states = await relayRows(relay);
 
   // orders drafted by the owner's AI exist only on the relay until they are written here
   const here = new Set(rows.filter((r) => r[1]).map((r) => String(r[0])));
@@ -115,78 +96,43 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   // ids are saved before the relay hears of them, so a crash cannot duplicate an order
   await s.set([[L.orderIds, ids.map((id) => [id])]]);
 
-  // A row the sheet saw signed or finished, that this relay does not know (another relay, or a
-  // lost database). Putting it again would offer the same order for signing twice.
-  const lost = (i: number) => !states.has(ids[i]) && String(rows[i]?.[0]) === ids[i] && ["signed", "sent", "filled", "missed", "cancelled", RAN].includes(String(rows[i]?.[10]));
+  const lost = (i: number) => String(rows[i]?.[0]) === ids[i] && isLost(states, ids[i], rows[i]?.[10]);
 
   const out: Cell[][] = [];
   for (const [i, id] of ids.entries()) {
-    let problem = "";
-    let held = false;
-    if (id && lost(i)) {
+    if (!id) {
+      out.push(Array(8).fill(""));
+      continue;
+    }
+    if (lost(i)) {
       const kept = Array.from({ length: 8 }, (_, j) => rows[i][10 + j] ?? "");
       kept[1] = "unknown to this relay";
       kept[2] = shown(i, String(kept[2]));
       out.push(kept);
       continue;
     }
-    if (id) {
-      // an order stays with the wallet it was made for, whatever Settings lists first now
-      const body = parse(rows[i], known[id]?.wallet ?? wallet);
-      if (typeof body === "string") problem = body;
-      else if (!states.has(id) || JSON.stringify(body) !== JSON.stringify(known[id])) {
-        try {
-          states.set(id, checked(await relay(`/v1/rows/${id}`, "PUT", body)));
-          known[id] = body;
-        } catch (e) {
-          const { status, message } = e as ApiError;
-          if (status !== 400 && status !== 409) throw e;
-          // the relay's own words: signed already, just offered for signing, or holding a deposit
-          problem = message;
-          held = status === 409;
-        }
-      }
-      // the relay may still hold an earlier version, which stays signable
-      if (problem && known[id] && states.has(id)) problem += " (the relay still holds the previous version)";
-    }
-    const state = states.get(id);
+    // an order stays with the wallet it was made for, whatever Settings lists first now
+    const { status, problem, state } = await offer(relay, states, known, id, parse(rows[i], known[id]?.wallet ?? wallet));
     const f = state?.fill;
-    out.push([
-      // a row the relay holds on to keeps its status; "refused" would let another relay take it as new
-      problem && !(held && state) && (!state || state.status === "pending") ? "refused" : (state?.status ?? ""), problem, shown(i, state?.link ?? ""),
-      f?.price ?? "", f?.units ?? "", f?.fee ?? "", state?.receipt ?? "", f ? serial(f.time) : "",
-    ]);
+    out.push([status, problem, shown(i, state?.link ?? ""), f?.price ?? "", f?.units ?? "", f?.fee ?? "", state?.receipt ?? "", f ? serial(f.time) : ""]);
   }
 
-  const kept: string[] = [];
-  for (const id of Object.keys(known)) {
-    if (seen.has(id)) continue;
-    try {
-      if (states.has(id)) await relay(`/v1/rows/${id}`, "DELETE");
-      states.delete(id);
-      delete known[id];
-    } catch (e) {
-      // the relay keeps it (signed, just offered, or holding a deposit): keep its event and ask again next tick
-      if ((e as ApiError).status !== 409) throw e;
-      kept.push(`order ${id} was removed here but the relay still holds it: ${(e as ApiError).message} (${states.get(id)?.link ?? "no link"})`);
-    }
-  }
+  const kept = (await withdraw(relay, states, known, seen)).map(
+    (h) => `order ${h.id} was removed here but the relay still holds it: ${h.reason}${hideLinks ? "" : ` (${h.link || "no link"})`}`,
+  );
   const estimates = ids.map((id, i) => {
-    const open = id && !["sent", "filled", "missed", "cancelled", RAN].includes(states.get(id)?.status);
+    const open = id && !FINISHED.includes(states.get(id)?.status);
     return [open ? fillEstimate(rows[i], markets[String(rows[i][1])]?.mark, Date.now()) : ""];
   });
   // what the relay accepted is remembered even if the rows have moved meanwhile
-  await s.set([[L.known, [[JSON.stringify(known)]]], [L.held, [[hideLinks ? kept.join("; ").replace(/ \([^()]*\)(?=;|$)/g, "") : kept.join("; ")]]]]);
+  await s.set([[L.known, [[JSON.stringify(known)]]], [L.held, [[kept.join("; ")]]]]);
   if (await moved(Array.from({ length: rows.length }, (_, i) => ids[i] ?? ""))) return;
   await s.set([[L.orderStates, out], [L.estimates, estimates],
     // a slot with no order forgets which recurring line filled it
     [L.orderLines, ids.map((id, i) => [id ? (rows[i]?.[19] ?? "") : ""])]]);
 
   if (!cal) return;
-  const actions: Action[] = Object.entries(known).flatMap(([id, body]) => {
-    const state = states.get(id);
-    return state ? [{ id, status: state.status, link: state.link, receipt: state.receipt || undefined, notBefore: body.notBefore, notAfter: body.notAfter }] : [];
-  });
+  const actions = actionsFor(states, known);
   // an order written as a calendar event lives on that event, not on a second one
   const from = new Map(ids.flatMap((id, i) => (String(rows[i]?.[19] ?? "").startsWith("calendar:") ? [[id, String(rows[i][19]).slice(9)] as const] : [])));
   // the events of finished orders this relay does not know stay as they are
