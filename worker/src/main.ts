@@ -4,7 +4,7 @@ import { paste } from "../template/template.ts";
 import { calendar } from "./calendar.ts";
 import { sheets } from "./google.ts";
 import { notion } from "./notion.ts";
-import { setup } from "./setup.ts";
+import { ensure, setup } from "./setup.ts";
 import { relayClient } from "./relay.ts";
 import { tick } from "./sync.ts";
 
@@ -21,8 +21,10 @@ if (process.argv[2] === "functions") {
 
 const sheet = sheets(need("CALTAB_SHEET_ID"));
 
-if (process.argv[2] === "setup") await setup(sheet);
-else {
+if (process.argv[2] === "setup") {
+  await setup(sheet);
+  console.log(`Named functions (Data > Named functions > Add new function), once per template:\n\n${paste()}`);
+} else {
   const relay = relayClient(need("RELAY_URL"), need("RELAY_TOKEN"));
   const sheetUrl = `https://docs.google.com/spreadsheets/d/${need("CALTAB_SHEET_ID")}`;
   const { NOTION_TOKEN, NOTION_DATA_SOURCE_ID, NOTION_OWNER_ID } = process.env;
@@ -30,7 +32,7 @@ else {
   // set HIDE_ROW_LINKS=1 for a sheet that others can view
   const hide = process.env.HIDE_ROW_LINKS === "1";
   const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID, need("CALTAB_SHEET_ID"), undefined, process.env.CALTAB_OWNER_EMAIL) : null;
-  if (process.argv[2] === "once") await tick(sheet, relay, cal, hide, sheetUrl, pages);
+  if (process.argv[2] === "once") await ensure(sheet), await tick(sheet, relay, cal, hide, sheetUrl, pages);
   else {
     // Ticks must not overlap: two at once would flip the same driver cell.
     // Run with one instance only.
@@ -40,6 +42,8 @@ else {
       if (running) return res.writeHead(409).end();
       running = true;
       try {
+        // a sheet just shared, or left by an older worker, is set up first
+        await ensure(sheet);
         await tick(sheet, relay, cal, hide, sheetUrl, pages);
         res.writeHead(204).end();
       } catch (e) {

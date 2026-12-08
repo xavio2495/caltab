@@ -42,14 +42,13 @@ test("a stopped worker shows: the sheet recalculates each minute and the risk ta
   const s: any = {
     meta: async () => ({ sheets: tabs }),
     set: async () => {},
+    get: async (ranges: string[]) => ranges.map(() => []),
     update: async (requests: any[]) => {
       sent.push(...requests);
-      tabs = requests.filter((r) => r.addSheet).map((r, i) => ({ properties: { ...r.addSheet.properties, sheetId: i } })).concat(tabs);
+      tabs = tabs.concat(requests.filter((r) => r.addSheet).map((r, i) => ({ properties: { ...r.addSheet.properties, sheetId: i + tabs.length } })));
     },
   };
-  const log = console.log;
-  console.log = () => {};
-  await setup(s).finally(() => (console.log = log));
+  await setup(s);
   assert.equal(sent[0].updateSpreadsheetProperties.properties.autoRecalc, "MINUTE");
   assert.ok(sent.some((r) => r.addConditionalFormatRule?.rule.booleanRule.format.textFormat?.strikethrough));
 });
