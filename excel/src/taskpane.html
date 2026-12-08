@@ -2,6 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://appsforoffice.microsoft.com https://ajax.aspnetcdn.com; connect-src https: http://localhost:* http://127.0.0.1:*; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Caltab</title>
 <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
 <style>
@@ -16,10 +17,12 @@
 <input id="url" type="url" placeholder="https://relay.example.com" autocomplete="off">
 <label for="token">Relay token</label>
 <input id="token" type="password" autocomplete="off">
-<button id="save">Save and connect</button>
+<button id="save">Save</button>
+<button id="connect">Connect this workbook</button>
 <button id="setup">Create tabs</button>
 <button id="run">Run sensitivities</button>
 <p id="status" role="status"></p>
+<p>A connected workbook can place, change and remove orders on your relay. Connect only a workbook you trust.</p>
 <p>Prices and orders stay in step while Excel is open. Put your wallet's public key in Settings!B1. You sign each order in your own wallet.</p>
 <p>Keep one runner per workbook: do not open it in two places with this pane at once, or recurring lines may be handled twice.</p>
 <p>Formulas: <code>=CALTAB.PERP_PRICE("SOL")</code>, and the same prefix for PERP_QUOTE, FUNDING, POSITIONS, LIQ_DISTANCE, HEDGE and PM. PM shows odds only (yes, no, status, question, time, source; yes and no are empty unless live or resolved) for a PREDICT market address or a Jupiter market id.</p>
