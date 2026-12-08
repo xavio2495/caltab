@@ -61,6 +61,19 @@ export function sizeOrder(action: string, amount: number, position: number, lot:
   return units ? { side: delta > 0 ? "buy" : "sell", units } : null;
 }
 
+/** Orders go to testnet, so they are sized from testnet positions, whatever the sheet shows. */
+export function testnetPositions(relay: Relay, wallet: string, network: string, state: any) {
+  let testnet: Promise<any> | null = network === "testnet" ? Promise.resolve(state.account) : null;
+  return async (market: string) => {
+    testnet ??= relay(`/v1/state?network=testnet&wallet=${encodeURIComponent(wallet)}`).then((x) => x.account);
+    const account = await testnet;
+    if (!account) throw new Error("no testnet positions yet");
+    const held = account.positions.filter((p: any) => p.market === market);
+    if (held.some((p: any) => typeof p.size !== "number")) throw new Error(`the size of the ${market} position is unknown`);
+    return held.reduce((sum: number, p: any) => sum + p.size, 0) as number;
+  };
+}
+
 /** `state` is the tick's state of the first wallet, read from `network`. */
 export async function recurring(s: Sheets, relay: Relay, wallet: string, network: string, state: any, now: number) {
   const tabs = (await s.meta()).sheets.map((x: any) => x.properties.title);
@@ -70,16 +83,7 @@ export async function recurring(s: Sheets, relay: Relay, wallet: string, network
   const known: Record<string, unknown> = JSON.parse(String(stored[0]?.[0] || "{}"));
   const rows = Array.from({ length: 100 }, (_, i) => orders[i] ?? []);
 
-  // orders go to testnet, so they are sized from testnet positions, whatever the sheet shows
-  let testnet: Promise<any> | null = network === "testnet" ? Promise.resolve(state.account) : null;
-  async function position(market: string) {
-    testnet ??= relay(`/v1/state?network=testnet&wallet=${encodeURIComponent(wallet)}`).then((x) => x.account);
-    const account = await testnet;
-    if (!account) throw new Error("no testnet positions yet");
-    const held = account.positions.filter((p: any) => p.market === market);
-    if (held.some((p: any) => typeof p.size !== "number")) throw new Error(`the size of the ${market} position is unknown`);
-    return held.reduce((sum: number, p: any) => sum + p.size, 0) as number;
-  }
+  const position = testnetPositions(relay, wallet, network, state);
 
   // line ids are saved before any order id is derived from them
   const seen = new Set<string>();

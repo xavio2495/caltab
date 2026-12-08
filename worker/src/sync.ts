@@ -6,12 +6,13 @@ import { fill, size, type Level } from "./hedge.ts";
 import { audit } from "./audit.ts";
 import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
+import { intents } from "./intents.ts";
 import { odds } from "./odds.ts";
 import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
-const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds"]);
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents"]);
 // sheet names are not case sensitive
 const managed = new Set([...MANAGED].map((t) => t.toLowerCase()));
 
@@ -145,6 +146,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
 
   await placeHedges(s, state.markets, Date.now());
   await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());
+  await intents(s, relay, wallets[0] ?? "", network, state, Date.now());
   await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
   await audit(s, relay, state.markets);
   await odds(s, relay);
