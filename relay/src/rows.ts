@@ -80,7 +80,7 @@ export function rowStore(file: string, linkSecret: string, publicUrl: string, ba
     schedule: () =>
       (db.prepare("SELECT body FROM rows ORDER BY id").all() as { body: string }[]).map((x) => {
         const r = JSON.parse(x.body) as Stored;
-        return { ...view(r), notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000 };
+        return { ...view(r), ...terms(r) };
       }),
 
     put(id: string, body: any, venue: Venue, mark: (market: string) => number, source?: "agent", own = false) {
