@@ -72,7 +72,7 @@ test("marks are recorded for the charts only where setup made a Dashboard, oldes
 });
 
 test("a user's own tab with one of our names stops setup before anything is written", async () => {
-  for (const tab of ["Dashboard", "Orders", "Risk"]) {
+  for (const tab of ["Dashboard", "Orders", "Risk", "Policy"]) {
     const w = sheet({ [`${tab}!B2`]: "my numbers" }, ["Sheet1", tab]);
     await assert.rejects(ensure(w.m.sheets), new RegExp(`own tab called "${tab}"`));
     assert.equal(w.batches.length, 0);
@@ -134,4 +134,24 @@ test("Inter is set on Caltab's tabs and charts, after every other format", async
   assert.ok(requests.indexOf(fonts[0]) > requests.findLastIndex((r) => r.repeatCell && !fonts.includes(r)));
   const charts = requests.filter((r) => r.addChart);
   assert.ok(charts.length > 0 && charts.every((r) => r.addChart.chart.spec.fontName === "Inter"));
+});
+
+test("a user's own limits table headed \"market\" is still refused", async () => {
+  const w = sheet({ "Policy!A1": "market", "Policy!B1": "owner" }, ["Sheet1", "Policy"]);
+  await assert.rejects(ensure(w.m.sheets), /own tab called "Policy"/);
+  assert.equal(w.batches.length, 0);
+});
+
+test("a Policy write that fails does not stop the rest of the refresh", async () => {
+  const w = sheet();
+  await setup(w.m.sheets);
+  const set = w.m.sheets.set;
+  w.m.sheets.set = async (data, input) => {
+    if (data.some(([range]) => range.startsWith("Policy!"))) throw new Error("refused");
+    return set(data, input);
+  };
+  const asked: string[] = [];
+  const relay = async (path: string) => (asked.push(path), path === "/v1/policy" ? { policy: {}, today: { day: "d", totalUsd: 0, markets: {} } } : path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : { asOf: 1, markets: {}, account: null });
+  await tick(w.m.sheets, relay);
+  assert.ok(asked.indexOf("/v1/watches") > asked.indexOf("/v1/policy"));
 });

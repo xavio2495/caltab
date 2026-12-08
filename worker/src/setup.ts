@@ -26,7 +26,8 @@ export async function checkOurs(s: Sheets, existing: string[]) {
   const grids = await s.get(named.map((t) => `'${t}'!A1:Z200`), "FORMULA");
   named.forEach((tab, i) => {
     const first = String(grids[i][0]?.[0] ?? "");
-    const ours = tab === "Settings" ? first.startsWith("Wallet") : first === FIRST_CELL.get(tab);
+    // "market" alone is a likely heading of a user's own limits table, so Policy checks its second one too
+    const ours = tab === "Settings" ? first.startsWith("Wallet") : first === FIRST_CELL.get(tab) && (tab !== "Policy" || grids[i][0]?.[1] === "per order limit USD");
     if (!ours && grids[i].some((row) => row.some((v) => v !== ""))) {
       throw new Error(`the sheet already has its own tab called "${tab}": rename it and Caltab will set up`);
     }

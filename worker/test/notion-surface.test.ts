@@ -286,11 +286,11 @@ test("a column renamed while running is picked up at once, not refused for ever"
   assert.equal((await w.surface.model())[0].value, 1);
 });
 
-test("the Policy database shows each limit, and is left alone when the limits cannot be read", async () => {
+test("the Policy database shows each limit, and is blanked when the limits cannot be read", async () => {
   const w = await start();
   const line = { market: "SOL", perOrderUsd: null, perDayUsd: 100, usedUsd: 40, leftUsd: 60 };
   const state = { asOf: 0, status: "", model: [], markets: [], positions: [], hedges: [], orders: [], audit: [] };
   await w.surface.publish({ ...state, policy: [line] });
   await w.surface.publish({ ...state, policy: null });
-  assert.deepEqual(w.rows("Policy").map((p: any) => [p.properties["Per day USD"].number, p.properties["Left today USD"].number]), [[100, 60]]);
+  assert.deepEqual(w.rows("Policy").map((p: any) => [p.properties["Per day USD"].number, p.properties["Left today USD"].number]), [[null, null]]);
 });

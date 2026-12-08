@@ -139,7 +139,7 @@ export type Published = {
   hedges: HedgeResult[] | null;
   orders: OrderView[];
   audit: AuditLine[];
-  /** null when the limits could not be read: leave what is shown */
+  /** null when the limits could not be read: blank the numbers shown */
   policy?: import("./policy.ts").PolicyLine[] | null;
 };
 

@@ -7,12 +7,13 @@ export type PolicyLine = { market: string; perOrderUsd: number | null; perDayUsd
 
 export async function policyLines(relay: Relay) {
   const { policy, today } = await relay("/v1/policy");
-  const line = (market: string, limit: any, usedUsd: number): PolicyLine => ({
-    market, usedUsd,
-    perOrderUsd: limit?.perOrderUsd ?? null,
-    perDayUsd: limit?.perDayUsd ?? null,
-    leftUsd: limit?.perDayUsd === undefined ? null : Math.max(0, Math.round((limit.perDayUsd - usedUsd) * 100) / 100),
-  });
+  const left = (max: number | undefined, used: number) => (max === undefined ? Infinity : Math.max(0, Math.round((max - used) * 100) / 100));
+  const overall = left(policy.perDayUsd, today.totalUsd);
+  // what can still be ordered: the limit over all markets can bind before a market's own
+  const line = (market: string, limit: any, usedUsd: number): PolicyLine => {
+    const remaining = Math.min(overall, left(limit?.perDayUsd, usedUsd));
+    return { market, usedUsd, perOrderUsd: limit?.perOrderUsd ?? null, perDayUsd: limit?.perDayUsd ?? null, leftUsd: remaining === Infinity ? null : remaining };
+  };
   const markets = [...new Set([...Object.keys(policy.markets ?? {}), ...Object.keys(today.markets)])].sort();
   return {
     day: String(today.day),
@@ -22,6 +23,9 @@ export async function policyLines(relay: Relay) {
 
 export async function policyTab(s: Sheets, relay: Relay) {
   if (!(await s.meta()).sheets.some((x: any) => x.properties.title === "Policy")) return;
+  // Excel has no setup guard for this tab: only one with our headings is written
+  const [head] = await s.get(["Policy!A1:B1"]);
+  if (head[0]?.[1] !== "per order limit USD") return;
   const blank = Array.from({ length: 101 }, () => ["", "", "", "", ""] as Cell[]);
   try {
     const { day, lines } = await policyLines(relay);

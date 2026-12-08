@@ -25,7 +25,7 @@ test("each market's limit is shown beside today's use; unlimited stays empty", a
   const { lines } = await policyLines(async () => answer);
   assert.deepEqual(lines.map((l) => [l.market, l.perOrderUsd, l.perDayUsd, l.usedUsd, l.leftUsd]), [
     ["all markets", null, 500, 180, 320],
-    ["BTC", null, null, 60, null],
+    ["BTC", null, null, 60, 320],
     ["SOL", 200, 100, 120, 0],
   ]);
 });
@@ -34,9 +34,24 @@ test("limits that cannot be read leave no old numbers, and do not fail the refre
   const written: [string, Cell[][]][] = [];
   const s = {
     meta: async () => ({ sheets: [{ properties: { title: "Policy" } }] }),
+    get: async () => [[["market", "per order limit USD"]]],
     set: async (data: [string, Cell[][]][]) => void written.push(...data),
   } as unknown as Sheets;
   await policyTab(s, async () => Promise.reject(Object.assign(new Error("no such path"), { status: 404 })));
   assert.ok(written[0][1].every((r) => r.every((v) => v === "")));
   assert.equal(written[1][1][0][0], "this relay has no treasury limits");
+});
+
+test("what is left of a market never exceeds what is left over all markets", async () => {
+  const { lines } = await policyLines(async () => ({ policy: { perDayUsd: 200, markets: { SOL: { perDayUsd: 100 } } }, today: { day: "d", totalUsd: 150, markets: { SOL: 20 } } }));
+  assert.deepEqual(lines.map((l) => l.leftUsd), [50, 50]);
+});
+
+test("a tab called Policy without our headings is never written", async () => {
+  const s = {
+    meta: async () => ({ sheets: [{ properties: { title: "Policy" } }] }),
+    get: async () => [[["market", "owner"]]],
+    set: async () => assert.fail("written"),
+  } as unknown as Sheets;
+  await policyTab(s, async () => answer);
 });

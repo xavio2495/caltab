@@ -196,7 +196,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   if (pages) await notionIntents(s, relay, pages, wallets[0] ?? "", network, state, Date.now()).catch((e) => console.error(e.message));
   await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
   // after the orders, so what they take is counted
-  await policyTab(s, relay);
+  await policyTab(s, relay).catch((e) => console.error(e.message));
   await audit(s, relay, state.markets);
   await odds(s, relay);
   await watches(s, relay, cal, state, positions, sheetUrl, Date.now());

@@ -376,6 +376,9 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         state.policy.map((l) => ({ Name: title(l.market), "Per order USD": number(l.perOrderUsd), "Per day USD": number(l.perDayUsd), "Used today USD": number(l.usedUsd), "Left today USD": number(l.leftUsd) })),
         (p) => str(p.Name),
       );
+      // limits that could not be read leave no old numbers standing
+      else if (state.policy === null) for (const page of await pages("Policy"))
+        if (page.created_by?.id === (await bot())) await change(page, { "Per order USD": number(null), "Per day USD": number(null), "Used today USD": number(null), "Left today USD": number(null) });
       await mirror("Audit", state.audit.map((a) => ({ Name: title(a.id), Verdict: rich(a.verdict), Tx: url(a.tx), Memo: rich(a.memo) })), (p) => str(p.Name));
 
       // order statuses last, so they never run ahead of what is shown beside them
