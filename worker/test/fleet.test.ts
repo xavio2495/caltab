@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, publicEncrypt, constants } from "node:crypto";
 import { test } from "node:test";
 import { intentId } from "../src/intents.ts";
-import { fleet, openBox, shown, type Connection, type Deps } from "../src/fleet.ts";
+import { fleet, kept, openBox, shown, type Connection, type Deps } from "../src/fleet.ts";
 import { ApiError, type Sheets } from "../src/google.ts";
 
 const CODE = "ABCD2345";
@@ -139,4 +139,16 @@ test("once a minute's Google calls are spent, further sheets wait for the next m
   now += 61_000;
   await w.run();
   assert.ok(ran.length > first);
+});
+
+test("a connection's Notion databases are looked up once, and again after a failure", async () => {
+  const store = new Map<string, number>();
+  let made = 0;
+  const run = (fail: boolean) => kept(store, "c", async () => ++made, async () => (fail ? Promise.reject(new Error("gone")) : undefined));
+  await run(false);
+  await run(false);
+  assert.equal(made, 1);
+  await assert.rejects(run(true));
+  await run(false);
+  assert.equal(made, 2);
 });

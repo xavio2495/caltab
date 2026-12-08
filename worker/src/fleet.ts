@@ -216,8 +216,22 @@ export const openBox = (box: string, privateKey: string) =>
 /** The dashboard's settings; unreadable means the defaults: testnet, nothing shared. */
 export const prefsOf = (relay: Relay): Promise<Prefs | undefined> => relay("/v1/settings").catch(() => undefined);
 
+/** Uses what was made for `key` before, and forgets it when the use fails: it may no longer be true. */
+export async function kept<T>(store: Map<string, T>, key: string, make: () => Promise<T>, use: (value: T) => Promise<void>) {
+  let value = store.get(key);
+  if (value === undefined) store.set(key, (value = await make()));
+  try {
+    await use(value);
+  } catch (e) {
+    store.delete(key);
+    throw e;
+  }
+}
+
 export function realDeps(relayUrl: string, token: string, boxKey: string): Deps {
   const calls = new Map<string, Call>(); // one pacer per token
+  // finding and checking the databases takes a dozen calls, so it is done once per connection
+  const databases = new Map<string, Awaited<ReturnType<typeof setupNotion>>>();
   const notionCall = (c: Connection) => {
     if (!boxKey || !c.tokenBox) throw new Error("no Notion token for this connection");
     let call = calls.get(c.tokenBox);
@@ -239,7 +253,8 @@ export function realDeps(relayUrl: string, token: string, boxKey: string): Deps 
     async runNotion(c, call, owner, relay, cal) {
       // stable across restarts, and different for every owner's page
       const secret = createHmac("sha256", boxKey).update(`caltab-notion-mark:${c.tenant}:${c.ref}`).digest("base64url");
-      await runSurface(notionSurface(call, await setupNotion(call, c.ref, secret), owner, secret, await prefsOf(relay)), relay, cal, Date.now());
+      await kept(databases, c.id, () => setupNotion(call, c.ref, secret), async (sources) =>
+        void (await runSurface(notionSurface(call, sources, owner, secret, await prefsOf(relay)), relay, cal, Date.now())));
     },
     now: Date.now,
   };
