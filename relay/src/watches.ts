@@ -23,7 +23,6 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
   const store = (w: Watch) => db.prepare("INSERT OR REPLACE INTO watches (id, body, tenant) VALUES (?, ?, ?)").run(w.id, JSON.stringify(w), tenant);
   const own = (id: string, source: Watch["source"]) => {
     const old = load(id);
-    if (!old && db.prepare("SELECT 1 FROM watches WHERE id = ?").get(id)) throw new RowError(409, "this id is taken; make a new one");
     // the agent's token changes only what an agent made
     if (old && source === "mcp" && old.source !== "mcp") throw new RowError(403, "an agent can only change its own watches");
     return old;

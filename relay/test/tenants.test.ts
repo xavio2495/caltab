@@ -50,14 +50,25 @@ test("one tenant can neither see nor change another's anything, on any route", a
     assert.deepEqual((await who("GET", `/v1/state?network=testnet&wallet=${A}`)).body.account?.positions ?? [], []);
     for (const path of ["/v1/rows/aaaaaaaaaaaa", "/v1/watches/aaaaaaaaaaaa"]) assert.equal((await who("DELETE", path)).status >= 400, true, path);
   }
-  assert.equal((await b("PUT", "/v1/rows/aaaaaaaaaaaa", order(B))).status, 409);
   assert.equal((await bot("PUT", "/v1/rows/aaaaaaaaaaaa", { market: "SOL" })).status >= 400, true);
-  assert.equal((await b("PUT", "/v1/watches/aaaaaaaaaaaa", watch)).status, 409);
   assert.equal((await b("POST", "/v1/watches/aaaaaaaaaaaa/fired", { at: Date.now(), value: 2 })).status, 404);
   assert.equal((await bot("PUT", "/v1/rows/bbbbbbbbbbbb", { hedge: { surface: "sheet", driver: "a's driver" } })).status, 404);
   assert.equal((await b("PUT", "/v1/rows/bbbbbbbbbbbb", order(A))).body.error, `this account takes orders for its own wallet ${B} only, not ${A}: change the wallet, or sign in as that one`);
+  // the same ids are B's own: each keeps its row, and each link opens only its own
+  const [mine] = (await a("GET", "/v1/rows")).body.rows;
+  assert.equal((await b("PUT", "/v1/rows/aaaaaaaaaaaa", order(B, { units: 2 }))).status, 200);
+  assert.equal((await b("PUT", "/v1/watches/aaaaaaaaaaaa", { ...watch, value: 9 })).status, 200);
+  const [theirs] = (await b("GET", "/v1/rows")).body.rows;
+  assert.notEqual(theirs.link, mine.link);
+  const opened = (link: string) => server.rows.open("aaaaaaaaaaaa", new URL(link).searchParams.get("k")!);
+  assert.deepEqual([opened(mine.link).wallet, opened(theirs.link).wallet], [A, B]);
+  // a change through one link or tenant stays there
+  assert.equal(server.rows.save("aaaaaaaaaaaa", "pending", { status: "cancelled" }, undefined, B), true);
+  assert.deepEqual([opened(mine.link).status, opened(theirs.link).status], ["pending", "cancelled"]);
+  assert.equal(server.rows.save("aaaaaaaaaaaa", "pending", { status: "cancelled" }), false);
+  assert.equal((await b("DELETE", "/v1/rows/aaaaaaaaaaaa")).status, 200);
   assert.equal((await a("GET", "/v1/rows")).body.rows.length, 1);
-  assert.equal((await a("GET", "/v1/watches")).body.watches.length, 1);
+  assert.equal((await a("GET", "/v1/watches")).body.watches[0].value, 1);
   server.close();
 });
 
@@ -106,6 +117,15 @@ test("data from before tenants goes to the home tenant once, with a copy kept", 
   assert.deepEqual(tenants(first), [A, A, A]);
   first.close();
   assert.equal(existsSync(`${file}.before-tenants`), true);
+  // and a database from the first tenant layout, keyed by id alone, is rekeyed without loss
+  const one = join(dir, "one.db");
+  const before = new DatabaseSync(one);
+  before.exec("CREATE TABLE rows (id TEXT PRIMARY KEY, body TEXT NOT NULL, tenant TEXT NOT NULL DEFAULT '')");
+  before.prepare("INSERT INTO rows VALUES ('aaaaaaaaaaaa', '{}', ?)").run(B);
+  before.close();
+  const after = openDb(one);
+  after.prepare("INSERT INTO rows (id, body, tenant) VALUES ('aaaaaaaaaaaa', '{}', ?)").run(A);
+  assert.deepEqual(after.prepare("SELECT tenant FROM rows ORDER BY tenant").all().map((r: any) => r.tenant), [B, A].sort());
   assert.deepEqual(tenants(openDb(file, A)), [A, A, A]);
   rmSync(dir, { recursive: true });
 });

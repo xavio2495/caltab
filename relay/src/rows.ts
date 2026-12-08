@@ -9,7 +9,7 @@ import { badPolicy, breach, usage, utcDay, type Counted, type Policy } from "./p
 
 export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; savedAt?: number; hedge?: { key: string; swing: number } };
+export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; tenant?: string; savedAt?: number; hedge?: { key: string; swing: number } };
 
 // own: the agent made this row and it still has the agent's terms
 const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const;
@@ -30,14 +30,18 @@ const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", 
 
 // Bound to one tenant, a store can neither read nor change another's rows. `tenant` null reaches all of
 // them: for the watcher and for pages opened by a row's own link.
-export function rowStore(file: string | DatabaseSync, linkSecret: string, publicUrl: string, bandPct: number, bonded = false, tenant: string | null = null) {
+export function rowStore(file: string | DatabaseSync, linkSecret: string, publicUrl: string, bandPct: number, bonded = false, tenant: string | null = null, home = "") {
   const db = typeof file === "string" ? openDb(file) : file;
   const mine = tenant ?? "";
-  const load = (id: string): Stored | null => {
-    const hit = db.prepare("SELECT body FROM rows WHERE id = ?1 AND (?2 IS NULL OR tenant = ?2)").get(id, tenant) as { body: string } | undefined;
-    return hit ? JSON.parse(hit.body) : null;
+  // each row as read carries the tenant it is kept under, which is never written into it
+  const READ = "SELECT json_set(body, '$.tenant', tenant) AS body FROM rows WHERE (?1 IS NULL OR tenant = ?1)";
+  // `of` names the tenant when this store reaches all; an id two of them use is then not a row
+  const load = (id: string, of?: string): Stored | null => {
+    const hits = db.prepare(`${READ} AND id = ?2`).all(tenant ?? of ?? null, id) as { body: string }[];
+    return hits.length === 1 ? JSON.parse(hits[0].body) : null;
   };
-  const bodies = () => db.prepare("SELECT body FROM rows WHERE ?1 IS NULL OR tenant = ?1 ORDER BY id").all(tenant) as { body: string }[];
+  const bodies = () => db.prepare(`${READ} ORDER BY id`).all(tenant) as { body: string }[];
+  const write = (row: Stored) => db.prepare("UPDATE rows SET body = ? WHERE id = ? AND tenant = ?").run(JSON.stringify({ ...row, tenant: undefined }), row.id, row.tenant!);
   // An unsigned row whose window has passed is missed.
   const status = (r: Stored) => (r.status === "pending" && r.notAfter * 1000 <= Date.now() ? "missed" : r.status);
   const policy = (): Policy => {
@@ -56,7 +60,8 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       .map((r) => ({ market: r.market, usd: value(r), day: r.mode === "tap" && r.tappedAt ? utcDay(r.tappedAt * 1000) : dayOf(r) }));
   const overPolicy = (r: Stored, day: string | null) =>
     r.reduceOnly ? null : breach(policy(), counted(r.id), { market: r.market, usd: value(r), day });
-  const key = (id: string) => createHmac("sha256", linkSecret).update(id).digest("base64url");
+  // Two tenants may use one id, so the link's key says which: the home tenant's links stay as they were.
+  const key = (id: string, of = mine) => createHmac("sha256", linkSecret).update(of && of !== home ? `${of}:${id}` : id).digest("base64url");
   const terms = (r: Stored) => ({
     wallet: r.wallet, market: r.market, side: r.side, units: Number(r.units), limitPrice: Number(r.limit),
     notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000, reduceOnly: r.reduceOnly,
@@ -64,7 +69,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
   const view = (r: Stored) => ({
     id: r.id,
     status: status(r),
-    link: `${publicUrl}/r/${r.id}?k=${key(r.id)}`,
+    link: `${publicUrl}/r/${r.id}?k=${key(r.id, r.tenant)}`,
     fill: r.fill,
     // the keeper's bond: its account, what it pays on a miss, and what the chain last showed
     ...(r.duty && { duty: r.duty }),
@@ -80,9 +85,13 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
 
     // For the pages a phone opens: the key in the link stands in for the relay token.
     open(id: string, k: string) {
-      const want = Buffer.from(key(id));
       const got = Buffer.from(k);
-      const row = got.length === want.length && timingSafeEqual(got, want) ? load(id) : null;
+      const row = (db.prepare(`${READ} AND id = ?2`).all(tenant, id) as { body: string }[])
+        .map((x) => JSON.parse(x.body) as Stored)
+        .find((r) => {
+          const want = Buffer.from(key(id, r.tenant));
+          return got.length === want.length && timingSafeEqual(got, want);
+        });
       if (!row) throw new RowError(404, "no such row");
       return { ...row, status: status(row) };
     },
@@ -106,8 +115,6 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
 
     put(id: string, body: any, venue: Venue, mark: (market: string) => number, source?: "agent", own = false) {
       const old = load(id);
-      const holder = db.prepare("SELECT tenant FROM rows WHERE id = ?").get(id) as { tenant: string } | undefined;
-      if (holder && !old) throw new RowError(409, "this id is taken; make a new one");
       if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
       if (old?.ran) throw new RowError(409, "this order has already run on chain; make a new row");
       if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
@@ -157,11 +164,12 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         const over = overPolicy(row, mode === "tap" ? null : dayOf(row));
         if (over) throw new RowError(400, over);
       }
-      db.prepare("INSERT OR REPLACE INTO rows (id, body, tenant) VALUES (?, ?, ?)").run(id, JSON.stringify(row), holder?.tenant ?? mine);
+      row.tenant = old?.tenant ?? mine;
+      db.prepare("INSERT OR REPLACE INTO rows (id, body, tenant) VALUES (?, ?, ?)").run(id, JSON.stringify({ ...row, tenant: undefined }), row.tenant);
       return view(row);
     },
 
-    get: (id: string) => load(id),
+    get: (id: string, of?: string) => load(id, of),
 
     // for a quick-trade tap, which counts against the policy now rather than when it was set up
     overPolicy: (r: Stored, now: number) => overPolicy(r, utcDay(now * 1000)),
@@ -176,7 +184,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
     // which hedge a drafted row came from, and the rows that came from the same one
     tag(id: string, hedge: { key: string; swing: number }) {
       const row = load(id);
-      if (row) db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, hedge }), id);
+      if (row) write({ ...row, hedge });
     },
     hedged: (key: string) =>
       bodies()
@@ -185,19 +193,19 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         .map((r) => ({ swing: r.hedge!.swing, open: ["pending", "signed", "sent"].includes(status(r)), done: r.status === "filled" || r.ran === true })),
 
     // False if the row changed, or stopped waiting, while its transaction was being built.
-    offered(id: string, version: number | undefined) {
-      const row = load(id);
+    offered(id: string, version: number | undefined, of?: string) {
+      const row = load(id, of);
       if (!row || row.ran || row.v !== version || row.status !== "pending") return false;
-      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, offeredUntil: Date.now() + OFFER_MS }), id);
+      write({ ...row, offeredUntil: Date.now() + OFFER_MS });
       return true;
     },
 
     // A transaction for this row has run: record its fill if found, and never let the row be armed again.
-    ran(id: string, fill: Fill | null, account: string) {
-      const row = load(id);
+    ran(id: string, fill: Fill | null, account: string, of?: string) {
+      const row = load(id, of);
       if (!row) return;
       const change = fill && ["pending", "missed"].includes(row.status) ? { status: "filled", fill } : {};
-      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, ...change, ran: true, account }), id);
+      write({ ...row, ...change, ran: true, account });
     },
 
     // Testnet positions: the net of a wallet's fills, at average entry.
@@ -225,7 +233,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       bodies()
         .map((x) => JSON.parse(x.body) as Stored)
         .filter((r) => r.mode === "tap")
-        .map((r) => ({ ...r, status: status(r), key: key(r.id) })),
+        .map((r) => ({ ...r, status: status(r), key: key(r.id, r.tenant) })),
 
     // Rows the watcher still has to follow.
     active: () =>
@@ -235,10 +243,10 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         .filter((r) => r.status === "signed" || r.status === "sent" || (r.status === "pending" && r.mode === "sign") || (r.status === "missed" && (r.duty?.state === "open" || r.duty?.state === "spent"))),
 
     // Applies a change only if the row has not moved on, or been rewritten, since it was read.
-    save(id: string, from: string, change: Partial<Stored>, version?: number) {
-      const row = load(id);
+    save(id: string, from: string, change: Partial<Stored>, version?: number, of?: string) {
+      const row = load(id, of);
       if (!row || row.status !== from || (version !== undefined && row.v !== version)) return false;
-      db.prepare("UPDATE rows SET body = ? WHERE id = ?").run(JSON.stringify({ ...row, ...change }), id);
+      write({ ...row, ...change });
       return true;
     },
 
@@ -249,7 +257,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       // the record that this hedge was already taken
       if (row.ran && row.hedge) throw new RowError(409, "this hedge order ran on chain and stays on record");
       if ((row.offeredUntil ?? 0) > Date.now()) throw new RowError(409, "this order was just offered to a wallet; remove it in a few minutes");
-      db.prepare("DELETE FROM rows WHERE id = ?").run(id);
+      db.prepare("DELETE FROM rows WHERE id = ? AND tenant = ?").run(id, row.tenant!);
       return { deleted: true };
     },
   };

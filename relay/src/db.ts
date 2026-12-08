@@ -3,10 +3,11 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
-// hedges and policy were keyed without a tenant, so they are remade rather than altered
+// A table whose key must include the tenant is remade; ids are chosen by clients and may repeat across tenants.
+const KEYED = ["rows", "watches", "hedges"];
 const TABLES: Record<string, string> = {
-  rows: "id TEXT PRIMARY KEY, body TEXT NOT NULL, tenant TEXT NOT NULL DEFAULT ''",
-  watches: "id TEXT PRIMARY KEY, body TEXT NOT NULL, tenant TEXT NOT NULL DEFAULT ''",
+  rows: "id TEXT NOT NULL, body TEXT NOT NULL, tenant TEXT NOT NULL DEFAULT '', PRIMARY KEY (tenant, id)",
+  watches: "id TEXT NOT NULL, body TEXT NOT NULL, tenant TEXT NOT NULL DEFAULT '', PRIMARY KEY (tenant, id)",
   fired: "watch TEXT NOT NULL, at INTEGER NOT NULL, value REAL, row TEXT, tenant TEXT NOT NULL DEFAULT ''",
   drafts: "at INTEGER NOT NULL, tenant TEXT NOT NULL DEFAULT ''",
   hedges: "tenant TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (tenant, surface)",
@@ -19,16 +20,20 @@ const TABLES: Record<string, string> = {
 export function openDb(file: string, home = "") {
   const db = new DatabaseSync(file);
   db.exec("PRAGMA busy_timeout = 5000"); // a replicator may hold the file for a moment
-  const columns = (table: string) => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
-  const old = Object.keys(TABLES).filter((t) => columns(t).length && !columns(t).includes("tenant"));
-  const moving = home && Object.keys(TABLES).some((t) => columns(t).length && (old.includes(t) || db.prepare(`SELECT 1 FROM ${t} WHERE tenant = '' LIMIT 1`).get()));
+  const info = (table: string) => db.prepare(`SELECT name, pk FROM pragma_table_info('${table}')`).all() as { name: string; pk: number }[];
+  const there = Object.keys(TABLES).filter((t) => info(t).length);
+  // from before tenants, or from before the tenant was part of the key
+  const old = there.filter((t) => !info(t).some((c) => c.name === "tenant" && (c.pk || !KEYED.includes(t))));
+  const moving = home && there.some((t) => old.includes(t) || db.prepare(`SELECT 1 FROM ${t} WHERE tenant = '' LIMIT 1`).get());
   // a copy as it was, before anything is moved
   if ((old.length || moving) && file !== ":memory:" && !existsSync(`${file}.before-tenants`)) db.prepare("VACUUM INTO ?").run(`${file}.before-tenants`);
   db.exec("BEGIN");
   for (const table of old) {
-    if (table === "hedges" || table === "policy") {
+    const had = info(table).map((c) => c.name);
+    if (KEYED.includes(table) || table === "policy") {
       db.exec(`ALTER TABLE ${table} RENAME TO ${table}_old; CREATE TABLE ${table} (${TABLES[table]})`);
-      db.exec(table === "hedges" ? "INSERT INTO hedges (surface, body) SELECT surface, body FROM hedges_old" : "INSERT INTO policy (tenant, body) SELECT '', body FROM policy_old");
+      const keep = ["id", "surface", "body", "tenant"].filter((c) => had.includes(c) && (table !== "policy" || c !== "id")).join(", ");
+      db.exec(`INSERT INTO ${table} (${keep}${had.includes("tenant") ? "" : ", tenant"}) SELECT ${keep}${had.includes("tenant") ? "" : ", ''"} FROM ${table}_old`);
       db.exec(`DROP TABLE ${table}_old`);
     } else db.exec(`ALTER TABLE ${table} ADD COLUMN tenant TEXT NOT NULL DEFAULT ''`);
   }

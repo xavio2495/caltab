@@ -61,8 +61,8 @@ export async function readFill(rpc: Rpc<SolanaRpcApi>, signature: Signature, row
 
 // Everything the signed rows need from the chain, in two requests however many rows there are.
 async function look(rpc: Rpc<SolanaRpcApi>, signed: Stored[]) {
-  const seen = new Map<string, any>();
-  const nonces = new Map<string, string | null>();
+  const seen = new Map<Stored, any>();
+  const nonces = new Map<Stored, string | null>();
   // the RPC takes 256 signatures and 100 accounts at a time
   for (let i = 0; i < signed.length; i += 100) {
     const part = signed.slice(i, i + 100);
@@ -71,9 +71,9 @@ async function look(rpc: Rpc<SolanaRpcApi>, signed: Stored[]) {
       fetchAllMaybeNonce(rpc, part.map((r) => address(r.signed!.nonceAccount)), { commitment: "confirmed" }),
     ]);
     part.forEach((r, j) => {
-      seen.set(r.id, statuses.value[j]);
+      seen.set(r, statuses.value[j]);
       const a = accounts[j];
-      nonces.set(r.id, a.exists ? (a.data.blockhash as string) : null);
+      nonces.set(r, a.exists ? (a.data.blockhash as string) : null);
     });
   }
   return { seen, nonces };
@@ -93,7 +93,7 @@ export async function findFill(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue
       // window is opened and checked; one that is not this order's is remembered and not opened again.
       const time = Number(s.blockTime ?? 0);
       const wanted = s.memo ? s.memo.endsWith(`caltab:${row.id}`) : time >= row.notBefore - GRACE && time <= row.notAfter + GRACE;
-      const seen = `${row.id}:${row.v}:${s.signature}`;
+      const seen = `${row.tenant}:${row.id}:${row.v}:${s.signature}`;
       if (s.err || !wanted || others.has(seen)) continue;
       const fill = await readFill(rpc, s.signature, row, venue);
       if (fill) return { fill, complete: true };
@@ -156,13 +156,14 @@ export async function dutyState(rpc: Rpc<SolanaRpcApi>, account: string) {
 // Calls to the keeper run beside the passes, so a slow one holds up no other row. One per row at a time.
 const asking = new Set<string>();
 function ask(row: Stored, bonded: Bonded, path: "/land" | "/release", body: object, done?: (signature: string) => void) {
-  if (asking.has(row.id)) return;
-  asking.add(row.id);
+  const one = `${row.tenant}:${row.id}`; // two tenants may use one id
+  if (asking.has(one)) return;
+  asking.add(one);
   bonded
     .ask(path, body)
     .then((answer) => done?.(answer.signature))
     .catch((e: Error) => console.error(`row ${row.id}: keeper ${path}: ${e.message}`))
-    .finally(() => asking.delete(row.id));
+    .finally(() => asking.delete(one));
 }
 
 // The transaction that ran a duty, found from the chain, so a lost keeper answer loses nothing. Only the
@@ -188,7 +189,7 @@ async function landing(rpc: Rpc<SolanaRpcApi>, account: string, program: string,
 // is open, a nonce taken from the user or spent for nothing has to be released.
 async function settle(row: Stored, rows: ReturnType<typeof rowStore>, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: number, bonded: Bonded) {
   const signed = row.signed!;
-  const save = (change: Partial<Stored>) => rows.save(row.id, row.status, change, row.v);
+  const save = (change: Partial<Stored>) => rows.save(row.id, row.status, change, row.v, row.tenant);
   const seen = (state: string) => ({ ...row.duty!, state });
   let duty = await dutyState(rpc, row.duty!.account);
 
@@ -237,7 +238,7 @@ async function settle(row: Stored, rows: ReturnType<typeof rowStore>, rpc: Rpc<S
   // Asked well past the deadline, because the keeper goes by the chain's clock, which trails.
   else if (held && now >= row.notBefore && now <= deadline + LAG)
     ask(row, bonded, "/land", { row, nonceAccount: signed.nonceAccount, landing: signed.wire }, (signature) => {
-      rows.save(row.id, row.status, { status: "sent", signed: { ...signed, signature: signature as Signature } }, row.v);
+      rows.save(row.id, row.status, { status: "sent", signed: { ...signed, signature: signature as Signature } }, row.v, row.tenant);
     });
   if (now > deadline + GRACE && row.status !== "missed") save({ duty: seen(held ? "open" : "spent"), status: "missed" });
 }
@@ -265,8 +266,8 @@ export async function tick(
         const change =
           row.status === "pending"
             ? await scan(row, rpc, venue, now > row.notAfter + GRACE)
-            : await advance(row, rpc, venue, now, chain!.seen.get(row.id), chain!.nonces.get(row.id)!);
-        if (change) rows.save(row.id, row.status, change as Partial<Stored>, row.v);
+            : await advance(row, rpc, venue, now, chain!.seen.get(row), chain!.nonces.get(row)!);
+        if (change) rows.save(row.id, row.status, change as Partial<Stored>, row.v, row.tenant);
       } catch (e) {
         console.error(`row ${row.id}: ${(e as Error).message}`);
       }

@@ -90,11 +90,11 @@ export function relay(
   const store = openDb(db, home);
   const users = site ? userAccounts(store, linkSecret, site) : null;
   // every tenant's rows, for the watcher and for pages that carry a row's own key
-  const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null);
+  const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null, null, home);
   // Made for each request and not kept: a URL can name any tenant.
   function of(tenant: string) {
     const own = tenant === home ? "" : tenant;
-    const mine = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null && (!own || bondedTenants.includes(own)), tenant);
+    const mine = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null && (!own || bondedTenants.includes(own)), tenant, home);
     // a tenant's AI has the same limits as the owner's, and drafts only for the tenant's own wallet
     const agentDrafts = drafts(mine, tenant === home ? agent : { token: "", maxNotionalUsd: agent?.maxNotionalUsd, draftsPerDay: agent?.draftsPerDay, markets: agent?.markets, wallet: tenant });
     return {
@@ -165,7 +165,7 @@ export function relay(
     if (account !== row.wallet) throw new RowError(400, "this order is for another wallet");
     if (problems.length) throw new RowError(409, "transaction does not match the row");
     if (closed) throw new RowError(409, closed);
-    if (!rows.offered(id, row.v)) throw new RowError(409, "the order changed while it was being prepared; open it again");
+    if (!rows.offered(id, row.v, row.tenant)) throw new RowError(409, "the order changed while it was being prepared; open it again");
     return { transaction: wire(tx), message: `Caltab ${row.side} ${row.units} ${row.market}. Includes a ${Number(ONCE_LAMPORTS) / 1e9} SOL deposit, returned from the order link after the window.` };
   }
 
@@ -188,7 +188,7 @@ export function relay(
     const good = await signedForRow(transaction, row, testVenue, lifetime).catch(() => false);
     if (!good) throw new RowError(400, "not this row's order signed by its wallet");
     const signature = getSignatureFromTransaction(getTransactionDecoder().decode(getBase64Encoder().encode(transaction)));
-    if (!rows.save(id, "pending", { status: "signed", signed: { wire: transaction, nonceAccount, nonce, signature } }, row.v)) throw new RowError(409, "row changed");
+    if (!rows.save(id, "pending", { status: "signed", signed: { wire: transaction, nonceAccount, nonce, signature } }, row.v, row.tenant)) throw new RowError(409, "row changed");
     return { status: "signed" };
   }
 
@@ -209,7 +209,7 @@ export function relay(
     const openUntil = String((await rpc!.getBlockHeight({ commitment: "confirmed" }).send()) + 160n);
     // stored first: if the keeper's answer is lost, the duty on chain is still followed
     const stored = { status: "signed", duty: { account: duty as string, payout: bonded.payout, state: "open", openUntil }, signed: { wire: landing, nonceAccount, nonce, signature: "" as Signature } };
-    if (!rows.save(row.id, "pending", stored, row.v)) throw new RowError(409, "row changed");
+    if (!rows.save(row.id, "pending", stored, row.v, row.tenant)) throw new RowError(409, "row changed");
     try {
       await bonded.ask("/accept", { row, nonceAccount, open: opening, landing, blockhash: hash, lastValidBlockHeight });
     } catch (e) {
@@ -217,7 +217,7 @@ export function relay(
       // may be opening, and dropping the order then would let it be claimed as never sent.
       const status = (e as { status?: number }).status;
       if (!status || status < 400 || status >= 500) return { status: "signed", note: "waiting to see the bond on chain" };
-      rows.save(row.id, "signed", { status: "pending", duty: undefined, signed: undefined }, row.v);
+      rows.save(row.id, "signed", { status: "pending", duty: undefined, signed: undefined }, row.v, row.tenant);
       throw new RowError(409, `the keeper did not accept: ${(e as Error).message}`);
     }
     return { status: "signed" };
@@ -280,7 +280,7 @@ export function relay(
     if (!lamports || Date.now() / 1000 < row.notAfter + 60) return { ...base, step: "done" as const };
     // The account is there because a transaction for this row ran. Once the deposit is back nothing on
     // chain would stop a second one, so the row is closed to re-arming first.
-    if (row.status !== "filled") rows.ran(row.id, (await findFill(row, rpc!, testVenue!)).fill, nonceAccount);
+    if (row.status !== "filled") rows.ran(row.id, (await findFill(row, rpc!, testVenue!)).fill, nonceAccount, row.tenant);
     const { value } = await rpc!.getLatestBlockhash({ commitment: "confirmed" }).send();
     return { ...base, step: "refund" as const, lamports: String(lamports), blockhash: value.blockhash as string, lastValidBlockHeight: String(value.lastValidBlockHeight) };
   }
@@ -343,8 +343,7 @@ export function relay(
   // Counted only for requests that carry the row's key, so nobody else can use up a row's allowance.
   const used = new Map<string, { minute: number; count: number }>();
   function limit(id: string, k: string) {
-    rows.open(id, k);
-    count(id);
+    count(`${rows.open(id, k).tenant}:${id}`);
   }
   function count(id: string) {
     const minute = Math.floor(Date.now() / 60_000);
@@ -462,7 +461,7 @@ export function relay(
         if (id) {
           if (req.method !== "POST") throw new RowError(405, "method not allowed");
           quick.check(k);
-          count(`tap:${id}`);
+          count(`tap:${url.searchParams.get("t") ?? ""}:${id}`);
           return send(200, await quick.tap(k, id, testVenue ? rpc : null));
         }
         quick.check(k);
