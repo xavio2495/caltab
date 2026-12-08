@@ -74,6 +74,8 @@ export function relay(
     bondedTenants = [] as string[],
     // where people sign in with their wallet; without it there are no sessions or user tokens
     site = "",
+    // the address AI apps connect to, for the site to show
+    mcpUrl = "",
     // accounts a hosted relay takes
     tenantCap = 200,
     // the site's own proxy proves itself with this, and then its word on the caller's address counts
@@ -442,6 +444,7 @@ export function relay(
     if (url.pathname === "/v1/ics") return { url: ics.url, note: ics.note };
     if (url.pathname === "/v1/rows") return { rows: rows.list(byAgent) };
     if (url.pathname === "/v1/policy") return rows.policy();
+    if (url.pathname === "/v1/settings") return settings.prefs(tenant);
     if (url.pathname === "/v1/hedges") return { hedges: hedges.list() };
     if (url.pathname === "/v1/watches") return { watches: watches.list() };
     if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };
@@ -598,6 +601,8 @@ export function relay(
           res.setHeader("set-cookie", users!.signOut(req.headers.cookie, true).cookie);
           return send(200, done);
         }
+        if (url.pathname === "/v1/settings" && method === "PUT") return send(200, settings.setPrefs(signedIn, await json(req)));
+        if (url.pathname === "/v1/mcp" && method === "GET") return send(200, { url: mcpUrl || null });
         if (url.pathname === "/v1/events" && method === "GET") return send(200, { events: events(store, signedIn) });
         if (url.pathname === "/v1/agent" && method === "GET") return send(200, { agent: settings.read(signedIn)?.agent ?? {} });
         if (url.pathname === "/v1/agent" && method === "PUT") return send(200, settings.setAgent(signedIn, await json(req)));
@@ -713,6 +718,7 @@ if (import.meta.main) {
     site: process.env.SITE_ORIGIN || "",
     tenantCap: Number(process.env.TENANT_CAP || 200),
     proxySecret: process.env.PROXY_SECRET || "",
+    mcpUrl: process.env.MCP_URL || "",
     workerToken: process.env.WORKER_SERVICE_TOKEN || "",
     mcpToken: process.env.MCP_SERVICE_TOKEN || "",
     bondedTenants: process.env.BONDED_TENANTS?.split(",").filter(Boolean) ?? [],

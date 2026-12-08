@@ -230,3 +230,28 @@ test("hosted: any account's wallet connects its own AI, which the site can revok
   mcp.close();
   hostedRelay.close();
 });
+
+test("back in one-owner mode, a stranger's hosted token is worth nothing", async () => {
+  const stranger = signer();
+  const at = (port: number) => `http://localhost:${port}`;
+  const same = { ...owner, publicUrl: at(18792) };
+  // hosted: the stranger connects their own AI
+  const of = () => (async () => ({ version: "0" })) as never;
+  const hosted = app({ ...same, wallets: [] }, relayClient(backendUrl, agentToken), of).listen(18792);
+  const clientId = ((await (await fetch(`${at(18792)}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none" }) })).json()) as any).client_id;
+  const page = await (await fetch(`${at(18792)}/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256" })}`)).text();
+  const message = unescape(/<pre id="message">([^<]*)<\/pre>/.exec(page)![1]);
+  const back = await fetch(`${at(18792)}/consent`, form({ ticket: /name="ticket" value="([^"]+)"/.exec(page)![1], address: stranger.address, signature: sign(null, Buffer.from(message.replace("{address}", stranger.address)), stranger.key).toString("base64") }));
+  const code = new URL(back.headers.get("location")!).searchParams.get("code")!;
+  const grant = (data: Record<string, string>) => fetch(`${at(18792)}/token`, form({ client_id: clientId, ...data }));
+  const tokens = (await (await grant({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: redirect })).json()) as any;
+  hosted.closeAllConnections();
+  await new Promise((done) => hosted.close(done));
+
+  const single = app(same, relayClient(backendUrl, agentToken)).listen(18792);
+  const res = await fetch(`${at(18792)}/mcp`, { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}`, connection: "close" }, body: "{}" });
+  assert.equal(res.status, 401);
+  assert.equal((await grant({ grant_type: "refresh_token", refresh_token: tokens.refresh_token })).status, 400);
+  single.closeAllConnections();
+  single.close();
+});

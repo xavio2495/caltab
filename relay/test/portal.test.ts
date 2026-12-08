@@ -179,3 +179,22 @@ test("the hosted worker's requests do not use up the dashboard's", async () => {
   assert.equal((await ann.as("GET", "/v1/watches")).status, 200);
   server.close();
 });
+
+test("settings are written by the person and read by the worker; the AI address and policy log read plainly", async () => {
+  const { server, call, join } = serve({ mcpUrl: "https://mcp.example/mcp" });
+  const ann = await join();
+  assert.deepEqual((await ann.as("GET", "/v1/settings")).body, { positions: "testnet", shareModelValues: false });
+  assert.equal((await ann.as("PUT", "/v1/settings", { positions: "mainnet", shareModelValues: true })).status, 200);
+  assert.deepEqual((await ann.hosted("GET", "/v1/settings")).body, { positions: "mainnet", shareModelValues: true });
+  assert.equal((await ann.hosted("PUT", "/v1/settings", { positions: "testnet", shareModelValues: false })).status >= 400, true);
+  assert.equal((await call("GET", "/v1/settings", undefined, { authorization: `Bearer ${mcp}`, "x-tenant": ann.wallet })).status, 403);
+  for (const bad of [{ positions: "devnet", shareModelValues: true }, { positions: "testnet" }, { positions: "testnet", shareModelValues: false, extra: 1 }])
+    assert.equal((await ann.as("PUT", "/v1/settings", bad)).status, 400);
+  assert.deepEqual((await ann.as("GET", "/v1/mcp")).body, { url: "https://mcp.example/mcp" });
+  assert.equal((await ann.hosted("GET", "/v1/mcp")).status >= 400, true);
+
+  await ann.as("PUT", "/v1/policy", { perDayUsd: 20000, markets: { SOL: { perDayUsd: 5000, perOrderUsd: 500 } } });
+  await ann.as("PUT", "/v1/policy", {});
+  assert.deepEqual((await ann.as("GET", "/v1/events")).body.events.map((e: any) => e.text), ["Limits removed", "Limits set: all markets 20,000 USD a day; SOL 500 USD an order, 5,000 USD a day"]);
+  server.close();
+});

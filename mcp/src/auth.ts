@@ -53,6 +53,9 @@ export function ownerAuth(o: Owner, show: (res: any, consent: Consent) => void) 
     const data = JSON.parse(Buffer.from(body, "base64url").toString());
     return data.kind === kind && data.exp > Date.now() / 1000 ? data : null;
   };
+  // Hosted tokens name their wallet. Should this server go back to one owner with the same secret, a
+  // stranger's must not reach the owner's relay; tokens from before they named one are the owner's.
+  const welcome = (t: any) => Boolean(o.current ? t.sub : !t.sub || owners.has(t.sub));
   const used = new Set<string>(); // shortcut: one instance only; codes live 60 s, sign-in nonces 5 min
 
   // what the wallet signs; every line comes from the sealed ticket, except the address
@@ -113,14 +116,13 @@ Expiration Time: ${new Date((t.issued + 300) * 1000).toISOString()}`;
     },
     async exchangeRefreshToken(client, token) {
       const r = unseal("refresh", token);
-      if (r?.clientId !== client.client_id) throw new InvalidGrantError("unknown refresh token");
+      if (r?.clientId !== client.client_id || !welcome(r)) throw new InvalidGrantError("unknown refresh token");
       if (o.current && (await o.current(r.sub)) !== r.v) throw new InvalidGrantError("this sign-in was revoked");
       return tokens(client.client_id, { sub: r.sub, v: r.v });
     },
     async verifyAccessToken(token) {
       const a = unseal("access", token);
-      // one sealed before tokens named a wallet is of no use to a hosted server
-      if (!a || (o.current && !a.sub)) throw new InvalidTokenError("invalid or expired token");
+      if (!a || !welcome(a)) throw new InvalidTokenError("invalid or expired token");
       return { token, clientId: a.clientId, scopes: [], expiresAt: a.exp, resource: new URL(resource), extra: { sub: a.sub, v: a.v } };
     },
   };

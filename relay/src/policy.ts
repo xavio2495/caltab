@@ -51,3 +51,16 @@ export function breach(policy: Policy, others: Counted[], order: Counted): strin
       return `policy: ${rule} limit is ${max} USD on ${order.day} UTC, ${cents(Math.max(0, max - spent))} USD left; ${size}`;
   return null;
 }
+
+/** A policy as a sentence, for the tenant's log. */
+export function sentence(policy: Policy): string {
+  const usd = (n: number) => `${n.toLocaleString("en-US")} USD`;
+  const parts = [
+    ...(policy.perDayUsd === undefined ? [] : [`all markets ${usd(policy.perDayUsd)} a day`]),
+    ...Object.entries(policy.markets ?? {}).flatMap(([market, l]) => {
+      const set = [l.perOrderUsd === undefined ? "" : `${usd(l.perOrderUsd)} an order`, l.perDayUsd === undefined ? "" : `${usd(l.perDayUsd)} a day`].filter(Boolean);
+      return set.length ? [`${market} ${set.join(", ")}`] : [];
+    }),
+  ];
+  return parts.length ? `Limits set: ${parts.join("; ")}` : "Limits removed";
+}

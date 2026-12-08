@@ -5,7 +5,7 @@ import { logEvent, openDb } from "./db.ts";
 import { address, type Base64EncodedWireTransaction, type Signature } from "@solana/kit";
 import { invalid, type Row, type Venue } from "./order.ts";
 import { MAX_TAP_SECONDS } from "./quick.ts";
-import { badPolicy, breach, usage, utcDay, type Counted, type Policy } from "./policy.ts";
+import { badPolicy, breach, sentence, usage, utcDay, type Counted, type Policy } from "./policy.ts";
 
 export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
@@ -186,7 +186,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       const why = badPolicy(body);
       if (why) throw new RowError(400, why);
       db.prepare("INSERT OR REPLACE INTO policy (tenant, body) VALUES (?, ?)").run(mine, JSON.stringify(body));
-      logEvent(db, mine, "policy", "policy", JSON.stringify(body));
+      logEvent(db, mine, "policy", "policy", sentence(body as Policy));
       return { policy: body };
     },
 

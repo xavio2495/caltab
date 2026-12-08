@@ -1,4 +1,5 @@
-// The site's own address in front of the relay: its API under /api, and the order pages as they are.
+// The site's own address in front of the relay: its API under /api (the site) and /v1 (user tokens),
+// and the order pages as they are.
 // Same origin, so the session cookie is first party. RELAY_URL and PROXY_SECRET are server-side only;
 // the secret is how the relay knows the client address given here is the real one.
 import { NextResponse, type NextRequest } from "next/server";
@@ -8,6 +9,12 @@ export function proxy(request: NextRequest) {
   if (!relay) return NextResponse.next();
   const { pathname, search } = request.nextUrl;
   const headers = new Headers(request.headers);
+  // the relay's service routes are not for the site: only a user's own token passes
+  headers.delete("x-tenant");
+  headers.delete("x-mcp-version");
+  if (!/^Bearer ct_[A-Za-z0-9_-]+$/.test(headers.get("authorization") ?? "")) headers.delete("authorization");
+  // /v1 is for clients with a user token (the Excel add-in), never for a browser's session
+  if (pathname.startsWith("/v1/")) headers.delete("cookie");
   // set on every request, so a visitor's own values never get through
   headers.set("x-caltab-proxy", process.env.PROXY_SECRET ?? "");
   // Vercel writes this itself from the connection
@@ -17,5 +24,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/api/:path*", "/r/:path*", "/sign/:path*", "/signed/:path*", "/pay/:path*", "/quick/:path*", "/v1/ics/:path*", "/sign.js", "/quick.js", "/icon.svg", "/inter.woff2"],
+  matcher: ["/api/:path*", "/r/:path*", "/sign/:path*", "/signed/:path*", "/pay/:path*", "/quick/:path*", "/v1/:path*", "/sign.js", "/quick.js", "/icon.svg", "/inter.woff2"],
 };

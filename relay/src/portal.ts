@@ -8,6 +8,8 @@ import { RowError } from "./rows.ts";
 export type Settings = {
   created: number;
   agent?: { maxNotionalUsd?: number; draftsPerDay?: number; markets?: string[] };
+  // what the surfaces use where their own settings are empty
+  prefs?: { positions: "testnet" | "mainnet"; shareModelValues: boolean };
   // raised to retire the calendar feed, the quick-trade page or the AI's sign-ins
   ics?: number;
   quick?: number;
@@ -53,6 +55,14 @@ export function tenants(db: DatabaseSync, cap: number) {
         throw new RowError(400, "the AI's limits are maxNotionalUsd, draftsPerDay (up to 100) and markets (upper-case symbols; none means any)");
       this.update(tenant, { agent: { maxNotionalUsd, draftsPerDay, markets } });
       return { agent: read(tenant)!.agent };
+    },
+    prefs: (tenant: string) => read(tenant)?.prefs ?? { positions: "testnet", shareModelValues: false },
+    setPrefs(tenant: string, body: any) {
+      const { positions, shareModelValues, ...rest } = body ?? {};
+      if (Object.keys(rest).length || !["testnet", "mainnet"].includes(positions) || typeof shareModelValues !== "boolean")
+        throw new RowError(400, "settings are positions (testnet or mainnet) and shareModelValues (true or false)");
+      this.update(tenant, { prefs: { positions, shareModelValues } });
+      return this.prefs(tenant);
     },
     // What was retired stays retired: an account made afresh must not bring back an old link or AI sign-in.
     retire(tenant: string) {
