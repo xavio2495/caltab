@@ -61,7 +61,7 @@ test("marks are recorded for the charts only where setup made a Dashboard, oldes
   const w = sheet();
   await setup(w.m.sheets);
   let asOf = 0;
-  const relay = async (path: string) => (path.startsWith("/v1/hedges/") ? {} : path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : { asOf: (asOf += 60_000), markets: { SOL: { mark: 59 + asOf / 60_000, fundingIntervalSeconds: 3600 } }, account: null });
+  const relay = async (path: string) => (path.startsWith("/v1/hedges/") || path === "/v1/policy" ? {} : path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : { asOf: (asOf += 60_000), markets: { SOL: { mark: 59 + asOf / 60_000, fundingIntervalSeconds: 3600 } }, account: null });
   await tick(w.m.sheets, relay);
   await tick(w.m.sheets, relay);
   assert.deepEqual([w.m.cells.get("_caltab!B400"), w.m.cells.get("_caltab!B401")], [60, 61]);
@@ -123,4 +123,15 @@ test("each group of tabs has its colour, states are coloured, and only Caltab's 
   assert.ok(rules.filter((r) => r.gradientRule).length >= 3);
   const theirs = id("Sheet1");
   assert.ok(requests.every((r) => !JSON.stringify(r).includes(`"sheetId":${theirs},`) && !JSON.stringify(r).includes(`"sheetId":${theirs}}`)), "the user's own tab is never styled");
+});
+
+test("Inter is set on Caltab's tabs and charts, after every other format", async () => {
+  const w = sheet({}, ["Sheet1"]);
+  await setup(w.m.sheets);
+  const requests: any[] = w.batches.flat();
+  const fonts = requests.filter((r) => r.repeatCell?.fields === "userEnteredFormat.textFormat.fontFamily");
+  assert.equal(fonts.length, TABS.length);
+  assert.ok(requests.indexOf(fonts[0]) > requests.findLastIndex((r) => r.repeatCell && !fonts.includes(r)));
+  const charts = requests.filter((r) => r.addChart);
+  assert.ok(charts.length > 0 && charts.every((r) => r.addChart.chart.spec.fontName === "Inter"));
 });

@@ -70,6 +70,8 @@ export const DASHBOARD: [string, (string | number)[][]][] = [
   ],
 ];
 
+const FONT = "Inter";
+
 const NOTES: Record<string, string> = {
   Settings: "Your wallet's public address, and what the sheet shows. Never type a private key or seed phrase anywhere.",
   Drivers: "Name a driver cell and a target cell of your model, then tick 'run sensitivities' in Settings.",
@@ -82,6 +84,7 @@ const NOTES: Record<string, string> = {
   Audit: "Filled orders re-read from the chain through the relay.",
   Risk: "Funding, shocks and liquidation distance. Shock sizes in row 6 are yours to change.",
   Dashboard: "Charts of what the worker writes.",
+  Policy: "Your relay's limits on order value, and what today's orders take of them. Reduce-only orders are outside them.",
   ModelCells: "Name cells, write formulas with those names, mark drivers and one target. Say \"hedge <driver>\" anywhere.",
 };
 
@@ -146,6 +149,7 @@ const TABS: Record<string, Tab> = {
     header: [0], frozen: [1, 1], widths: [140, 90, 100, 260, 110, 100, 70, 100, 100, 100, 90, 100, 240], formats: [["H", "units"], ["I", "units"], ["J:L", "usd"]],
     lists: [["B", ["driver", "line", "target", "hedge"]], ["F", ["binary", "continuous"]]], written: ["H:M"],
   },
+  Policy: { group: "risk", header: [0], frozen: [1, 1], widths: [130, 130, 130, 130, 130, 20, 420], formats: [["B:E", "usd", 1]], written: ["A:E"] },
   Dashboard: { group: "risk", header: [0, 9], widths: [90, 90, 90, 160, 80, 80], formats: [["B", "usd", 1], ["C", "rate", 1]], written: ["A:F"] },
 };
 
@@ -278,6 +282,10 @@ export function styleRequests(found: any[]): unknown[] {
   }
   if (ids.has("ModelCells")) cell(grid("ModelCells", 1, 200, 7, 6), { backgroundColor: rgb("#faf5ff") }, "userEnteredFormat.backgroundColor");
   if (ids.has("_caltab")) cell(grid("_caltab", 399, HISTORY_ROWS, 0), { numberFormat: { type: "TIME", pattern: "HH:mm" } }, "userEnteredFormat.numberFormat");
+  // last, because the formats above replace a cell's whole text format
+  for (const title of [...Object.keys(TABS), "_caltab"]) {
+    if (ids.has(title)) cell({ sheetId: ids.get(title) }, { textFormat: { fontFamily: FONT } }, "userEnteredFormat.textFormat.fontFamily");
+  }
   out.push(...charts(ids));
   return out;
 }
@@ -297,6 +305,7 @@ function charts(ids: Map<string, number>) {
         chart: {
           spec: {
             title,
+            fontName: FONT,
             hiddenDimensionStrategy: "SHOW_ALL",
             basicChart: {
               chartType, legendPosition: legend, headerCount,
