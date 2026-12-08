@@ -275,6 +275,9 @@ test("the signing page's three steps work against the relay", async () => {
   const put = await fetch(`${base}/v1/rows/${id}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ wallet: owner.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 600) * 1000, mode: "presigned", reduceOnly: false }) });
   const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
   assert.match((await (await fetch(`${base}/r/${id}?k=${k}`)).text()), /Sign ahead, cancel/);
+  const reviewed = await (await fetch(`${base}/r/${id}?k=${k}`)).text();
+  assert.match(reviewed, /https:\/\/solflare\.com\/ul\/v1\/browse\/http%3A[^"]*sign%2Fdddddddddddd/);
+  assert.match(reviewed, /https:\/\/phantom\.com\/ul\/browse\//);
   const shell = await fetch(`${base}/sign/${id}?k=${k}`);
   assert.match(shell.headers.get("content-security-policy")!, /script-src 'self'; connect-src 'self'/);
   assert.doesNotMatch(await shell.text(), /<script(?![^>]*src="\/sign\.js")/);

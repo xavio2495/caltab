@@ -15,6 +15,17 @@ button{display:block;width:100%;font:inherit;background:#0a0a0a;color:#fff;paddi
 const esc = (v: unknown) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const utc = (s: number) => new Date(s * 1000).toISOString().replace("T", " ").replace(".000Z", " UTC");
 
+// Wallet "browse" links open the signing page inside the wallet's own browser. No session or
+// encryption key is involved: the wallet is simply there when the page loads.
+const signLinks = (signUrl: string) => {
+  const url = encodeURIComponent(signUrl);
+  const ref = encodeURIComponent(new URL(signUrl).origin);
+  return `<h2>Sign ahead, cancel, or get your deposit back</h2>
+<a class="go" href="${esc(`https://solflare.com/ul/v1/browse/${url}?ref=${ref}`)}">Open in Solflare</a>
+<a class="go" href="${esc(`https://phantom.com/ul/browse/${url}?ref=${ref}`)}">Open in Phantom</a>
+<a class="go" href="${esc(signUrl)}">Use a wallet in this browser</a>`;
+};
+
 export async function page(row: Row, view: View | null, problems: string[], walletUrl: string | null, note: string, signUrl: string | null = null) {
   const lines: [string, unknown, unknown][] = [
     ["Market", row.market, view?.market],
@@ -40,5 +51,5 @@ ${lines.map(([k, a, b]) => `<tr><th scope="row">${k}</th><td>${esc(a)}</td><td>$
 </tbody></table>
 ${wallet ? `<a class="go" href="${esc(wallet)}">Open in wallet</a><p>On a computer, scan with your phone wallet:</p>${await QRCode.toString(wallet, { type: "svg", margin: 1 })}` : ""}
 <p>${esc(note)}</p>
-${signUrl && !problems.length ? `<a class="go" href="${esc(signUrl)}">Sign ahead, cancel, or get your deposit back</a>` : ""}</html>`;
+${signUrl && !problems.length ? signLinks(signUrl) : ""}</html>`;
 }

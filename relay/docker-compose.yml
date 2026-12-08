@@ -3,7 +3,8 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "${PORT:-8787}:8787"
+      # local by default; the https profile reaches the relay inside the compose network
+      - "${RELAY_BIND:-127.0.0.1}:${PORT:-8787}:8787"
     environment:
       RELAY_TOKEN: ${RELAY_TOKEN:?set RELAY_TOKEN, for example with openssl rand -hex 32}
       LINK_SECRET: ${LINK_SECRET:?set LINK_SECRET to a second random value}
@@ -13,9 +14,23 @@ services:
       VENUE_FILE: ${VENUE_FILE:-}
       ROW_BAND_PCT: ${ROW_BAND_PCT:-}
       PHOENIX_BUILDER_CODE: ${PHOENIX_BUILDER_CODE:-}
+      # only for the Excel add-in, e.g. https://localhost:3000 while developing it
+      ADDIN_ORIGIN: ${ADDIN_ORIGIN:-}
     volumes:
       - rows:/app/data
-      # put the testnet venue file here and set VENUE_FILE=venue/testnet.json
-      - ./venue:/app/venue:ro
+  # HTTPS with an automatic certificate: docker compose --profile https up -d
+  # with RELAY_HOSTNAME=relay.example.com and PUBLIC_URL=https://relay.example.com
+  caddy:
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${RELAY_HOSTNAME:-localhost} --to relay:8787
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy:/data
 volumes:
   rows:
+  caddy:
