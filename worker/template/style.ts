@@ -52,10 +52,12 @@ const NOTES: Record<string, string> = {
   Dashboard: "Charts of what the worker writes.",
 };
 
-type Format = "usd" | "pct" | "units" | "time" | "clock" | "int";
+type Format = "usd" | "pct" | "rate" | "units" | "time" | "clock" | "int";
 const PATTERN: Record<Format, { type: string; pattern: string }> = {
   usd: { type: "NUMBER", pattern: "#,##0.00" },
   pct: { type: "NUMBER", pattern: "0.00" },
+  // hourly funding is around a thousandth of a percent
+  rate: { type: "NUMBER", pattern: "0.00000" },
   units: { type: "NUMBER", pattern: "#,##0.####" },
   time: { type: "DATE_TIME", pattern: "yyyy-mm-dd hh:mm" },
   clock: { type: "TIME", pattern: "hh:mm" },
@@ -103,9 +105,9 @@ const TABS: Record<string, Tab> = {
   Audit: { header: [1], frozen: [2, 1], widths: [110, 160, 70, 60, 80, 80, 360, 180], formats: [["E", "units", 2], ["F", "usd", 2]], written: ["A:H"] },
   Risk: {
     header: [5, 108], frozen: [0, 1], widths: [220, 120, 80, 80, 80, 80, 80, 90, 80, 90, 90, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80],
-    formats: [["D", "units", 6], ["E:I", "usd", 6], ["J", "pct", 6], ["K:P", "usd", 6], ["Q:U", "pct", 6], ["B", "usd", 1]],
+    formats: [["D", "units", 6], ["E:I", "usd", 6], ["J", "pct", 6], ["K", "rate", 6], ["L:P", "usd", 6], ["Q:U", "pct", 6], ["B", "usd", 1]],
   },
-  Dashboard: { header: [0, 9], widths: [90, 90, 90, 160, 80, 80], formats: [["B", "usd", 1], ["C", "pct", 1]], written: ["A:F"] },
+  Dashboard: { header: [0, 9], widths: [90, 90, 90, 160, 80, 80], formats: [["B", "usd", 1], ["C", "rate", 1]], written: ["A:F"] },
 };
 
 const column = (letters: string) => [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
