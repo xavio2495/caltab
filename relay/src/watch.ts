@@ -69,7 +69,7 @@ async function step(row: Stored, rpc: Rpc<SolanaRpcApi>, venue: Venue, now: numb
   }
   // The nonce moved and our transaction is nowhere: the user cancelled.
   const { data } = await fetchNonce(rpc, address(signed.nonceAccount), { commitment: "confirmed" });
-  if (data.blockhash !== signed.nonce) return seen ? null : { status: "cancelled" };
+  if (data.blockhash !== signed.nonce) return seen ? null : { status: "cancelled", signed: undefined }; // drop the dead bytes
   if (now > row.notAfter) return over ? { status: "missed" } : null;
   const result = await sendIfSimulates(rpc, signed.wire);
   return result.sent && row.status !== "sent" ? { status: "sent" } : null;

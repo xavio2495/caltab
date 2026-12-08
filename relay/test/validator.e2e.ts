@@ -32,6 +32,7 @@ import { buildTransaction, signedForRow, wire, type Row } from "../src/order.ts"
 import { describe, differences } from "../src/review.ts";
 import { sendIfSimulates } from "../src/send.ts";
 import { relay } from "../src/server.ts";
+import { plan, type Step } from "../src/steps.ts";
 import { tick } from "../src/watch.ts";
 import { createMarketInstructions, MARKET_SIZE, setPriceInstruction, testVenue } from "../src/testvenue.ts";
 import { guardedMessage } from "../src/tx.ts";
@@ -211,7 +212,7 @@ test("the relay stores a signed row, sends it in its window, records the fill, a
   await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
   const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
   const token = "t".repeat(32);
-  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 59 }] }), { testVenue: venue }).listen(0);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 59 }] }), { testVenue: venue, rpc }).listen(0);
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const auth = { authorization: `Bearer ${token}` };
 
@@ -249,5 +250,54 @@ test("the relay stores a signed row, sends it in its window, records the fill, a
   const { err } = await send((await partiallySignTransaction([owner.keyPair], await buildTransaction(third.row, venue, latest))) as Transaction);
   assert.equal(err, null);
   await settle("cccccccccccc", "filled");
+
+  const audit = (await (await fetch(`${base}/v1/rows/aaaaaaaaaaaa/audit`, { headers: auth })).json()) as any;
+  assert.equal(audit.matches, true);
+  assert.equal(audit.memo, "caltab:aaaaaaaaaaaa");
+  assert.deepEqual([audit.order.market, audit.order.side, audit.order.units, audit.order.limitPrice], ["SOL", "buy", 0.5, 59.5]);
+  assert.equal((await fetch(`${base}/v1/rows/bbbbbbbbbbbb/audit`, { headers: auth })).status, 404);
+  assert.deepEqual(server.rows.positions(owner.address), [{ market: "SOL", size: 1, entry: 59 }]);
+  server.close();
+});
+
+test("the signing page's three steps work against the relay", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const market = await generateKeyPairSigner();
+  await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  const venue = await testVenue(programId, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 100, baseLotsDecimals: 2 }]);
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [{ symbol: "SOL", mark_price: 59 }] }), { testVenue: venue, rpc }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const start = Number(await chainTime()) + 3600;
+  const id = "dddddddddddd";
+  const put = await fetch(`${base}/v1/rows/${id}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ wallet: owner.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 600) * 1000, mode: "presigned", reduceOnly: false }) });
+  const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
+  assert.match((await (await fetch(`${base}/r/${id}?k=${k}`)).text()), /Sign ahead or cancel/);
+  const shell = await fetch(`${base}/sign/${id}?k=${k}`);
+  assert.match(shell.headers.get("content-security-policy")!, /script-src 'self'; connect-src 'self'/);
+  assert.doesNotMatch(await shell.text(), /<script(?![^>]*src="\/sign\.js")/);
+  assert.equal((await fetch(`${base}/sign.js`)).status, 200);
+
+  const next = async () => (await (await fetch(`${base}/sign/${id}/step?k=${k}`)).json()) as Step;
+  // what the page does: plan, sign the passed bytes, post them back
+  async function signStep(expected: string) {
+    const step = await until(expected, async () => {
+      const s = await next();
+      return s.step === expected && s;
+    });
+    const { bytes, problems } = await plan(step);
+    assert.deepEqual(problems, []);
+    const signed = await partiallySignTransaction([owner.keyPair], { messageBytes: bytes as never, signatures: { [owner.address]: null } });
+    const transaction = getBase64EncodedWireTransaction(signed as Transaction);
+    const [path, body] = expected === "order"
+      ? ["signed", { transaction, nonceAccount: step.nonceAccount, nonce: step.nonce }]
+      : ["sign", { transaction, blockhash: step.blockhash, lastValidBlockHeight: step.lastValidBlockHeight }];
+    assert.equal((await fetch(`${base}/${path}/${id}?k=${k}`, { method: "POST", body: JSON.stringify(body) })).status, 200, expected);
+  }
+  await signStep("setup");
+  await signStep("order");
+  await signStep("cancel");
+  await until("cancelled", async () => (await tick(server.rows, rpc, venue, start + 1), server.rows.list().find((r) => r.id === id)!.status === "cancelled"));
+  assert.equal((await next()).step, "done");
   server.close();
 });
