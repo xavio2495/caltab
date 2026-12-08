@@ -65,7 +65,7 @@ export const NAMED_FUNCTIONS = [
     name: "HEDGE",
     args: ["driver"],
     description: "Units (+ buy, - sell), notional USD, average fill, residual swing",
-    formula: `=ARRAYFORMULA(IFS(${STALE}, ISNA(XMATCH(driver, Drivers!$A$2:$A$51)), "#N/A: no driver "&driver, TRUE, LET(line, XMATCH(driver, Drivers!$A$2:$A$51), state, INDEX(Drivers!$O$2:$O$51, line), IF(state<>"ok", "#N/A: "&state, INDEX(Drivers!$K$2:$N$51, line, 0)))))`,
+    formula: `=ARRAYFORMULA(IFS(${STALE}, ISNA(XMATCH(driver, Drivers!$A$2:$A$51)), "#N/A: no driver "&driver, TRUE, LET(line, XMATCH(driver, Drivers!$A$2:$A$51), state, INDEX(Drivers!$O$2:$O$51, line), IF(state<>"ok", "#N/A: "&state, HSTACK(INDEX(Drivers!$K$2:$K$51, line), INDEX(Drivers!$L$2:$L$51, line), INDEX(Drivers!$M$2:$M$51, line), INDEX(Drivers!$N$2:$N$51, line))))))`,
   },
 ];
 
@@ -109,7 +109,7 @@ export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ...after.map((c): [string, string[][]] => [`Risk!${c}7`, [[live(`IF(ISNUMBER(I7:I106), (I7:I106/(F7:F106*(1+${c}$6/100))-1)*100, I7:I106)`)]]]),
   ["Risk!A108:Q108", [["Your drivers (continuous, sized): each shock moves the driver by that % of the market's mark", "", "", "", "", "", "", "", "", "", "", "change in your target", "", "", "", "", "net with the sized hedge"]]],
   ["Risk!A109:E109", [["driver", "market", "hedge units", "mark", "target per $1"]]],
-  ["Risk!A110", [[`=IFNA(FILTER({Drivers!$A$2:$A$51, Drivers!$F$2:$F$51, Drivers!$K$2:$K$51}, Drivers!$C$2:$C$51="continuous", Drivers!$O$2:$O$51="ok"), "")`]]],
+  ["Risk!A110", [[`=ARRAYFORMULA(IFNA(FILTER({Drivers!$A$2:$A$51, Drivers!$F$2:$F$51, Drivers!$K$2:$K$51}, Drivers!$C$2:$C$51="continuous", Drivers!$O$2:$O$51="ok"), ""))`]]],
   ["Risk!D110", [[driverRows(`XLOOKUP(B110:B159, ${MARKET}, ${col("B")})`)]]],
   ["Risk!E110", [[driverRows(perDollar)]]],
   ...pnl.map((c): [string, string[][]] => [`Risk!${c}110`, [[driverRows(`E110:E159*D110:D159*${c}$6/100`)]]]),
