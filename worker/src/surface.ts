@@ -35,6 +35,8 @@ export type Settings = {
   wallets: string[];
   /** which network positions are shown from; orders are always testnet */
   positions: "testnet" | "mainnet";
+  /** "Share model values with my AI": off unless the owner turns it on */
+  shareValues?: boolean;
 };
 
 /** Words the owner wrote. A surface returns only the owner's own, never anyone else's. */
@@ -73,6 +75,10 @@ export type HedgeResult = {
   avgFill: number | null;
   residual: number | null;
   status: string;
+  kind?: "binary" | "continuous";
+  /** the driver's and target's values, sent on only if the owner shares them */
+  value?: number | null;
+  target?: { name: string; value: number | null };
 };
 
 export type OrderView = {

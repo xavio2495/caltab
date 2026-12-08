@@ -47,7 +47,7 @@ export function session(sheets: Sheets, relay: () => Relay, bound: () => boolean
     // Excel is testnet only
     await sheets.set([["Settings!B3", [["testnet"]]]]);
     const quiet: Sheets = { ...sheets, set: (data, input) => sheets.set(data.filter(([range]) => !UNREAD.has(range)), input) };
-    await tick(quiet, capture, null);
+    await tick(quiet, capture, null, false, "", null, "excel");
     const [names, hedges] = await sheets.get(["Drivers!A2:A51", "Drivers!K2:O51"]);
     // the model's drivers too; one of the same name in Drivers wins
     const tabs = (await sheets.meta()).sheets.map((s: any) => s.properties.title);

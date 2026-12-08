@@ -37,3 +37,23 @@ test("a driver named in both places means the Drivers tab", async () => {
   await tick(m.sheets, relay);
   assert.match(String(m.cells.get("Intents!B2")), /not ready: run sensitivities first/);
 });
+
+test("each tick hands the results to the relay; cell values only when sharing is on", async () => {
+  for (const sharing of [false, true]) {
+    const m = fake({
+      "Settings!B5": sharing, "Drivers!A2": "flip", "Drivers!B2": "Model!B1", "Drivers!E2": "Model!B2", "Drivers!F2": "SOL", "Model!B1": 58.8, "Model!B2": 999,
+      "ModelCells!A2": "SOL price", "ModelCells!B2": "driver", "ModelCells!C2": 58.8, "ModelCells!E2": "SOL", "ModelCells!G2": 1, "ModelCells!A3": "t", "ModelCells!B3": "target", "ModelCells!D3": "2*[SOL price]",
+    });
+    m.sheets.meta = async () => ({ sheets: ["Drivers", "ModelCells", "Model"].map((title) => ({ properties: { title } })) });
+    let sent: any;
+    await tick(m.sheets, async (path, method, body: any) => {
+      if (path === "/v1/hedges/sheet") return assert.equal(method, "PUT"), (sent = body);
+      return path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : path.startsWith("/v1/book/") ? book : { asOf: 5, markets, account: null };
+    });
+    assert.deepEqual([sent.asOf, sent.shareValues], [5, sharing]);
+    assert.deepEqual(sent.drivers.map((d: any) => [d.driver, d.status, d.units, d.kind]), [["flip", "run sensitivities first", null, "continuous"], ["SOL price", "ok", -2, "continuous"]]);
+    assert.deepEqual(sent.drivers.map((d: any) => [d.value, d.target?.value]), sharing ? [[58.8, 999], [58.8, 117.6]] : [[undefined, undefined], [undefined, undefined]]);
+    const allowed = ["driver", "market", "kind", "swing", "units", "notional", "avgFill", "residual", "status", "value", "target"];
+    assert.ok(sent.drivers.every((d: any) => Object.keys(d).every((k) => allowed.includes(k))), "nothing the schema refuses");
+  }
+});

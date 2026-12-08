@@ -16,6 +16,8 @@ import { titles } from "./titles.ts";
 import { watches } from "./watches.ts";
 import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
+import { share } from "./share.ts";
+import type { HedgeResult } from "./surface.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
 const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells"]);
@@ -86,9 +88,28 @@ async function hedgeRow(r: Cell[], stored: Cell[], model: string, markets: any, 
   }
 }
 
-export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null) {
+/** The Drivers tab's results; cell values are read only when the owner shares them. */
+async function driverResults(s: Sheets, rows: Cell[][], stored: Cell[][], flipped: Cell[][], shareValues: boolean): Promise<HedgeResult[]> {
+  const n = (v: unknown) => (typeof v === "number" ? v : null);
+  const list = rows.flatMap((r, i) => {
+    const d = driverOf(r);
+    if (!d.name) return [];
+    const [units, notional, avgFill, residual, status] = flipped[i] ?? [];
+    return [{
+      driver: d.name, market: d.market, kind: d.kind === "binary" ? ("binary" as const) : ("continuous" as const),
+      swing: n(stored[i]?.[0]), units: n(units), notional: n(notional), avgFill: n(avgFill), residual: n(residual), status: String(status || "run sensitivities first"),
+      cell: d.cell, to: d.target,
+    }];
+  });
+  const refs = shareValues ? list.flatMap((h) => [h.cell, h.to]).filter((c) => CELL.test(c) && !managed.has(c.split("!")[0].replaceAll("'", "").toLowerCase())) : [];
+  const got = refs.length ? await s.get(refs) : [];
+  const values = new Map(refs.map((ref, i) => [ref, n(got[i][0]?.[0])]));
+  return list.map(({ cell, to, ...h }) => ({ ...h, ...(shareValues ? { value: values.get(cell) ?? null, target: { name: to, value: values.get(to) ?? null } } : {}) }));
+}
+
+export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null, surface = "sheet") {
   const restored = await restore(s);
-  const [walletCell, runCell, rows, from] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom]);
+  const [walletCell, runCell, rows, from, sharing] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share]);
   // say which drivers an interrupted run had left changed
   const notes: Write[] = rows.flatMap((r, i) => {
     const d = driverOf(r);
@@ -151,8 +172,15 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
     const d = driverOf(r);
     if (d.name) offsets.set(key(d.name), { market: d.market, units: flipped[i]?.[0] as number, status: String(flipped[i]?.[4] ?? "") });
   });
-  for (const h of await modelTab(s, state.markets, relay)) if (!offsets.has(key(h.driver))) offsets.set(key(h.driver), h);
+  const computed = await modelTab(s, state.markets, relay);
+  for (const h of computed) if (!offsets.has(key(h.driver))) offsets.set(key(h.driver), h);
   state.hedges = offsets;
+
+  const shareValues = sharing[0]?.[0] === true;
+  const typed = await driverResults(s, rows, stored, flipped, shareValues);
+  const named = new Set(typed.map((h) => key(h.driver)));
+  const results = [...typed, ...computed.filter((h) => !named.has(key(h.driver)))];
+  if (results.length) await share(relay, surface, state.asOf, shareValues, results);
 
   await placeHedges(s, state.markets, Date.now());
   await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());

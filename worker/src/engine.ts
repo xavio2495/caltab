@@ -97,9 +97,19 @@ export async function sizeHedge(kind: string | undefined, market: string, swing:
 export async function run(cells: ModelCell[], markets: Markets, books: Books): Promise<HedgeResult[]> {
   const m = model(cells);
   const targets = m.role("target");
+  const read = (name: string) => {
+    try {
+      return m.value(name);
+    } catch {
+      return null;
+    }
+  };
   const out: HedgeResult[] = [];
   for (const d of m.role("driver")) {
     const result: HedgeResult = { driver: d.name, market: d.market ?? "", swing: null, units: null, notional: null, avgFill: null, residual: null, status: "" };
+    result.kind = d.kind === "binary" ? "binary" : "continuous";
+    result.value = read(d.name);
+    if (targets.length === 1) result.target = { name: targets[0].name, value: read(targets[0].name) };
     try {
       if (targets.length !== 1) throw new Error("the model needs exactly one target cell");
       const hedged = m.role("hedge").find((h) => m.reads(targets[0].name).has(key(h.name)));

@@ -41,6 +41,7 @@ test("the worker's tick sizes a hedge and puts an order row through the workbook
   for (const [k, v] of Object.entries(typed)) x.put(k, v);
   const puts: any[] = [];
   const relay = async (path: string, method = "GET", body?: any) => {
+    if (path.startsWith("/v1/hedges/")) return { stored: 0 };
     if (method === "PUT") {
       puts.push(body);
       return { id: path.split("/").pop(), status: "pending", link: "https://relay/r/1", fill: null };
