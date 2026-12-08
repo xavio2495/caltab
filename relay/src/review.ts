@@ -26,6 +26,7 @@ export async function page(row: Row, view: View | null, problems: string[], wall
     ["Not after", utc(row.notAfter), view && utc(view.notAfter)],
     ["Wallet", row.wallet, view?.wallet],
   ];
+  if (view?.builder) lines.push(["Builder fee goes to", "Caltab builder code", view.builder]);
   const wallet = walletUrl && !problems.length ? walletUrl : null;
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Caltab order ${esc(row.id)}</title>
@@ -39,5 +40,5 @@ ${lines.map(([k, a, b]) => `<tr><th scope="row">${k}</th><td>${esc(a)}</td><td>$
 </tbody></table>
 ${wallet ? `<a class="go" href="${esc(wallet)}">Open in wallet</a><p>On a computer, scan with your phone wallet:</p>${await QRCode.toString(wallet, { type: "svg", margin: 1 })}` : ""}
 <p>${esc(note)}</p>
-${signUrl && !problems.length ? `<a class="go" href="${esc(signUrl)}">Sign ahead or cancel</a>` : ""}</html>`;
+${signUrl && !problems.length ? `<a class="go" href="${esc(signUrl)}">Sign ahead, cancel, or get your deposit back</a>` : ""}</html>`;
 }

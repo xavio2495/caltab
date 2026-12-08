@@ -272,7 +272,7 @@ test("the signing page's three steps work against the relay", async () => {
   const id = "dddddddddddd";
   const put = await fetch(`${base}/v1/rows/${id}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ wallet: owner.address, market: "SOL", side: "buy", units: 0.5, limitPrice: 59.5, notBefore: start * 1000, notAfter: (start + 600) * 1000, mode: "presigned", reduceOnly: false }) });
   const k = new URL(((await put.json()) as { link: string }).link).searchParams.get("k");
-  assert.match((await (await fetch(`${base}/r/${id}?k=${k}`)).text()), /Sign ahead or cancel/);
+  assert.match((await (await fetch(`${base}/r/${id}?k=${k}`)).text()), /Sign ahead, cancel/);
   const shell = await fetch(`${base}/sign/${id}?k=${k}`);
   assert.match(shell.headers.get("content-security-policy")!, /script-src 'self'; connect-src 'self'/);
   assert.doesNotMatch(await shell.text(), /<script(?![^>]*src="\/sign\.js")/);
@@ -298,6 +298,11 @@ test("the signing page's three steps work against the relay", async () => {
   await signStep("order");
   await signStep("cancel");
   await until("cancelled", async () => (await tick(server.rows, rpc, venue, start + 1), server.rows.list().find((r) => r.id === id)!.status === "cancelled"));
-  assert.equal((await next()).step, "done");
+  const balance = async () => (await rpc.getBalance(owner.address, { commitment: "confirmed" }).send()).value;
+  const before = await balance();
+  await signStep("reclaim");
+  await until("account closed", async () => (await next()).step === "done");
+  // the whole rent comes back, less one signature fee
+  assert.equal((await balance()) - before, (await rpc.getMinimumBalanceForRentExemption(BigInt(getNonceSize())).send()) - 5000n);
   server.close();
 });

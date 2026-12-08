@@ -6,8 +6,16 @@ services:
       - "${PORT:-8787}:8787"
     environment:
       RELAY_TOKEN: ${RELAY_TOKEN:?set RELAY_TOKEN, for example with openssl rand -hex 32}
+      LINK_SECRET: ${LINK_SECRET:?set LINK_SECRET to a second random value}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8787}
+      SOLANA_RPC_URL: ${SOLANA_RPC_URL:-}
+      HELIUS_API_KEY: ${HELIUS_API_KEY:-}
+      VENUE_FILE: ${VENUE_FILE:-}
+      ROW_BAND_PCT: ${ROW_BAND_PCT:-}
+      PHOENIX_BUILDER_CODE: ${PHOENIX_BUILDER_CODE:-}
     volumes:
       - rows:/app/data
+      # put the testnet venue file here and set VENUE_FILE=venue/testnet.json
+      - ./venue:/app/venue:ro
 volumes:
   rows:

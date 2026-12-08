@@ -1,0 +1,64 @@
+{
+ "exchange": {
+  "programId": "7Xj3eMxrxyMxYLcaepYGyfH791h471tABe3nS65L3RPt",
+  "globalConfig": "ERygE3RBNv9oUeBNqje4EUbXDFKf7KVPKpteWKQmCZCm",
+  "logAuthority": "CeaaXQwanaf37k7Nbj8dPG7gz4kEZTkQfGjjtSaxQj3L",
+  "perpAssetMap": "4HkrvpRa4DCmTa5gX5oLmYPYMsdQunZXUNz9A8zCiiEw",
+  "globalTraderIndex": [
+   "F8rx2Rz5iSiLmHtu6AUPLfJFV3eHDo9TewvZCDaiDbko"
+  ],
+  "activeTraderBuffer": [
+   "Gw1DKoNoNpgtwykRSC8Xfh8roHdhcZ3uK1BL3vY9CYKQ"
+  ]
+ },
+ "markets": [
+  {
+   "symbol": "SOL",
+   "marketPubkey": "FQSpDfPNJgbZJTkizDYFXbrPzr7j1nFu17zMuTdA1vPG",
+   "tickSize": 100,
+   "baseLotsDecimals": 2,
+   "splinePubkey": "5rcE3Xb68rfTHBYNfmT9rgm5T8VHhDWwjswR5ZH9sPFi",
+   "marketStatus": "active"
+  },
+  {
+   "symbol": "BTC",
+   "marketPubkey": "7xBaUCH9Lio5Ere1YJ6TQuUuDPPeZAB3y5EjRM9Rd8RM",
+   "tickSize": 100,
+   "baseLotsDecimals": 4,
+   "splinePubkey": "HjBfCu7hfkDwnJ1QcZELdrQDcZcCWS2MSeXqDEx2mzuY",
+   "marketStatus": "active"
+  },
+  {
+   "symbol": "ETH",
+   "marketPubkey": "2VaRYnRpDJJ2MApP4bkZuMfdQDBrLjiBbFsJrxubmTvg",
+   "tickSize": 100,
+   "baseLotsDecimals": 3,
+   "splinePubkey": "6WHRjhFzUgKFTLmtMxmhWmHGVnd4crwDcqARSonT7Z4G",
+   "marketStatus": "active"
+  },
+  {
+   "symbol": "GOLD",
+   "marketPubkey": "3nqDJhRcBiCXJxEGixQx6KRam1MFsXmnZJmxKKwS2HP1",
+   "tickSize": 100,
+   "baseLotsDecimals": 3,
+   "splinePubkey": "79UsvnfaehbSPT8C9M7AYsBgKTPnjDXVZg8pb7nKjJ3Q",
+   "marketStatus": "active"
+  },
+  {
+   "symbol": "SPY",
+   "marketPubkey": "2oSLRpND9gorbQuGiMm3yTnjjGqZUdUDfY72kCVRhV5n",
+   "tickSize": 10,
+   "baseLotsDecimals": 3,
+   "splinePubkey": "3NCy7qab7ULVdsBpzScfPJXpGNvMM4Xxz9tFTrp8Vxn5",
+   "marketStatus": "active"
+  },
+  {
+   "symbol": "EURUSD",
+   "marketPubkey": "DQE5d7JCvqtroJJ6iVDRnKB1RPVL2aGP9fTVM36DH4xL",
+   "tickSize": 1,
+   "baseLotsDecimals": 1,
+   "splinePubkey": "4d1q4eHvbnFcZfxMmSDU5eTWRu1TwA7sj4nVxGKqvhVu",
+   "marketStatus": "active"
+  }
+ ]
+}

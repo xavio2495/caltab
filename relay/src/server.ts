@@ -2,12 +2,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
-import { createSolanaRpc, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
+import { address, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
 import { fetchMaybeNonce, getNonceSize } from "@solana-program/system";
 import { buildTransaction, signedBy, signedForRow, wire, type Venue } from "./order.ts";
 import { describe, differences, page, STYLE } from "./review.ts";
 import { sendIfSimulates } from "./send.ts";
 import { nonceAddress, stepTransaction } from "./steps.ts";
+import { patientRpc } from "./rpc.ts";
 import { RowError, rowStore } from "./rows.ts";
 import { tick } from "./watch.ts";
 import { account, markets } from "./state.ts";
@@ -23,17 +24,22 @@ export function relay(
   get: (path: string) => Promise<any> = phoenix,
   {
     db = ":memory:",
+    // Row links are keyed apart from the API token, so rotating the token keeps calendar links working.
+    linkSecret = token,
     publicUrl = "http://localhost:8787",
     bandPct = 2,
     // The venue orders are signed for. Without one, rows can be reviewed but not signed.
     testVenue = null as Venue | null,
+    // Phoenix builder code, for Phoenix orders only; the test venue never carries it.
+    builder = "",
     blockhash = null as null | (() => Promise<{ blockhash: string; lastValidBlockHeight: bigint }>),
     rpc = null as null | Rpc<SolanaRpcApi>,
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
   const want = sha(`Bearer ${token}`);
-  const rows = rowStore(db, token, publicUrl, bandPct);
+  if (builder) address(builder); // refuse to start with a malformed code
+  const rows = rowStore(db, linkSecret, publicUrl, bandPct);
   const cache = new Map<string, { until: number; value: Promise<any> }>();
   // Shared cache for exchange-wide data, so refreshes do not run into Phoenix rate limits.
   const cached = (path: string, ms: number) => {
@@ -47,9 +53,9 @@ export function relay(
   };
 
   const venue = async (): Promise<Venue> => {
-    if (testVenue) return testVenue;
+    if (testVenue) return { ...testVenue, builder: undefined };
     const snapshot = await cached("/v1/exchange/snapshot", 60_000);
-    return { exchange: snapshot.exchange, markets: Object.values(snapshot.markets) as Venue["markets"] };
+    return { exchange: snapshot.exchange, builder: builder || undefined, markets: Object.values(snapshot.markets) as Venue["markets"] };
   };
 
   // Builds the row's transaction and reads it back.
@@ -110,20 +116,26 @@ export function relay(
     const nonceAccount = await nonceAddress(row.wallet, row.id);
     const base = { row: { ...row, signed: undefined, fill: undefined }, venue: testVenue, nonceAccount };
     const open = row.status === "pending" && Date.now() / 1000 < row.notAfter;
-    if (!open && row.status !== "signed" && row.status !== "sent") return { ...base, step: "done" as const };
+    const live = row.status === "signed" || row.status === "sent";
+    const account = await fetchMaybeNonce(rpc, nonceAccount, { commitment: "confirmed" });
+    if (!open && !live && !account.exists) return { ...base, step: "done" as const };
     const { value } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
     const latest = { blockhash: value.blockhash, lastValidBlockHeight: String(value.lastValidBlockHeight) };
-    const account = await fetchMaybeNonce(rpc, nonceAccount, { commitment: "confirmed" });
-    if (!open) return { ...base, ...latest, step: "cancel" as const };
+    if (live) return { ...base, ...latest, step: "cancel" as const };
+    // the row is over: its nonce account still holds the user's deposit
+    if (!open) {
+      const { value: lamports } = await rpc.getBalance(nonceAccount, { commitment: "confirmed" }).send();
+      return { ...base, ...latest, step: "reclaim" as const, lamports: String(lamports) };
+    }
     if (account.exists) return { ...base, step: "order" as const, nonce: account.data.blockhash as string };
     const lamports = await rpc.getMinimumBalanceForRentExemption(BigInt(getNonceSize())).send();
     return { ...base, ...latest, step: "setup" as const, lamports: String(lamports) };
   }
 
-  // A signed nonce setup or cancel comes back: it must be exactly what the page was given.
+  // A signed nonce setup, cancel or deposit return comes back: it must be exactly what the page was given.
   async function submit(id: string, k: string, req: IncomingMessage) {
     const next = await nextStep(id, k);
-    if (next.step !== "setup" && next.step !== "cancel") throw new RowError(409, `nothing to submit, next is ${next.step}`);
+    if (next.step === "order" || next.step === "done") throw new RowError(409, `nothing to submit, next is ${next.step}`);
     const { transaction, blockhash, lastValidBlockHeight } = (await json(req)) ?? {};
     const good = async () => {
       const asked = { ...next, blockhash, lastValidBlockHeight };
@@ -279,10 +291,14 @@ if (import.meta.main) {
   const port = Number(process.env.PORT || 8787);
   const dir = process.env.DATA_DIR || "data";
   mkdirSync(dir, { recursive: true });
-  const rpc = createSolanaRpc(process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com");
+  const rpc = patientRpc(process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com");
   const venue: Venue | null = process.env.VENUE_FILE ? JSON.parse(readFileSync(process.env.VENUE_FILE, "utf8")) : null;
+  const linkSecret = process.env.LINK_SECRET ?? "";
+  if (linkSecret.length < 32 || linkSecret === process.env.RELAY_TOKEN) throw new Error("LINK_SECRET must be at least 32 characters and differ from RELAY_TOKEN");
   const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {
+    linkSecret,
     testVenue: venue,
+    builder: process.env.PHOENIX_BUILDER_CODE || "",
     blockhash: async () => (await rpc.getLatestBlockhash().send()).value,
     rpc,
     db: `${dir}/rows.db`,

@@ -7,7 +7,7 @@ const venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta
 const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
 const row = { id: "0123456789ab", wallet, market: "SOL", side: "buy" as const, units: "0.5", limit: "59.5", notBefore: 1_800_000_000, notAfter: 1_800_000_600, reduceOnly: false };
 const base = { row, venue, nonceAccount: await nonceAddress(wallet, row.id), blockhash: "4NCYB3kRT8sCNodPNuCZo8VUh4xqpBQxsxed2wd9xaD4", lastValidBlockHeight: "1", lamports: "1447680", nonce: "4NCYB3kRT8sCNodPNuCZo8VUh4xqpBQxsxed2wd9xaD4" };
-const steps = ["setup", "order", "cancel"] as const;
+const steps = ["setup", "order", "cancel", "reclaim"] as const;
 const bytes = async (s: Step) => new Uint8Array((await stepTransaction(s)).messageBytes);
 
 test("each step shows its decoded transaction and offers exactly its bytes", async () => {

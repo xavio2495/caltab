@@ -5,6 +5,7 @@ import {
   getCreateAccountWithSeedInstruction,
   getInitializeNonceAccountInstruction,
   getNonceSize,
+  getWithdrawNonceAccountInstruction,
   SYSTEM_PROGRAM_ADDRESS,
 } from "@solana-program/system";
 import {
@@ -25,7 +26,7 @@ import { buildTransaction, type Row, type Venue } from "./order.ts";
 const MAX_DEPOSIT = 2_000_000n; // lamports; a nonce account's rent is about 1.45 million
 
 export type Step = {
-  step: "setup" | "order" | "cancel" | "done";
+  step: "setup" | "order" | "cancel" | "reclaim" | "done";
   row: Row;
   venue: Venue;
   nonceAccount: Address;
@@ -59,7 +60,10 @@ export async function stepTransaction(s: Step) {
           }),
           getInitializeNonceAccountInstruction({ nonceAccount: s.nonceAccount, nonceAuthority: owner.address }),
         ]
-      : [getAdvanceNonceAccountInstruction({ nonceAccount: s.nonceAccount, nonceAuthority: owner })];
+      : s.step === "cancel"
+        ? [getAdvanceNonceAccountInstruction({ nonceAccount: s.nonceAccount, nonceAuthority: owner })]
+        : // the whole balance, back to the wallet that paid it; this closes the account
+          [getWithdrawNonceAccountInstruction({ nonceAccount: s.nonceAccount, recipientAccount: owner.address, nonceAuthority: owner, withdrawAmount: BigInt(s.lamports!) })];
   const message = setTransactionMessageLifetimeUsingBlockhash(
     { blockhash: s.blockhash as Blockhash, lastValidBlockHeight: BigInt(s.lastValidBlockHeight!) },
     setTransactionMessageFeePayerSigner(owner, createTransactionMessage({ version: 0 })),
@@ -73,7 +77,7 @@ const same = (a: ArrayLike<number>, b: ArrayLike<number>) => a.length === b.leng
 export async function plan(s: Step, offered: Uint8Array | null = null) {
   const lines: [string, string, string][] = [];
   const problems: string[] = [];
-  const title = { setup: "Step 1: create the order's nonce account", order: "Step 2: sign the order", cancel: "Cancel the order", done: "Nothing to sign" }[s.step];
+  const title = { setup: "Step 1: create the order's nonce account", order: "Step 2: sign the order", cancel: "Cancel the order", reclaim: "Get your deposit back", done: "Nothing to sign" }[s.step];
   if (s.step === "done") return { title, lines, problems, bytes: null };
 
   const expected = await stepTransaction(s);
@@ -96,7 +100,8 @@ export async function plan(s: Step, offered: Uint8Array | null = null) {
     if (s.step === "setup") {
       if (BigInt(s.lamports!) > MAX_DEPOSIT) problems.push("deposit is too large");
       lines.push(["Deposit (SOL)", "refundable rent", String(Number(s.lamports) / 1e9)]);
-    } else lines.push(["Effect", "cancel", "the signed order can never be sent"]);
+    } else if (s.step === "cancel") lines.push(["Effect", "cancel", "the signed order can never be sent"]);
+    else lines.push(["Returned to you (SOL)", "the nonce account's whole balance", String(Number(s.lamports) / 1e9)]);
   }
   return { title, lines, problems, bytes: problems.length ? null : new Uint8Array(expected.messageBytes) };
 }
