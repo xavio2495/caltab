@@ -1,0 +1,9 @@
+# planning docs stay private; README is force-added only at the final commits
+claude-docs/
+*.md
+node_modules/
+.env*
+out/
+dist/
+.next/
+.clasprc.json
