@@ -1,4 +1,5 @@
 // The shared runtime: the task pane, the refresh loop and the custom functions.
+import { binding } from "./bind.ts";
 import { relayClient } from "../../worker/src/relay.ts";
 import { excelSheets } from "./excel-sheets.ts";
 import { register } from "./register.ts";
@@ -11,11 +12,12 @@ declare const Office: any, Excel: any, CustomFunctions: any;
 const EVERY_MS = 15_000;
 const sheets = excelSheets({ run: (...args: unknown[]) => Excel.run(...args) });
 let store: ReturnType<typeof settings>;
+let book: ReturnType<typeof binding>;
 const live = session(sheets, () => {
   const { url, token } = store.load();
   if (!url || !token) throw new Error("enter the relay URL and token");
   return relayClient(url, token);
-});
+}, () => book.bound());
 register(CustomFunctions, live);
 
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
@@ -36,6 +38,7 @@ const refresh = async () => {
 
 Office.onReady(async () => {
   store = settings(localStorage, Office.context.partitionKey ?? "");
+  book = binding(Office.context.document.settings, localStorage, Office.context.partitionKey ?? "");
   const { url, token } = store.load();
   field("url").value = url;
   field("token").value = token;
@@ -43,6 +46,11 @@ Office.onReady(async () => {
   document.getElementById("save")!.onclick = () =>
     show(async () => {
       store.save(field("url").value.trim(), field("token").value.trim());
+      await refresh();
+    });
+  document.getElementById("connect")!.onclick = () =>
+    show(async () => {
+      await book.connect();
       // reopening this workbook starts the functions and the refresh by itself
       await Office.addin.setStartupBehavior(Office.StartupBehavior.load);
       await refresh();
@@ -59,7 +67,7 @@ Office.onReady(async () => {
     });
 
   // a driver cell left flipped by a closed workbook is put back before anything else
-  if (await ready(Excel)) await show(live.recover);
+  if (book.bound() && (await ready(Excel))) await show(() => live.recover());
   const loop = async () => {
     if (store.load().token) {
       // odds need no tabs, so they are read even before the workbook is set up

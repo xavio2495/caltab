@@ -12,7 +12,7 @@ test("PM streams the relay's odds, shows nulls empty, and stops asking when remo
     asked.push(path);
     if (fail) throw new Error("jupiter 429");
     return { source: "jupiter", status: "live", question: "Q", yes: 0.4, no: null, time: Date.now(), sourceTime: null };
-  });
+  }, () => true);
   const handlers: Record<string, (...a: any[]) => void> = {};
   class CellError {
     code: string;

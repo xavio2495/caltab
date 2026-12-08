@@ -50,7 +50,7 @@ test("a refresh streams new values into registered functions", async () => {
   const live = session(excelSheets(x), () => async (path) => {
     asked.push(path);
     return path === "/v1/rows" ? { rows: [] } : { ...state(), asOf: Date.now() };
-  });
+  }, () => true);
   const handlers: Record<string, (...a: any[]) => void> = {};
   class CellError {
     code: string;

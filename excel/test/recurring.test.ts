@@ -20,7 +20,7 @@ test("a recurring line in the workbook becomes one order, put to the relay once"
     }
     if (path === "/v1/rows") return { rows };
     return { asOf: Date.now(), markets: { SOL: { mark: 100, tickSizeUsd: 0.01, lotSize: 0.1 } }, account: { positions: [] } };
-  });
+  }, () => true);
   await live.refresh();
   await live.refresh();
   assert.equal(rows.length, 1);

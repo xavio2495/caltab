@@ -10,7 +10,7 @@ import type { Market, Snapshot } from "./functions.ts";
 // writing it every refresh would wipe the undo history.
 const UNREAD = new Set([L.meta, L.markets, L.positions, L.accounts]);
 
-export function session(sheets: Sheets, relay: () => Relay) {
+export function session(sheets: Sheets, relay: () => Relay, bound: () => boolean) {
   let snapshot: Snapshot | null = null;
   const listeners = new Set<() => void>();
   let running: Promise<void> | null = null;
@@ -18,6 +18,10 @@ export function session(sheets: Sheets, relay: () => Relay) {
   // prediction markets the formulas ask for, with how many cells ask
   const watched = new Map<string, number>();
   const markets = new Map<string, Market>();
+  // nothing is read from or written to a workbook the user has not connected
+  const connected = () => {
+    if (!bound()) throw new Error('press "Connect this workbook" to sync this file');
+  };
   const notify = () => {
     for (const listener of listeners) listener();
   };
@@ -32,6 +36,7 @@ export function session(sheets: Sheets, relay: () => Relay) {
   }
 
   async function once() {
+    connected();
     const seen: { wallet: string; state: any }[] = [];
     const call = relay();
     const capture: Relay = async (path, method, body) => {
@@ -90,10 +95,14 @@ export function session(sheets: Sheets, relay: () => Relay) {
     },
     /** Puts the cells back, then asks the tick to run the drivers. */
     async runSensitivities() {
+      connected();
       await running?.catch(() => {});
       await sheets.set([["Settings!B2", [[true]]]]);
       await this.refresh();
     },
-    recover: () => restore(sheets),
+    async recover() {
+      connected();
+      await restore(sheets);
+    },
   };
 }

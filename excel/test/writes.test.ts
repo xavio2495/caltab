@@ -44,7 +44,7 @@ test("a refresh with nothing new to show writes no cell, though prices and time 
     if (path === "/v1/rows") return { rows };
     const asOf = 1_796_744_600_000 + calls++ * 15_000;
     return { asOf, markets: markets(fx.markets, fx.stats, null, asOf), account: account(fx.traderState, fx.markets, fx.stats) };
-  });
+  }, () => true);
   await live.refresh();
   assert.equal(x.value("Drivers!O2"), "ok");
   x.writes.length = 0;
