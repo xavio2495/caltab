@@ -2,7 +2,8 @@
 // and anything else is a question back to the writer, never a guess.
 
 export type Parsed = {
-  side: "buy" | "sell" | "close";
+  /** "hedge": offset a model driver; `market` then holds the driver's name */
+  side: "buy" | "sell" | "close" | "hedge";
   size: { units: number } | { usd: number } | { pct: number };
   market: string;
   price: { limit: number; bound?: "<=" | ">=" } | { within: number };
@@ -31,6 +32,7 @@ const CLOSE = new RegExp(`^close (?<share>all|half|${NUM} ?%)(?: of)? (?:my )?${
 const SWAP = new RegExp(
   `^(?<verb>swap) (?:\\$?(?<spend>${NUM}) usdc (?:to|for|into) (?<into>[a-z0-9]+)(?:-perp)?|(?<give>${NUM}) (?<outof>[a-z0-9]+)(?:-perp)? (?:to|for|into) usdc)(?: ${PRICE})?${TIME}$`,
 );
+const HEDGE = new RegExp(`^(?<verb>hedge) (?:my )?(?<driver>.+?)(?: ${PRICE})?${TIME}$`);
 const FIRST = ["SOL", "BTC", "ETH", "GOLD", "SPY", "EURUSD"];
 
 const num = (s: string) => Number(s.replaceAll(",", ""));
@@ -42,16 +44,17 @@ export function parseIntent(
 ): Outcome {
   const raw = text.trim().replace(/≤/g, "<=").replace(/≥/g, ">=");
   // only sentences that start like an order are ours to answer
-  if (!/^\W*(buy|sell|long|short|close|swap)\b/i.test(raw.normalize("NFKC").replace(/\p{Cf}/gu, ""))) return { ignore: true };
+  if (!/^\W*(buy|sell|long|short|close|swap|hedge)\b/i.test(raw.normalize("NFKC").replace(/\p{Cf}/gu, ""))) return { ignore: true };
   if (/[^\x20-\x7e]/.test(raw)) return { fix: "the text has characters that are not plain letters; type it again" };
   const s = raw.toLowerCase().replace(/\s+/g, " ").replace(/[.!]$/, "");
   if (/\b(if|when|unless|once)\b/.test(s)) return { fix: "conditions are not orders; make a watch instead" };
   if (/\bevery\b/.test(s)) return { fix: "for repeats use a repeating calendar event or the Recurring tab" };
-  const g = (TRADE.exec(s) ?? CLOSE.exec(s) ?? SWAP.exec(s))?.groups;
+  const g = (TRADE.exec(s) ?? CLOSE.exec(s) ?? SWAP.exec(s) ?? HEDGE.exec(s))?.groups;
   if (!g) return { fix: 'write it like "buy 0.5 SOL at 59 between 14:00 and 14:30 UTC" or "close half SOL at market"' };
 
   const asked = g.market ?? g.into ?? g.outof;
-  const found = ctx.markets.filter((m) => m.toLowerCase() === asked);
+  // a hedge names a driver of the model, not a market; its size comes from the model
+  const found = g.driver ? [g.driver] : ctx.markets.filter((m) => m.toLowerCase() === asked);
   if (found.length > 1) return { fix: `which market is "${asked}"?` };
   if (!found.length) {
     const list = [...FIRST.filter((m) => ctx.markets.includes(m)), ...ctx.markets.filter((m) => !FIRST.includes(m))];
@@ -59,7 +62,8 @@ export function parseIntent(
   }
 
   let size: Parsed["size"];
-  if (g.share) {
+  if (g.driver) size = { pct: 100 };
+  else if (g.share) {
     const pct = g.share === "all" ? 100 : g.share === "half" ? 50 : num(g.share.replace(/ ?%/, ""));
     if (!(pct > 0 && pct <= 100)) return { fix: "close takes a share above 0, up to 100%" };
     size = { pct };
@@ -74,7 +78,7 @@ export function parseIntent(
     const limit = num(g.at ?? g.bounded);
     if (!(limit > 0)) return { fix: "the price must be above 0" };
     price = { limit, ...(g.bound ? { bound: g.bound as "<=" | ">=" } : {}) };
-  } else if (g.mkt || g.pct || ctx.priceOptional) price = { within: num(g.mktpct ?? g.pct ?? String(AT_MARKET_PCT)) };
+  } else if (g.mkt || g.pct || g.driver || ctx.priceOptional) price = { within: num(g.mktpct ?? g.pct ?? String(AT_MARKET_PCT)) };
   else return { fix: 'say a price, like "at 59", or "at market"' };
 
   // the time groups are positional: the day words, then HH MM pairs
@@ -109,8 +113,8 @@ export function parseIntent(
   if (to <= ctx.now) return { fix: "that time has passed; say a later one, or tomorrow" };
   if (to - Math.max(from, ctx.now) < 300_000) return { fix: "the window must still have at least 5 minutes" };
 
-  const side = g.share ? "close" : g.verb === "buy" || g.verb === "long" || g.spend ? "buy" : "sell";
-  const assumed = !(g.at ?? g.bounded ?? g.mkt ?? g.pct);
+  const side = g.driver ? "hedge" : g.share ? "close" : g.verb === "buy" || g.verb === "long" || g.spend ? "buy" : "sell";
+  const assumed = !g.driver && !(g.at ?? g.bounded ?? g.mkt ?? g.pct);
   return { side, size, market: found[0], price, from, to, ...(g.verb === "swap" ? { swap: true as const } : {}), ...(assumed ? { assumed: true as const } : {}) };
 }
 
@@ -148,4 +152,21 @@ export function resolveIntent(p: Parsed, m: Info, position = 0): Order | { fix: 
   const usd = (units * m.mark).toFixed(2);
   const readback = `${buy ? "Buy" : "Sell"} ${units} ${p.market} (about $${usd}), ${buy ? "at most" : "at least"} ${limit}, ${when(p.from)} to ${when(p.to)} UTC${p.side === "close" ? ", reduce only" : ""}${p.assumed ? `. No price written: at market, within ${(p.price as { within: number }).within}% of the mark` : ""}${p.swap ? `. ${SWAP_NOTE}` : ""}`;
   return { side, market: p.market, units, limit, reduceOnly: p.side === "close", from: p.from, to: p.to, readback };
+}
+
+/** What the model says would offset one driver. */
+export type Hedge = { market: string; units: number | null; status: string };
+type World = { markets: Record<string, Info | undefined>; hedges?: Map<string, Hedge> };
+
+/** Exact numbers for any parsed sentence: from the market, the testnet position or the model. */
+export async function understand(p: Parsed, world: World, position: (market: string) => Promise<number>): Promise<Order | { fix: string }> {
+  if (p.side !== "hedge") return resolveIntent(p, world.markets[p.market]!, p.side === "close" ? await position(p.market) : 0);
+  const hedge = world.hedges?.get(p.market);
+  if (!hedge) return { fix: `the model has no driver called "${p.market}"` };
+  if (hedge.status !== "ok") return { fix: `the hedge for ${p.market} is not ready: ${hedge.status}` };
+  const info = world.markets[hedge.market];
+  if (!info) return { fix: `${p.market} is hedged at a price, not on a market, so there is nothing to order` };
+  if (!hedge.units) return { fix: `${p.market} needs no hedge: the target does not move with it` };
+  const order = resolveIntent({ ...p, side: hedge.units > 0 ? "buy" : "sell", market: hedge.market, size: { units: Math.abs(hedge.units) } }, info);
+  return "fix" in order ? order : { ...order, readback: `Hedge ${p.market}: ${order.readback}` };
 }

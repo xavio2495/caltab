@@ -4,6 +4,8 @@ import { HISTORY_MARKETS, HISTORY_ROWS } from "../template/style.ts";
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
 import { sizeHedge } from "./engine.ts";
+import { key } from "./formula.ts";
+import { modelTab } from "./model-tab.ts";
 import { audit } from "./audit.ts";
 import type { Calendar } from "./calendar.ts";
 import { placeHedges, syncOrders, type Relay } from "./orders.ts";
@@ -16,7 +18,7 @@ import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 
 const CELL = /^('[^']+'|[A-Za-z0-9_ ]+)!\$?[A-Z]{1,3}\$?[0-9]{1,7}$/;
-const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard"]);
+const MANAGED = new Set(["_caltab", "Settings", "Risk", "Drivers", "Orders", "Audit", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells"]);
 // sheet names are not case sensitive
 const managed = new Set([...MANAGED].map((t) => t.toLowerCase()));
 
@@ -141,6 +143,16 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
     writes.push([L.hedges, block(hedges, 50, 5)]);
   }
   await s.set(writes);
+
+  // what "hedge <driver>" can refer to: the Drivers tab, then the Model tab
+  const offsets = new Map<string, { market: string; units: number | null; status: string }>();
+  const flipped = writes.find(([range]) => range === L.hedges)?.[1] ?? [];
+  rows.forEach((r, i) => {
+    const d = driverOf(r);
+    if (d.name) offsets.set(key(d.name), { market: d.market, units: flipped[i]?.[0] as number, status: String(flipped[i]?.[4] ?? "") });
+  });
+  for (const h of await modelTab(s, state.markets, relay)) offsets.set(key(h.driver), h);
+  state.hedges = offsets;
 
   await placeHedges(s, state.markets, Date.now());
   await recurring(s, relay, wallets[0] ?? "", network, state, Date.now());

@@ -3,7 +3,7 @@
 import { LAYOUT as L } from "../template/template.ts";
 import { annotated, words, type Calendar, type Written } from "./calendar.ts";
 import type { Sheets, Write } from "./google.ts";
-import { parseIntent, resolveIntent, SWAP_NOTE, type Parsed } from "./intent.ts";
+import { parseIntent, understand, SWAP_NOTE, type Parsed } from "./intent.ts";
 import { intentId, orderRow } from "./intents.ts";
 import type { Relay } from "./orders.ts";
 import { testnetPositions } from "./recurring.ts";
@@ -75,7 +75,7 @@ export async function titles(s: Sheets, relay: Relay, cal: Calendar, wallet: str
     let problem = "fix" in parsed ? parsed.fix : "";
     if (!("fix" in parsed)) {
       try {
-        const order = resolveIntent(parsed, state.markets[parsed.market], parsed.side === "close" ? await position(parsed.market) : 0);
+        const order = await understand(parsed, state, position);
         const free = slot >= 0 ? slot : rows.findIndex((r) => !r[1]);
         if ("fix" in order) problem = order.fix;
         else if (!wallet) problem = "set the wallet in the sheet's Settings";
@@ -129,6 +129,7 @@ function repeating(e: Written, now: number, markets: string[]): null | { fix: st
   if ("ignore" in parsed) return null;
   if ("fix" in parsed) return parsed;
   const { side, size, price, market, swap, assumed } = parsed as Parsed;
+  if (side === "hedge") return { fix: "a hedge is not repeated: its size changes with your model" };
   const from = Date.parse(e.start?.dateTime ?? "");
   const minutes = (Date.parse(e.end?.dateTime ?? "") - from) / 60_000;
   const rule = e.recurrence!.length === 1 ? e.recurrence![0].match(/^RRULE:FREQ=(DAILY|WEEKLY)(?:;WKST=[A-Z]{2})?(?:;BYDAY=([A-Z]{2}))?$/) : null;

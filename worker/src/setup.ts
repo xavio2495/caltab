@@ -16,10 +16,28 @@ export async function ensure(s: Sheets) {
   return true;
 }
 
+/** What each tab's A1 says when it is ours. */
+const FIRST_CELL = new Map([...CONTENT, ...DASHBOARD].filter(([range]) => /!A1(:|$)/.test(range)).map(([range, v]) => [range.split("!")[0], String(v[0][0])]));
+
+/** Throws when a tab with one of our names holds something that is not ours. */
+async function checkOurs(s: Sheets, existing: string[]) {
+  const named = existing.filter((t) => TABS.includes(t) && t !== "_caltab");
+  if (!named.length) return;
+  const grids = await s.get(named.map((t) => `'${t}'!A1:Z200`), "FORMULA");
+  named.forEach((tab, i) => {
+    const first = String(grids[i][0]?.[0] ?? "");
+    const ours = tab === "Settings" ? first.startsWith("Wallet") : first === FIRST_CELL.get(tab);
+    if (!ours && grids[i].some((row) => row.some((v) => v !== ""))) {
+      throw new Error(`the sheet already has its own tab called "${tab}": rename it and Caltab will set up`);
+    }
+  });
+}
+
 export async function setup(s: Sheets) {
   const found: any[] = (await s.meta()).sheets.map((x: any) => x.properties);
   const existing: string[] = found.map((p) => p.title);
   const missing = TABS.filter((t) => !existing.includes(t));
+  await checkOurs(s, existing);
   const structure: unknown[] = [
     // every minute, or NOW() would not move once the worker stops and nothing would read as stale
     { updateSpreadsheetProperties: { properties: { timeZone: "Etc/GMT", autoRecalc: "MINUTE" }, fields: "timeZone,autoRecalc" } },

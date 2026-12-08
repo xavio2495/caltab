@@ -3,7 +3,7 @@
 // Orders row; status and links are written back.
 import { LAYOUT as L } from "../template/template.ts";
 import type { Cell, Sheets, Write } from "./google.ts";
-import { parseIntent, resolveIntent, type Order } from "./intent.ts";
+import { parseIntent, understand, type Order } from "./intent.ts";
 import { intentId, orderRow } from "./intents.ts";
 import { safeLink, type Relay } from "./orders.ts";
 import { testnetPositions } from "./recurring.ts";
@@ -86,7 +86,7 @@ export async function notionIntents(s: Sheets, relay: Relay, n: Notion, wallet: 
           const window = from === undefined ? undefined : { from, to: date.end ? Date.parse(date.end) : from + 3_600_000 };
           const parsed = parseIntent(words, { now, markets: Object.keys(state.markets), window, priceOptional: true });
           if ("ignore" in parsed) continue;
-          const got = "fix" in parsed ? parsed : resolveIntent(parsed, state.markets[parsed.market], parsed.side === "close" ? await position(parsed.market) : 0);
+          const got = "fix" in parsed ? parsed : await understand(parsed, state, position);
           if ("fix" in got) readback = `[NEEDS FIX] ${got.fix}`;
           else readback = (order = got).readback;
         }

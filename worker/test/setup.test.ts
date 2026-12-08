@@ -43,7 +43,7 @@ test("a newly shared sheet is set up once, with one styling batch and charts", a
 });
 
 test("an upgrade restyles without piling up and without touching what was typed", async () => {
-  const w = sheet({ "Settings!B1": "MyWallet", "Settings!B3": "mainnet", "Orders!B2": "SOL", "Risk!L6": -33 }, ["Sheet1", "Settings", "Orders", "Risk"]);
+  const w = sheet({ "Settings!A1": "Wallet (public key)", "Orders!A1": "id", "Risk!A1": "Data as of (UTC)", "Settings!B1": "MyWallet", "Settings!B3": "mainnet", "Orders!B2": "SOL", "Risk!L6": -33 }, ["Sheet1", "Settings", "Orders", "Risk"]);
   await setup(w.m.sheets);
   const once = w.count();
   w.m.cells.set("_caltab!AP1", VERSION - 1);
@@ -68,4 +68,13 @@ test("marks are recorded for the charts only where setup made a Dashboard, oldes
   const plain = fake({});
   await tick(plain.sheets, relay);
   assert.equal(plain.cells.get("_caltab!B400"), undefined);
+});
+
+test("a user's own tab with one of our names stops setup before anything is written", async () => {
+  for (const tab of ["Dashboard", "Orders", "Risk"]) {
+    const w = sheet({ [`${tab}!B2`]: "my numbers" }, ["Sheet1", tab]);
+    await assert.rejects(ensure(w.m.sheets), new RegExp(`own tab called "${tab}"`));
+    assert.equal(w.batches.length, 0);
+    assert.deepEqual([...w.m.cells], [[`${tab}!B2`, "my numbers"]]);
+  }
 });
