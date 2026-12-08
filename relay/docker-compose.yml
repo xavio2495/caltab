@@ -1,0 +1,8 @@
+services:
+  relay:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      RELAY_TOKEN: ${RELAY_TOKEN:?set RELAY_TOKEN, for example with openssl rand -hex 32}

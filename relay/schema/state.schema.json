@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v1/state?wallet=<pubkey, optional>&markets=<SYM,SYM, optional: all>",
+  "description": "Header: Authorization: Bearer <RELAY_TOKEN>. Errors are {\"error\": string} with 400, 401, 404, 405, 429 (back off) or 502. GET /v1/book/<SYM> returns {asOf, market, slot, bids: [[priceUsd, baseUnits]], asks: [...]}, best first. Times are Unix milliseconds. Money is USD.",
+  "type": "object",
+  "required": ["asOf", "markets", "account"],
+  "properties": {
+    "asOf": { "type": "integer" },
+    "markets": { "type": "object", "additionalProperties": { "$ref": "#/$defs/market" } },
+    "account": { "anyOf": [{ "$ref": "#/$defs/account" }, { "type": "null" }] }
+  },
+  "$defs": {
+    "market": {
+      "type": "object",
+      "required": ["status", "mark", "index", "priceTime", "fundingRatePct", "fundingIntervalSeconds", "nextFundingTime", "takerFee", "tickSizeUsd", "lotSize"],
+      "properties": {
+        "status": { "type": "string" },
+        "mark": { "type": ["number", "null"] },
+        "index": { "type": ["number", "null"] },
+        "priceTime": { "type": ["integer", "null"] },
+        "fundingRatePct": { "type": ["number", "null"], "description": "Current rate in percent per funding interval" },
+        "fundingIntervalSeconds": { "type": "integer" },
+        "nextFundingTime": { "type": "integer" },
+        "takerFee": { "type": "number", "description": "Fraction of notional" },
+        "tickSizeUsd": { "type": "number" },
+        "lotSize": { "type": "number", "description": "Smallest order step in base units" }
+      }
+    },
+    "account": {
+      "type": "object",
+      "required": ["wallet", "slot", "subaccounts", "positions"],
+      "properties": {
+        "wallet": { "type": "string" },
+        "slot": { "type": "integer" },
+        "subaccounts": { "type": "array", "items": { "$ref": "#/$defs/subaccount" } },
+        "positions": { "type": "array", "items": { "$ref": "#/$defs/position" } }
+      }
+    },
+    "subaccount": {
+      "type": "object",
+      "required": ["subaccount", "collateral", "effectiveCollateral", "initialMargin", "maintenanceMargin", "unrealizedPnl", "riskTier"],
+      "properties": {
+        "subaccount": { "type": "integer" },
+        "collateral": { "type": ["number", "null"] },
+        "effectiveCollateral": { "type": ["number", "null"] },
+        "initialMargin": { "type": ["number", "null"] },
+        "maintenanceMargin": { "type": ["number", "null"] },
+        "unrealizedPnl": { "type": ["number", "null"] },
+        "riskTier": { "type": ["string", "null"] }
+      }
+    },
+    "position": {
+      "type": "object",
+      "required": ["subaccount", "market", "size", "entry", "mark", "unrealizedPnl", "initialMargin", "maintenanceMargin", "liquidationPrice"],
+      "properties": {
+        "subaccount": { "type": "integer" },
+        "market": { "type": "string" },
+        "size": { "type": ["number", "null"], "description": "Base units, negative when short" },
+        "entry": { "type": ["number", "null"] },
+        "mark": { "type": ["number", "null"] },
+        "unrealizedPnl": { "type": ["number", "null"], "description": "size * (mark - entry), funding not included" },
+        "initialMargin": { "type": ["number", "null"] },
+        "maintenanceMargin": { "type": ["number", "null"] },
+        "liquidationPrice": { "type": ["number", "null"] }
+      }
+    }
+  }
+}

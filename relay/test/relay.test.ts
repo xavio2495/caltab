@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { relay } from "../src/server.ts";
+
+const f = JSON.parse(readFileSync(new URL("fixtures/phoenix.json", import.meta.url), "utf8"));
+const schema = JSON.parse(readFileSync(new URL("../schema/state.schema.json", import.meta.url), "utf8"));
+const token = "t".repeat(32);
+const get = async (path: string) =>
+  path.endsWith("/markets") ? f.markets : path.includes("stats") ? { markets: f.stats } : f.traderState;
+
+async function call(path: string, auth = `Bearer ${token}`, method = "GET") {
+  const server = relay(token, get).listen(0);
+  const { port } = server.address() as { port: number };
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { authorization: auth } });
+  server.close();
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+test("state matches the recorded account and the schema keys", async () => {
+  const { status, body } = await call(`/v1/state?wallet=${f.traderState.authority}`);
+  assert.equal(status, 200);
+  const [p] = body.account.positions;
+  assert.equal(p.market, "SOL");
+  assert.equal(p.size, 1.88);
+  assert.equal(p.entry, 58.8);
+  assert.equal(p.liquidationPrice, 54.51);
+  assert.equal(body.markets.SOL.tickSizeUsd, 0.01);
+  const cross = body.account.subaccounts[0];
+  assert.ok(Math.abs(cross.collateral + cross.unrealizedPnl - cross.effectiveCollateral) < 1e-5);
+  const same = (value: object, def: any) => assert.deepEqual(Object.keys(value).sort(), [...def.required].sort());
+  same(body, schema);
+  same(body.markets.SOL, schema.$defs.market);
+  same(body.account, schema.$defs.account);
+  same(body.account.subaccounts[0], schema.$defs.subaccount);
+  same(p, schema.$defs.position);
+});
+
+test("market filter, and no account without a wallet", async () => {
+  const { body } = await call("/v1/state?markets=GOLD");
+  assert.deepEqual(Object.keys(body.markets), ["GOLD"]);
+  assert.equal(body.account, null);
+});
+
+test("refuses bad tokens, writes and bad wallets", async () => {
+  assert.equal((await call("/v1/state", "Bearer nope")).status, 401);
+  assert.equal((await call("/v1/state", "")).status, 401);
+  assert.equal((await call("/v1/state", undefined, "POST")).status, 405);
+  assert.equal((await call("/v1/state?wallet=../x")).status, 400);
+  assert.throws(() => relay(""));
+});
