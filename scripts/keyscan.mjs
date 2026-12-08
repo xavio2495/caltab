@@ -5,25 +5,39 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, statSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { createPrivateKey, createPublicKey } from "node:crypto";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
 
 const words = new Set(wordlist);
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
-const base58Length = (s) => {
+const base58Bytes = (s) => {
   let n = 0n;
   for (const c of s) n = n * 58n + BigInt(B58.indexOf(c));
-  let bytes = n === 0n ? 0 : n.toString(16).length / 2;
-  for (const c of s) if (c === "1") bytes++; else break;
-  return Math.ceil(bytes);
+  const hex = n === 0n ? "" : n.toString(16);
+  const body = Buffer.from(hex.length % 2 ? "0" + hex : hex, "hex");
+  let zeros = 0;
+  for (const c of s) if (c === "1") zeros++; else break;
+  return Buffer.concat([Buffer.alloc(zeros), body]);
+};
+
+// A Solana secret key is a 32-byte ed25519 seed followed by its own public key. Signatures and
+// other 64-byte values fail this check, so they are not reported.
+const PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
+const isKeypair = (b) => {
+  if (b.length !== 64) return false;
+  const pub = createPublicKey(createPrivateKey({ key: Buffer.concat([PKCS8, b.subarray(0, 32)]), format: "der", type: "pkcs8" }));
+  return pub.export({ format: "der", type: "spki" }).subarray(-32).equals(b.subarray(32));
 };
 
 export function findings(text) {
   const out = [];
   for (const m of text.matchAll(/[1-9A-HJ-NP-Za-km-z]{86,90}/g))
-    if (base58Length(m[0]) === 64) out.push("base58 64-byte secret key");
-  for (const m of text.matchAll(/\[\s*(\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g))
-    if (m[0].match(/\d+/g).every((d) => Number(d) < 256)) out.push("64-byte keypair array");
+    if (isKeypair(base58Bytes(m[0]))) out.push("base58 secret key");
+  for (const m of text.matchAll(/\[\s*(\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g)) {
+    const bytes = m[0].match(/\d+/g).map(Number);
+    if (bytes.every((d) => d < 256) && isKeypair(Buffer.from(bytes))) out.push("keypair byte array");
+  }
   for (const m of text.matchAll(/\b[a-z]{3,8}(?:[\s,]+[a-z]{3,8}){11,23}\b/g)) {
     const run = m[0].split(/[\s,]+/);
     let streak = 0;
