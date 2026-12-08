@@ -6,7 +6,7 @@ import type { OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/
 import { InvalidGrantError, InvalidRequestError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 
-export type Owner = { version?: string; secret: string; wallets: string[]; publicUrl: string };
+export type Owner = { version?: string; secret: string; wallets: string[]; publicUrl: string; loopback?: boolean };
 export type Consent = { message: string; ticket: string; returnsTo: string };
 
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -21,10 +21,12 @@ function publicKey(address: string) {
 }
 
 const CLAUDE = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"];
-export const allowedRedirect = (uri: string) => {
+// A signature can be asked for on any site, and whoever started the flow gets the code. So by default it
+// only goes back to Claude; a client on this machine is allowed when the server runs there too.
+export const allowedRedirect = (uri: string, loopback = false) => {
   if (CLAUDE.includes(uri)) return true;
+  if (!loopback) return false;
   const u = URL.canParse(uri) ? new URL(uri) : null;
-  // a client on the user's own machine
   return u?.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname);
 };
 
@@ -73,11 +75,12 @@ Expiration Time: ${new Date((t.issued + 300) * 1000).toISOString()}`;
     clientsStore: {
       getClient(clientId) {
         const c = unseal("client", clientId);
-        return c ? { client_id: clientId, redirect_uris: c.redirect_uris, client_name: c.client_name, token_endpoint_auth_method: "none" } : undefined;
+        // checked again here, so switching loopback off also ends the clients registered while it was on
+        return c?.redirect_uris.every((u: string) => allowedRedirect(u, o.loopback)) ? { client_id: clientId, redirect_uris: c.redirect_uris, client_name: c.client_name, token_endpoint_auth_method: "none" } : undefined;
       },
       registerClient(client) {
-        if (!client.redirect_uris.length || !client.redirect_uris.every((u) => allowedRedirect(String(u))))
-          throw new InvalidRequestError("this server only returns to Claude or to a client on your own machine");
+        if (!client.redirect_uris.length || !client.redirect_uris.every((u) => allowedRedirect(String(u), o.loopback)))
+          throw new InvalidRequestError(o.loopback ? "this server only returns to Claude or to a client on your own machine" : "this server only returns to Claude");
         const info = { redirect_uris: client.redirect_uris.map(String), client_name: String(client.client_name ?? "").slice(0, 80) };
         return { ...info, client_id: seal("client", info, 365 * 86_400), token_endpoint_auth_method: "none" } as OAuthClientInformationFull;
       },
