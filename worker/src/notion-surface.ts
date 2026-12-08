@@ -34,7 +34,7 @@ const words = { rich_text: {} };
 const options = (...names: string[]) => ({ select: { options: names.map((name) => ({ name })) } });
 const ORDERS = "Caltab orders";
 const SCHEMA: Record<string, Record<string, object>> = {
-  Settings: { ...NAME, Value: words, Mark: words },
+  Settings: { ...NAME, Value: words, "In use": words, Mark: words },
   Model: { ...NAME, Value: num, Formula: words, Role: options("driver", "line", "target", "hedge"), Market: words, Kind: options("binary", "continuous"), Bump: num, Computed: num, Problem: words, Mark: words },
   Markets: { ...NAME, Mark: num, Index: num, "Funding %": num, "Next funding": { date: {} } },
   Positions: { ...NAME, Wallet: words, Subaccount: num, Size: num, Entry: num, Mark: num, "Unrealized PnL": num, Liquidation: num },
@@ -205,6 +205,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
       if (page.created_by?.id === (await bot()) && page.properties.Place?.checkbox !== true) await call("PATCH", `/pages/${page.id}`, { in_trash: true });
   }
 
+  let sharing: { page: any; mark: string; on: boolean } | undefined;
   return {
     name: "notion",
 
@@ -214,13 +215,16 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         const name = str(page.properties.Name);
         const value = str(page.properties.Value).trim();
         if (name !== "Wallet" && name !== "Positions" && name !== "Share model values") continue;
-        await typed("setting", page, [name, value]);
+        const mark = await typed("setting", page, [name, value]);
+        if (name === "Share model values") sharing = { page, mark, on: false };
         values[name] = value;
       }
+      const share = values["Share model values"] ? values["Share model values"].toLowerCase() === "yes" : prefs?.shareModelValues === true;
+      if (sharing) sharing.on = share;
       return {
         wallets: (values.Wallet ?? "").split(",").map((w) => w.trim()).filter(Boolean),
         positions: (values.Positions || prefs?.positions)?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
-        ...((values["Share model values"] ? values["Share model values"].toLowerCase() === "yes" : prefs?.shareModelValues) && { shareValues: true }),
+        ...(share && { shareValues: true }),
       };
     },
 
@@ -366,6 +370,8 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         (p) => str(p.Name),
       );
       await note("Status", state.status);
+      // what is actually shared: an empty row follows the hosted dashboard
+      if (sharing) await change(sharing.page, { "In use": rich(sharing.on ? "shared" : "not shared"), Mark: rich(sharing.mark) }, ["Name", "Value"]);
       // computed values beside the owner's cells, carrying the mark so their words stay theirs
       for (const v of state.model) {
         const cell = cells.get(v.name);
