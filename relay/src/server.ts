@@ -308,7 +308,15 @@ if (import.meta.main) {
   server.listen(port, () => console.log(`relay on :${port}`));
   // One pass at a time, a second apart. This loop, not the sheet, decides when orders go out.
   if (venue) {
-    const loop = () => tick(server.rows, rpc, venue).finally(() => setTimeout(loop, 1000));
+    // One pass a second: a due order is retried until the chain clock, which trails, lets it through.
+    // Wallet histories only every fifth pass, to stay inside RPC rate limits.
+    let pass = 0;
+    const loop = () => {
+      const started = Date.now();
+      tick(server.rows, rpc, venue, undefined, pass++ % 5 === 0)
+        .catch((e) => console.error(`watch: ${e.message}`))
+        .finally(() => setTimeout(loop, Math.max(0, 1000 - (Date.now() - started))));
+    };
     loop();
   }
 }
