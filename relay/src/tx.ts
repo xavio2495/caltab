@@ -1,21 +1,25 @@
-// A pre-signed order: nonce advance, time window guard, the order, a memo receipt.
+// One order transaction: (nonce advance,) time window guard, the order, a memo receipt.
 import { getAddMemoInstruction } from "@solana-program/memo";
 import {
   appendTransactionMessageInstructions,
   createTransactionMessage,
-  pipe,
   setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
   setTransactionMessageLifetimeUsingDurableNonce,
+  type Address,
+  type Blockhash,
   type Instruction,
   type Nonce,
   type TransactionSigner,
 } from "@solana/kit";
 import { getAssertSysvarClockInstruction, IntegerOperator } from "lighthouse-sdk";
 
+// A durable nonce keeps signed bytes valid until the nonce moves; a blockhash is for signing now.
+export type Lifetime = { nonceAccount: Address; nonce: string } | { blockhash: string; lastValidBlockHeight: bigint };
+
 export type Guarded = {
   owner: TransactionSigner;
-  nonceAccount: Parameters<typeof setTransactionMessageLifetimeUsingDurableNonce>[0]["nonceAccountAddress"];
-  nonce: string;
+  lifetime: Lifetime;
   notBefore: bigint; // Unix seconds, chain clock
   notAfter: bigint;
   order: Instruction[];
@@ -32,19 +36,19 @@ export const windowGuard = (notBefore: bigint, notAfter: bigint) => [
   }),
 ];
 
-export const guardedMessage = (g: Guarded) =>
-  pipe(
-    createTransactionMessage({ version: 0 }),
-    (m) => setTransactionMessageFeePayerSigner(g.owner, m),
-    // Puts AdvanceNonceAccount first.
-    (m) =>
-      setTransactionMessageLifetimeUsingDurableNonce(
-        { nonce: g.nonce as Nonce, nonceAccountAddress: g.nonceAccount, nonceAuthorityAddress: g.owner.address },
-        m,
-      ),
-    (m) =>
-      appendTransactionMessageInstructions(
-        [...windowGuard(g.notBefore, g.notAfter), ...g.order, getAddMemoInstruction({ memo: g.memo })],
-        m,
-      ),
+export function guardedMessage(g: Guarded) {
+  const base = setTransactionMessageFeePayerSigner(g.owner, createTransactionMessage({ version: 0 }));
+  const l = g.lifetime;
+  const timed =
+    "nonce" in l
+      ? // Puts AdvanceNonceAccount first.
+        setTransactionMessageLifetimeUsingDurableNonce(
+          { nonce: l.nonce as Nonce, nonceAccountAddress: l.nonceAccount, nonceAuthorityAddress: g.owner.address },
+          base,
+        )
+      : setTransactionMessageLifetimeUsingBlockhash({ ...l, blockhash: l.blockhash as Blockhash }, base);
+  return appendTransactionMessageInstructions(
+    [...windowGuard(g.notBefore, g.notAfter), ...g.order, getAddMemoInstruction({ memo: g.memo })],
+    timed,
   );
+}

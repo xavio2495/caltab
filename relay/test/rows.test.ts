@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { relay } from "../src/server.ts";
+
+const read = (p: string) => JSON.parse(readFileSync(new URL(p, import.meta.url), "utf8"));
+const venue = read("fixtures/venue.json");
+const schema = read("../schema/rows.schema.json");
+const token = "t".repeat(32);
+const get = async (path: string) => (path.includes("snapshot") ? venue : { markets: [{ symbol: "SOL", mark_price: 60 }] });
+
+test("put, list and delete a row", async () => {
+  const server = relay(token, get, { publicUrl: "https://relay.example" }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1/rows`;
+  const call = async (method: string, path = "", body?: unknown) => {
+    const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  const start = Date.now() + 60_000;
+  const row = { wallet: "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN", market: "SOL", side: "buy", units: 0.1, limitPrice: 60, notBefore: start, notAfter: start + 600_000, mode: "sign", reduceOnly: false };
+  const id = "/0123456789ab";
+
+  const put = await call("PUT", id, row);
+  assert.equal(put.status, 200);
+  assert.deepEqual(Object.keys(put.body), schema.$defs.rowState.required);
+  assert.equal(put.body.status, "pending");
+  assert.match(put.body.link, /^https:\/\/relay\.example\/r\/0123456789ab\?k=[\w-]{43}$/);
+  assert.deepEqual((await call("PUT", id, row)).body, put.body);
+  assert.equal((await call("GET")).body.rows.length, 1);
+
+  for (const [change, why] of [[{ units: 2, maxUnits: 1 }, /cap/], [{ limitPrice: 70 }, /mark/], [{ notAfter: start + 1000 }, /300/], [{ market: "NOPE" }, /unknown market/], [{ wallet: "x" }, /wallet/], [{ units: "1" }, /number/], [{ mode: "now" }, /mode/], [{ secretKey: "x" }, /unknown field/]] as const) {
+    const bad = await call("PUT", "/ffffffffffff", { ...row, ...change });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, why);
+  }
+  assert.equal((await call("PUT", "/not-an-id", row)).status, 405);
+  assert.deepEqual((await call("DELETE", id)).body, { deleted: true });
+  assert.equal((await call("DELETE", id)).status, 404);
+  server.close();
+});

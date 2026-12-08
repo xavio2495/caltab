@@ -61,7 +61,7 @@
         "unrealizedPnl": { "type": ["number", "null"], "description": "size * (mark - entry), funding not included" },
         "initialMargin": { "type": ["number", "null"] },
         "maintenanceMargin": { "type": ["number", "null"] },
-        "liquidationPrice": { "type": ["number", "null"] }
+        "liquidationPrice": { "type": ["number", "null"], "description": "null when no price would liquidate" }
       }
     }
   }

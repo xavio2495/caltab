@@ -27,6 +27,7 @@ import {
   type Signature,
   type Transaction,
 } from "@solana/kit";
+import { sendIfSimulates } from "../src/send.ts";
 import { guardedMessage } from "../src/tx.ts";
 
 const rpc = createSolanaRpc(process.env.RPC_URL!);
@@ -82,8 +83,7 @@ async function presign(fromNow: number, toNow: number) {
   const tx = await signTransactionMessageWithSigners(
     guardedMessage({
       owner,
-      nonceAccount: nonceAccount.address,
-      nonce,
+      lifetime: { nonceAccount: nonceAccount.address, nonce },
       notBefore: now + BigInt(fromNow),
       notAfter: now + BigInt(toNow),
       order: [], // the venue order goes here
@@ -133,6 +133,22 @@ test("early without preflight: fails on chain and burns the nonce", async () => 
   const { err } = await send(tx, true);
   assert.ok(err);
   assert.notEqual(await read(), nonce);
+});
+
+test("the sender never broadcasts an order whose simulation fails", async () => {
+  let broadcasts = 0;
+  const counting = { ...rpc, simulateTransaction: rpc.simulateTransaction, sendTransaction: (...args: Parameters<typeof rpc.sendTransaction>) => (broadcasts++, rpc.sendTransaction(...args)) };
+  for (const [from, to] of [[600, 1200], [-1200, -600]]) {
+    const { tx, nonce, read } = await presign(from, to);
+    const result = await sendIfSimulates(counting as typeof rpc, getBase64EncodedWireTransaction(tx));
+    assert.equal(result.sent, false);
+    assert.equal(await read(), nonce);
+  }
+  assert.equal(broadcasts, 0);
+  const { tx } = await presign(-30, 600);
+  assert.equal((await sendIfSimulates(counting as typeof rpc, getBase64EncodedWireTransaction(tx))).sent, true);
+  assert.equal((await confirmed(getSignatureFromTransaction(tx))).err, null);
+  assert.equal(broadcasts, 1);
 });
 
 test("cancelled: advancing the nonce kills the stored bytes", async () => {

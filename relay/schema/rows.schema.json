@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Order rows: PUT /v1/rows/<id>, GET /v1/rows, DELETE /v1/rows/<id>",
+  "description": "Header: Authorization: Bearer <RELAY_TOKEN>. <id> is 12 lowercase hex characters made by the client. PUT body is $defs/row and is idempotent; it answers $defs/rowState, 400 {\"error\": why the row is refused}, or 409 once the row can no longer change (signed or later). GET answers {\"rows\": [rowState]}. DELETE answers {\"deleted\": true} for a pending, missed or cancelled row, 409 otherwise (signed bytes are cancelled on chain through the row's link). The relay writes the memo receipt itself.",
+  "$defs": {
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wallet", "market", "side", "units", "limitPrice", "notBefore", "notAfter", "mode", "reduceOnly"],
+      "properties": {
+        "wallet": { "type": "string" },
+        "market": { "type": "string" },
+        "side": { "enum": ["buy", "sell"] },
+        "units": { "type": "number", "exclusiveMinimum": 0, "description": "Base units, a multiple of the market's lotSize" },
+        "limitPrice": { "type": "number", "exclusiveMinimum": 0, "description": "USD, near the mark when the row is put" },
+        "notBefore": { "type": "integer", "description": "Unix ms" },
+        "notAfter": { "type": "integer", "description": "Unix ms, at least 300 s after notBefore" },
+        "mode": { "enum": ["sign", "presigned"] },
+        "reduceOnly": { "type": "boolean" },
+        "maxUnits": { "type": "number", "exclusiveMinimum": 0, "description": "Per-row cap" }
+      }
+    },
+    "rowState": {
+      "type": "object",
+      "required": ["id", "status", "link", "fill"],
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "enum": ["pending", "signed", "sent", "filled", "missed", "cancelled"] },
+        "link": { "type": "string", "description": "Absolute review and sign URL" },
+        "fill": {
+          "anyOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["price", "units", "fee", "signature", "time"],
+              "properties": {
+                "price": { "type": "number" },
+                "units": { "type": "number" },
+                "fee": { "type": "number" },
+                "signature": { "type": "string" },
+                "time": { "type": "integer" }
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

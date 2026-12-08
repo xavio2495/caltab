@@ -1,0 +1,142 @@
+// Turns a sheet row into the one transaction the wallet is asked to sign, and checks bytes against it.
+import {
+  buildMarketOrderPacketFromMarketParams,
+  buildPlaceMarketOrderIx,
+  getPhoenixTraderAddress,
+  OrderFlags,
+  resolvePhoenixInstructionAddresses,
+  Side,
+} from "@ellipsis-labs/rise";
+import {
+  address,
+  compileTransaction,
+  createNoopSigner,
+  getBase64EncodedWireTransaction,
+  getPublicKeyFromAddress,
+  verifySignature,
+  type SignatureBytes,
+  type Instruction,
+} from "@solana/kit";
+import { guardedMessage, type Lifetime } from "./tx.ts";
+
+export type Row = {
+  id: string;
+  wallet: string;
+  market: string;
+  side: "buy" | "sell";
+  units: string; // base units, as typed
+  limit: string; // USD
+  notBefore: number; // Unix seconds
+  notAfter: number;
+  reduceOnly: boolean;
+};
+
+// The shape of Phoenix's exchange snapshot; a test venue serves the same one.
+export type Venue = {
+  exchange: {
+    programId: string;
+    globalConfig: string;
+    logAuthority?: string;
+    perpAssetMap: string;
+    globalTraderIndex: string[];
+    activeTraderBuffer: string[];
+  };
+  markets: {
+    symbol: string;
+    marketPubkey: string;
+    splinePubkey: string;
+    tickSize: number;
+    baseLotsDecimals: number;
+    marketStatus: string;
+  }[];
+};
+
+const DECIMAL = /^\d{1,12}(\.\d{1,12})?$/;
+
+// Returns why the row cannot become an order, or null.
+export function invalid(
+  row: Row,
+  venue: Venue,
+  { mark, now, cap, bandPct }: { mark: number; now: number; cap?: number; bandPct: number },
+): string | null {
+  const market = venue.markets.find((m) => m.symbol === row.market);
+  if (!/^[A-Za-z0-9_-]{1,32}$/.test(row.id)) return "bad row id";
+  if (!market) return `unknown market ${row.market}`;
+  if (market.marketStatus !== "active") return `market ${row.market} is ${market.marketStatus}`;
+  if (row.side !== "buy" && row.side !== "sell") return "side must be buy or sell";
+  if (!DECIMAL.test(row.units) || !(Number(row.units) > 0)) return "units must be a positive number";
+  const lots = Number(row.units) * 10 ** market.baseLotsDecimals;
+  if (Math.abs(lots - Math.round(lots)) > 1e-6 || Math.round(lots) < 1)
+    return `units step for ${row.market} is ${10 ** -market.baseLotsDecimals}`;
+  if (cap !== undefined && Number(row.units) > cap) return `units above the row cap ${cap}`;
+  if (!DECIMAL.test(row.limit) || !(Number(row.limit) > 0)) return "limit must be a positive price";
+  if (!(mark > 0)) return "no mark price";
+  if (Math.abs(Number(row.limit) / mark - 1) * 100 > bandPct) return `limit is more than ${bandPct}% from the mark ${mark}`;
+  if (!Number.isInteger(row.notBefore) || !Number.isInteger(row.notAfter)) return "window times must be whole seconds";
+  if (row.notAfter - row.notBefore < 300) return "window must be at least 300 s";
+  if (row.notAfter <= now) return "window is over";
+  return null;
+}
+
+export async function orderInstruction(row: Row, venue: Venue): Promise<Instruction> {
+  const market = venue.markets.find((m) => m.symbol === row.market);
+  if (!market) throw new Error(`unknown market ${row.market}`);
+  const x = venue.exchange;
+  const programAddress = address(x.programId);
+  const orderPacket = buildMarketOrderPacketFromMarketParams(
+    {
+      side: row.side === "buy" ? Side.Bid : Side.Ask,
+      baseUnits: row.units,
+      priceLimitUsd: row.limit,
+      orderFlags: row.reduceOnly ? OrderFlags.ReduceOnly : OrderFlags.None,
+    },
+    market,
+  );
+  return buildPlaceMarketOrderIx({
+    ...resolvePhoenixInstructionAddresses(),
+    programAddress,
+    ...(x.logAuthority && { logAuthority: address(x.logAuthority) }),
+    globalConfiguration: x.globalConfig,
+    trader: row.wallet,
+    traderAccount: await getPhoenixTraderAddress(row.wallet as never, 0, 0, programAddress as never),
+    perpAssetMap: x.perpAssetMap,
+    orderbook: market.marketPubkey,
+    splineCollection: market.splinePubkey,
+    activeTraderBuffer: x.activeTraderBuffer,
+    globalTraderIndex: x.globalTraderIndex,
+    orderPacket,
+  } as never) as unknown as Instruction;
+}
+
+// The unsigned transaction for a row. Same inputs give the same bytes.
+export async function buildTransaction(row: Row, venue: Venue, lifetime: Lifetime) {
+  return compileTransaction(
+    guardedMessage({
+      owner: createNoopSigner(address(row.wallet)),
+      lifetime,
+      notBefore: BigInt(row.notBefore),
+      notAfter: BigInt(row.notAfter),
+      order: [await orderInstruction(row, venue)],
+      memo: `caltab:${row.id}`,
+    }),
+  );
+}
+
+export const wire = getBase64EncodedWireTransaction;
+
+// True only if the message in these wire bytes is exactly the one this row produces.
+// Anything else, including an instruction a wallet added, is refused.
+export async function matchesRow(base64: string, row: Row, venue: Venue, lifetime: Lifetime) {
+  const bytes = Buffer.from(base64, "base64");
+  const message = Buffer.from((await buildTransaction(row, venue, lifetime)).messageBytes);
+  // one signature: count byte, 64 signature bytes, then the message
+  return bytes[0] === 1 && bytes.subarray(65).equals(message);
+}
+
+// What the relay may store: this row's message, signed by the row's wallet.
+export async function signedForRow(base64: string, row: Row, venue: Venue, lifetime: Lifetime) {
+  if (!(await matchesRow(base64, row, venue, lifetime))) return false;
+  const bytes = Buffer.from(base64, "base64");
+  const key = await getPublicKeyFromAddress(address(row.wallet));
+  return verifySignature(key, bytes.subarray(1, 65) as Uint8Array as SignatureBytes, bytes.subarray(65));
+}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { relay } from "../src/server.ts";
+import { account } from "../src/state.ts";
 
 const f = JSON.parse(readFileSync(new URL("fixtures/phoenix.json", import.meta.url), "utf8"));
 const schema = JSON.parse(readFileSync(new URL("../schema/state.schema.json", import.meta.url), "utf8"));
@@ -36,6 +37,12 @@ test("state matches the recorded account and the schema keys", async () => {
   same(p, schema.$defs.position);
 });
 
+test("a liquidation price of -1 is null", () => {
+  const state = structuredClone(f.traderState);
+  state.snapshot.subaccounts.find((s: any) => s.margin.positions.SOL).margin.positions.SOL.liquidationPrice = { value: -10000, decimals: 4, ui: "-1.0000" };
+  assert.equal((account(state, f.markets, f.stats).positions[0] as any).liquidationPrice, null);
+});
+
 test("market filter, and no account without a wallet", async () => {
   const { body } = await call("/v1/state?markets=GOLD");
   assert.deepEqual(Object.keys(body.markets), ["GOLD"]);
@@ -46,6 +53,7 @@ test("refuses bad tokens, writes and bad wallets", async () => {
   assert.equal((await call("/v1/state", "Bearer nope")).status, 401);
   assert.equal((await call("/v1/state", "")).status, 401);
   assert.equal((await call("/v1/state", undefined, "POST")).status, 405);
+  assert.equal((await call("/v1/rows/0123456789ab", "Bearer nope", "DELETE")).status, 401);
   assert.equal((await call("/v1/state?wallet=../x")).status, 400);
   assert.throws(() => relay(""));
 });
