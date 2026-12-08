@@ -6,6 +6,8 @@
   "scripts": {
     "start": "node --dns-result-order=ipv4first src/main.ts",
     "setup": "node --dns-result-order=ipv4first src/main.ts setup",
+    "functions": "node src/main.ts functions",
+    "measure": "node --dns-result-order=ipv4first scripts/measure.ts",
     "test": "node --test test/*.test.ts"
   }
 }

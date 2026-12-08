@@ -1,9 +1,10 @@
-// `setup` prepares a shared sheet, `once` runs one tick, no argument serves POST /tick.
+// `functions` prints the Named functions, `setup` prepares a shared sheet, `once` runs one tick, no argument serves POST /tick.
 import { createServer } from "node:http";
+import { paste } from "../template/template.ts";
 import { calendar } from "./calendar.ts";
-import { ApiError, sheets } from "./google.ts";
+import { sheets } from "./google.ts";
 import { setup } from "./setup.ts";
-import type { Relay } from "./orders.ts";
+import { relayClient } from "./relay.ts";
 import { tick } from "./sync.ts";
 
 const need = (name: string) => {
@@ -12,22 +13,16 @@ const need = (name: string) => {
   return v;
 };
 
+if (process.argv[2] === "functions") {
+  console.log(paste());
+  process.exit(0);
+}
+
 const sheet = sheets(need("CALTAB_SHEET_ID"));
 
 if (process.argv[2] === "setup") await setup(sheet);
 else {
-  const url = need("RELAY_URL").replace(/\/$/, "");
-  const token = need("RELAY_TOKEN");
-  const relay: Relay = async (path, method = "GET", body) => {
-    const res = await fetch(url + path, {
-      method,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `relay ${res.status}`);
-    return res.json();
-  };
+  const relay = relayClient(need("RELAY_URL"), need("RELAY_TOKEN"));
   const cal = process.env.CALTAB_CALENDAR_ID ? calendar(process.env.CALTAB_CALENDAR_ID) : null;
   if (process.argv[2] === "once") await tick(sheet, relay, cal);
   else {
