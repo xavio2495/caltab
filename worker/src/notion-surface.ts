@@ -1,0 +1,268 @@
+// Notion as the whole workspace: databases under one page the owner shares. The core computes; this
+// reads the owner's input and shows results. Anyone else's words are never read as the owner's: an
+// item counts only if the owner wrote it last, or the worker did and its signed mark still matches.
+import type { Call } from "./notion.ts";
+import { ownerMark, type Answer, type Intent, type ModelCell, type Published, type Surface } from "./surface.ts";
+
+const text = (content: string) => (content ? [{ text: { content: content.slice(0, 2000) } }] : []);
+const title = (v: string) => ({ title: text(v) });
+const rich = (v: string) => ({ rich_text: text(v) });
+const number = (v: number | null | undefined) => ({ number: v ?? null });
+const checkbox = (v: boolean) => ({ checkbox: v });
+const url = (v: string) => ({ url: /^https:\/\/|^http:\/\/localhost[:/]/.test(v) ? v : null });
+const date = (from: number | null, to?: number) => ({ date: from === null ? null : { start: new Date(from).toISOString(), ...(to && { end: new Date(to).toISOString() }) } });
+
+// one comparable value for what was read and for what would be written
+function plain(p: any): unknown {
+  if (!p) return null;
+  const words = p.title ?? p.rich_text;
+  if (words) return words.map((t: any) => t.plain_text ?? t.text.content).join("");
+  if ("number" in p) return p.number;
+  if ("checkbox" in p) return p.checkbox;
+  if ("url" in p) return p.url;
+  if ("select" in p) return p.select?.name ?? null;
+  if ("date" in p) return p.date ? `${Date.parse(p.date.start)}/${p.date.end ? Date.parse(p.date.end) : ""}` : null;
+  return null;
+}
+const str = (p: any) => String(plain(p) ?? "");
+
+const NAME = { Name: { title: {} } };
+const num = { number: {} };
+const words = { rich_text: {} };
+const options = (...names: string[]) => ({ select: { options: names.map((name) => ({ name })) } });
+const ORDERS = "Caltab orders";
+const SCHEMA: Record<string, Record<string, object>> = {
+  Settings: { ...NAME, Value: words, Mark: words },
+  Model: { ...NAME, Value: num, Formula: words, Role: options("driver", "line", "target", "hedge"), Market: words, Kind: options("binary", "continuous"), Bump: num, Mark: words },
+  Markets: { ...NAME, Mark: num, Index: num, "Funding %": num, "Next funding": { date: {} } },
+  Positions: { ...NAME, Wallet: words, Subaccount: num, Size: num, Entry: num, Mark: num, "Unrealized PnL": num, Liquidation: num },
+  Hedges: { ...NAME, Market: words, Swing: num, Units: num, Notional: num, "Average fill": num, Residual: num, Status: words, Place: { checkbox: {} }, "Row id": words },
+  Audit: { ...NAME, Verdict: words, Tx: { url: {} }, Memo: words },
+  [ORDERS]: { Intent: { title: {} }, When: { date: {} }, Create: { checkbox: {} }, Readback: words, Status: words, "Row id": words, "Sign link": { url: {} }, "Tx URL": { url: {} }, Mark: words },
+};
+export type Databases = Record<string, string>; // title -> data source id
+
+/** Finds the databases under the shared page, making the missing ones; adds missing columns. */
+export async function setupNotion(call: Call, page: string, secret: string): Promise<Databases> {
+  const found: Record<string, string> = {};
+  let cursor = "";
+  do {
+    const list = await call("GET", `/blocks/${encodeURIComponent(page)}/children?page_size=100${cursor && `&start_cursor=${encodeURIComponent(cursor)}`}`);
+    for (const b of list.results) if (b.type === "child_database") found[b.child_database.title] ??= b.id;
+    cursor = list.has_more ? list.next_cursor : "";
+  } while (cursor);
+
+  const sources: Databases = {};
+  for (const [name, properties] of Object.entries(SCHEMA)) {
+    if (!found[name]) {
+      const made = await call("POST", "/databases", { parent: { type: "page_id", page_id: page }, title: text(name), initial_data_source: { properties } });
+      sources[name] = made.data_sources[0].id;
+    } else {
+      sources[name] = (await call("GET", `/databases/${found[name]}`)).data_sources[0].id;
+      const have = (await call("GET", `/data_sources/${sources[name]}`)).properties;
+      const missing = Object.entries(properties).filter(([key, v]) => !have[key] && !("title" in v) && !(key === "Tx URL" && have.Tx));
+      if (missing.length) await call("PATCH", `/data_sources/${sources[name]}`, { properties: Object.fromEntries(missing) });
+    }
+  }
+  // the two settings, marked so the empty values count until the owner types over them
+  const have = (await call("POST", `/data_sources/${sources.Settings}/query`, { page_size: 100 })).results.map((p: any) => str(p.properties.Name));
+  for (const [name, value] of [["Wallet", ""], ["Positions", "testnet"]]) {
+    if (have.includes(name)) continue;
+    const made = await call("POST", "/pages", { parent: { type: "data_source_id", data_source_id: sources.Settings }, properties: { Name: title(name), Value: rich(value) } });
+    await call("PATCH", `/pages/${made.id}`, { properties: { Mark: rich(ownerMark(secret, made.id, JSON.stringify([name, value]))) } });
+  }
+  return sources;
+}
+
+export function notionSurface(call: Call, sources: Databases, owner: string, secret: string): Surface {
+  let me = "";
+  const bot = async () => (me ||= (await call("GET", "/users/me")).id);
+
+  async function pages(name: string): Promise<any[]> {
+    const all: any[] = [];
+    let cursor: string | undefined;
+    do {
+      const list = await call("POST", `/data_sources/${sources[name]}/query`, { page_size: 100, ...(cursor && { start_cursor: cursor }) });
+      all.push(...list.results);
+      cursor = list.has_more ? list.next_cursor : undefined;
+    } while (cursor);
+    return all;
+  }
+  const make = (name: string, properties: object) => call("POST", "/pages", { parent: { type: "data_source_id", data_source_id: sources[name] }, properties });
+  /** Writes only the properties that differ. */
+  async function change(page: any, properties: Record<string, object>) {
+    const differ = Object.entries(properties).filter(([key, v]) => plain(page.properties[key]) !== plain(v));
+    if (!differ.length) return;
+    const written = Object.fromEntries(differ);
+    await call("PATCH", `/pages/${page.id}`, { properties: written });
+    Object.assign(page.properties, written);
+  }
+  const owners = async (page: any, mark: string) => page.last_edited_by?.id === owner || (page.last_edited_by?.id === (await bot()) && str(page.properties.Mark) === mark);
+
+  /** A settings or model page, or an error naming it: a skipped line would give wrong numbers. */
+  async function typed(kind: string, page: any, fields: (string | number | null)[]) {
+    const mark = ownerMark(secret, page.id, JSON.stringify(fields));
+    if (![owner, await bot()].includes(page.created_by?.id) || !(await owners(page, mark)))
+      throw new Error(`Notion ${kind} "${fields[0]}" was last edited by someone else; edit it again yourself`);
+    return mark;
+  }
+
+  // what an Orders page says, and the mark that would prove it
+  const said = (page: any) => {
+    const p = page.properties;
+    const when = p.When?.date;
+    const from = when ? Date.parse(when.start) : null;
+    const window = from === null ? undefined : { from, to: when.end ? Date.parse(when.end) : from + 3_600_000 };
+    const sentence = str(p.Intent).trim();
+    return { sentence, window, dayOnly: Boolean(when) && !String(when.start).includes("T"), mark: ownerMark(secret, page.id, sentence, window) };
+  };
+  const mine = async (page: any) => page.created_by?.id === owner && (await owners(page, said(page).mark));
+  // every write to the owner's page carries the mark, or our own edit would make their words a stranger's
+  const answerPage = async (page: any, set: Record<string, object>) => {
+    const p = page.properties;
+    if ("Tx URL" in set && !p["Tx URL"] && p.Tx) (set.Tx = set["Tx URL"]), delete set["Tx URL"];
+    if (Object.entries(set).every(([key, v]) => plain(p[key]) === plain(v))) return;
+    await change(page, { ...set, ...(page.created_by?.id === owner && { Mark: rich(said(page).mark) }) });
+  };
+
+  const read = new Map<string, any>(); // intent pages returned by the last intents()
+  const ticked = new Map<string, any>(); // hedge pages seen ticked by the last placements()
+
+  /** Makes the database show exactly `rows`, keyed by `key`; only pages the worker made are removed. */
+  async function mirror(name: string, rows: Record<string, object>[], key: (p: any) => string) {
+    const old = new Map<string, any>();
+    for (const page of await pages(name)) old.set(key(page.properties), page);
+    for (const row of rows) {
+      const page = old.get(key(row));
+      old.delete(key(row));
+      if (!page) await make(name, row);
+      // a hedge the owner has just ticked is left alone until it is read: our write would hide who ticked it
+      else if (page.properties.Place?.checkbox !== true) await change(page, row);
+    }
+    for (const page of old.values())
+      if (page.created_by?.id === (await bot()) && page.properties.Place?.checkbox !== true) await call("PATCH", `/pages/${page.id}`, { archived: true });
+  }
+
+  return {
+    name: "notion",
+
+    async settings() {
+      const values: Record<string, string> = {};
+      for (const page of await pages("Settings")) {
+        const name = str(page.properties.Name);
+        const value = str(page.properties.Value).trim();
+        if (name !== "Wallet" && name !== "Positions") continue;
+        await typed("setting", page, [name, value]);
+        values[name] = value;
+      }
+      return {
+        wallets: (values.Wallet ?? "").split(",").map((w) => w.trim()).filter(Boolean),
+        positions: values.Positions?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
+      };
+    },
+
+    async model() {
+      const cells: ModelCell[] = [];
+      for (const page of await pages("Model")) {
+        const p = page.properties;
+        const [name, formula, role, market, kind] = [str(p.Name), str(p.Formula), str(p.Role), str(p.Market), str(p.Kind)].map((v) => v.trim());
+        if (!name) continue;
+        const value = plain(p.Value) as number | null;
+        const bump = plain(p.Bump) as number | null;
+        await typed("model cell", page, [name, formula ? null : value, formula, role, market, kind, bump]);
+        cells.push({
+          name,
+          role: (["driver", "target", "hedge"].includes(role) ? role : "line") as ModelCell["role"],
+          ...(formula ? { formula } : value !== null && { value }),
+          ...(market && { market }),
+          ...((kind === "binary" || kind === "continuous") && { kind }),
+          ...(bump !== null && { bump }),
+        });
+      }
+      return cells;
+    },
+
+    async intents() {
+      read.clear();
+      const found: Intent[] = [];
+      for (const page of await pages(ORDERS)) {
+        const { sentence, window, dayOnly } = said(page);
+        if (!sentence || !(await mine(page))) continue;
+        if (dayOnly) {
+          await answerPage(page, { Readback: rich("[NEEDS FIX] give the date a time of day") });
+          continue;
+        }
+        read.set(page.id, page);
+        const rowId = str(page.properties["Row id"]);
+        found.push({ id: page.id, words: sentence, ...(window && { window }), create: page.properties.Create?.checkbox === true, ...(rowId && { rowId }) });
+      }
+      return found;
+    },
+
+    async answer(id: string, a: Answer) {
+      const page = read.get(id);
+      if (!page) return;
+      await answerPage(page, {
+        Readback: rich(a.readback),
+        ...(a.link !== undefined && { "Sign link": url(a.link) }),
+        ...(a.tx !== undefined && { "Tx URL": url(a.tx) }),
+        ...(a.rowId && { "Row id": rich(a.rowId), Create: checkbox(false) }),
+        Status: rich(a.status),
+      });
+    },
+
+    async placements() {
+      ticked.clear();
+      const drivers: string[] = [];
+      for (const page of await pages("Hedges")) {
+        if (page.properties.Place?.checkbox !== true) continue;
+        const driver = str(page.properties.Name);
+        ticked.set(driver, page);
+        if (page.last_edited_by?.id === owner) drivers.push(driver);
+      }
+      return drivers;
+    },
+
+    async clearPlacement(driver: string, note: string, rowId?: string) {
+      const page = ticked.get(driver);
+      if (page) await change(page, { Place: checkbox(false), Status: rich(note), "Row id": rich(rowId ?? "") });
+    },
+
+    async publish(state: Published) {
+      // marks move all the time, so only the markets in use are shown
+      const used = new Set([...state.hedges, ...state.positions, ...state.orders].map((x) => x.market));
+      if (!used.size) for (const symbol of ["SOL", "BTC", "ETH"]) used.add(symbol);
+      await mirror(
+        "Markets",
+        state.markets.filter((m) => used.has(m.symbol)).map((m) => ({ Name: title(m.symbol), Mark: number(m.mark), Index: number(m.index), "Funding %": number(m.fundingRatePct), "Next funding": date(m.nextFundingTime) })),
+        (p) => str(p.Name),
+      );
+      await mirror(
+        "Positions",
+        state.positions.map((x) => ({
+          Name: title(x.market), Wallet: rich(x.wallet), Subaccount: number(x.subaccount), Size: number(x.size), Entry: number(x.entry),
+          Mark: number(x.mark), "Unrealized PnL": number(x.unrealizedPnl), Liquidation: number(x.liquidationPrice),
+        })),
+        (p) => `${str(p.Wallet)} ${plain(p.Subaccount)} ${str(p.Name)}`,
+      );
+      await mirror(
+        "Hedges",
+        state.hedges.map((h) => ({ Name: title(h.driver), Market: rich(h.market), Swing: number(h.swing), Units: number(h.units), Notional: number(h.notional), "Average fill": number(h.avgFill), Residual: number(h.residual), Status: rich(h.status) })),
+        (p) => str(p.Name),
+      );
+      await mirror("Audit", state.audit.map((a) => ({ Name: title(a.id), Verdict: rich(a.verdict), Tx: url(a.tx), Memo: rich(a.memo) })), (p) => str(p.Name));
+
+      // order statuses last, so they never run ahead of what is shown beside them
+      const shown = await pages(ORDERS);
+      for (const o of state.orders) {
+        const at = shown.filter((page) => str(page.properties["Row id"]) === o.id);
+        const result = { "Sign link": url(o.link), "Tx URL": url(o.tx), Status: rich(o.status) };
+        if (!at.length) {
+          const sentence = `${o.side === "buy" ? "Buy" : "Sell"} ${o.units} ${o.market} at ${o.limit}`;
+          await make(ORDERS, { Intent: title(sentence), When: date(o.from, o.to), "Row id": rich(o.id), ...result });
+        }
+        for (const page of at) if (page.created_by?.id === (await bot()) || (await mine(page))) await answerPage(page, { ...result });
+      }
+    },
+  };
+}
