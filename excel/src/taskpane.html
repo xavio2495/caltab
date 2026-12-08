@@ -21,6 +21,7 @@
 <button id="run">Run sensitivities</button>
 <p id="status" role="status"></p>
 <p>Prices and orders stay in step while Excel is open. Put your wallet's public key in Settings!B1. You sign each order in your own wallet.</p>
+<p>Keep one runner per workbook: do not open it in two places with this pane at once, or recurring lines may be handled twice.</p>
 <p>Formulas: <code>=CALTAB.PERP_PRICE("SOL")</code>, and the same prefix for PERP_QUOTE, FUNDING, POSITIONS, LIQ_DISTANCE, HEDGE and PM. PM shows odds only (yes, no, question, source, time, status; yes and no are empty unless live or resolved) for a PREDICT market address or a Jupiter market id.</p>
 <script src="taskpane.js"></script>
 </html>
