@@ -20,7 +20,7 @@ export const orderLink = (r: Row) => (r.link ? <a href={r.link} className={link}
 export const fillLink = (r: Row) =>
   r.fill && r.fill.signature !== "sample" ? <a href={r.fill.url ?? tx(r.fill.signature)} className={link}>{r.fill.signature.slice(0, 6)}…</a> : "–";
 
-export const SOURCES: Record<string, string> = { sheet: "Sheets", excel: "Excel", calendar: "Calendar", notion: "Notion", dashboard: "Dashboard", ai: "AI", quick: "Quick trades", watch: "Watches" };
+export const SOURCES: Record<string, string> = { sheet: "Sheets", excel: "Excel", calendar: "Calendar", notion: "Notion", dashboard: "Dashboard", ai: "AI", agent: "Agent", quick: "Quick trades", watch: "Watches" };
 export const sourceOf = (r: Row) => SOURCES[r.surface ?? ""] ?? (r.mode === "tap" ? "Quick trades" : "Other");
 
 const STATUS: Record<string, "default" | "destructive" | "secondary" | "outline"> = { filled: "secondary", missed: "destructive", pending: "default" };
