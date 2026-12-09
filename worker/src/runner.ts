@@ -68,10 +68,13 @@ type Memory = {
 };
 
 export async function runSurface(surface: Surface, relay: Relay, cal: Calendar | null, now: number) {
+  // a page another setup serves is left alone
+  if (surface.lease && !(await surface.lease(now).catch(() => true))) return;
   const problems: string[] = [];
   const attempt = async <T>(what: () => Promise<T>, instead: T) => what().catch((e) => (problems.push((e as Error).message), instead));
   // without trusted settings there is no wallet to order for, so nothing is drafted
   const settings = await attempt<Settings | null>(() => surface.settings(), null);
+  problems.push(...(settings?.skipped ?? []));
   // unreadable settings may have asked for privacy, so it is kept
   if (cal && (!settings || settings.privateCalendar)) cal = { ...cal, private: true };
   // a calendar another setup writes on is left alone
