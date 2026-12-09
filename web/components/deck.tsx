@@ -17,17 +17,30 @@ import { PROOF } from "@/lib/proof";
 import { short, tx } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
-/** A picture, or the part of it from (x0, y0) to (x1, y1), as large as its place allows. */
-function Shot({ name, w, h, alt, part: [x0, y0, x1, y1] = [0, 0, 1, 1] }: { name: string; w: number; h: number; alt: string; part?: number[] }) {
-  const ratio = (w * (x1 - x0)) / (h * (y1 - y0));
+type Picture = { name: string; w: number; h: number; alt: string; part?: number[] };
+const ratioOf = ({ w, h, part: [x0, y0, x1, y1] = [0, 0, 1, 1] }: Picture) => (w * (x1 - x0)) / (h * (y1 - y0));
+
+/** Pictures one under another at one width, together as large as their place allows. */
+function Shots({ of }: { of: Picture[] }) {
+  // how tall the stack is for each unit of width, and the room the gaps between them take
+  const tall = of.reduce((sum, picture) => sum + 1 / ratioOf(picture), 0);
   return (
     <div className="@container-size grid min-h-0 flex-1 place-items-center">
-      <a href={`/media/${name}.png`} target="_blank" className="relative block overflow-hidden rounded-xl border shadow-xl md:rounded-2xl" style={{ width: `min(100cqw, ${(100 * ratio).toFixed(2)}cqh)`, aspectRatio: ratio }}>
-        <Image src={`/media/${name}.png`} width={w} height={h} alt={alt} sizes="100vw" priority className="absolute max-w-none" style={{ width: `${100 / (x1 - x0)}%`, left: `${(-100 * x0) / (x1 - x0)}%`, top: `${(-100 * y0) / (y1 - y0)}%` }} />
-      </a>
+      <div className="flex flex-col gap-4" style={{ width: `min(100cqw, calc((100cqh - ${of.length - 1}rem) / ${tall.toFixed(4)}))` }}>
+        {of.map((picture) => {
+          const { name, w, h, alt, part: [x0, y0, x1, y1] = [0, 0, 1, 1] } = picture;
+          return (
+            <a key={name} href={`/media/${name}.png`} target="_blank" className="relative block overflow-hidden rounded-xl border shadow-xl md:rounded-2xl" style={{ aspectRatio: ratioOf(picture) }}>
+              <Image src={`/media/${name}.png`} width={w} height={h} alt={alt} sizes="100vw" priority className="absolute max-w-none" style={{ width: `${100 / (x1 - x0)}%`, left: `${(-100 * x0) / (x1 - x0)}%`, top: `${(-100 * y0) / (y1 - y0)}%` }} />
+            </a>
+          );
+        })}
+      </div>
     </div>
   );
 }
+
+const Shot = (picture: Picture) => <Shots of={[picture]} />;
 
 const ORDER = [["Side", "Sell"], ["Size", "2 SOL"], ["Price", "at least 59.5"], ["Window", "23:00–23:30 UTC"]];
 const TONES = ["purple", "green", "yellow", "pink"] as const;
@@ -112,12 +125,12 @@ const SLIDES: { title: string; line: string; body: React.ReactNode }[] = [
     title: "Google Sheets: your model sizes the hedge",
     line: "Positions, shocks, fills and =HEDGE() in one workbook. Excel gets an add-in, tested on a simulated workbook so far.",
     body: framed(
-      <>
-        <Shot name="model-hedge" w={3284} h={354} alt="A model sheet that sizes a sale of 40 SOL to hold a treasury steady" />
-        <div className="flex min-h-0 flex-[3] flex-col">
-          <Shot name="sheets" w={3284} h={2648} part={[0, 0, 1, 0.66]} alt="The Caltab workbook: positions, filled orders and price charts" />
-        </div>
-      </>,
+      <Shots
+        of={[
+          { name: "model-hedge", w: 3284, h: 354, alt: "A model sheet that sizes a sale of 40 SOL to hold a treasury steady" },
+          { name: "sheets", w: 3284, h: 2648, part: [0, 0, 1, 0.66], alt: "The Caltab workbook: positions, filled orders and price charts" },
+        ]}
+      />,
     ),
   },
   { title: "Calendar: orders are events", line: "The event is the time window. Its title says what happened to the order.", body: framed(<Shot name="calendar" w={1400} h={400} alt="A Google Calendar schedule of orders marked filled" />) },
