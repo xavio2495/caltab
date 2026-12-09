@@ -123,7 +123,7 @@ function Share() {
         Public list of my fills
         <Switch checked={data.on} onCheckedChange={(on) => after(source.saveFeed(on))} />
       </label>
-      <p className="text-sm text-muted-foreground">While on, anyone with the address sees your last 7 days of fills.</p>
+      <p className="text-sm text-muted-foreground">While on, anyone with the address sees your last 7 days of fills. <strong className="font-medium text-foreground">Followers can find your wallet on chain.</strong></p>
       {data.url && (
         <div className="flex flex-col items-start gap-2">
           <Copy value={data.url} label="the fills address" />
