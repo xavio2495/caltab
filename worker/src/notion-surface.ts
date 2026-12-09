@@ -1,6 +1,7 @@
 // Notion as the whole workspace: databases under one page the owner shares. The core computes; this
 // reads the owner's input and shows results. Anyone else's words are never read as the owner's: an
 // item counts only if the owner wrote it last, or the worker did and its signed mark still matches.
+import { createHash } from "node:crypto";
 import { querier, type Call } from "./notion.ts";
 import { MemoryRejected, ownerMark, type Answer, type Intent, type ModelCell, type Prefs, type Published, type RecurringLine, type Surface, type WatchSpec } from "./surface.ts";
 
@@ -33,6 +34,9 @@ const num = { number: {} };
 const words = { rich_text: {} };
 const options = (...names: string[]) => ({ select: { options: names.map((name) => ({ name })) } });
 const ORDERS = "Caltab orders";
+/** How long a setup's claim on a page holds without being renewed (it renews at every full refresh). */
+const LEASE_MS = 20 * 60_000;
+export const PAGE_TAKEN = "this page is already served by another Caltab setup: it is left alone until that one has been quiet for 20 minutes";
 const SCHEMA: Record<string, Record<string, object>> = {
   Settings: { ...NAME, Value: words, "In use": words, Mark: words },
   Model: { ...NAME, Value: num, Formula: words, Role: options("driver", "line", "target", "hedge"), Market: words, Kind: options("binary", "continuous"), Bump: num, Computed: num, Problem: words, Mark: words },
@@ -167,6 +171,8 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     else if (value) await make("Settings", { Name: title(name), Value: long(value) });
     return value;
   }
+  // who serves this page: a line each setup renews, which the other reads before it does anything
+  const who = createHash("sha256").update(secret).digest("hex").slice(0, 12);
   const ticked = new Map<string, any>(); // hedge pages seen ticked by the last placements()
   const items = new Map<string, { page: any; mark: string; theirs: string[] }>(); // lines and watches last read
 
@@ -212,19 +218,38 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
   return {
     name: "notion",
 
+    async lease(now: number) {
+      const claim = await note("Caltab served by");
+      const [other, at] = claim.split(" ");
+      if (other && other !== who && now - Number(at) < LEASE_MS) {
+        await note("Status", PAGE_TAKEN);
+        return false;
+      }
+      await note("Caltab served by", `${who} ${now}`);
+      return true;
+    },
+
     async settings() {
       const values: Record<string, string> = {};
+      const skipped: string[] = [];
       for (const page of await pages("Settings")) {
         const name = str(page.properties.Name);
         const value = str(page.properties.Value).trim();
         if (!["Wallet", "Positions", "Share model values", "Private calendar", "Follow feed"].includes(name)) continue;
-        const mark = await typed("setting", page, [name, value]);
-        if (name === "Share model values") sharing = { page, mark, on: false };
-        values[name] = value;
+        // one that is not proved the owner's is left out, so its default holds: that is the safe side
+        // for every one of them, and the rest of the page still works
+        try {
+          const mark = await typed("setting", page, [name, value]);
+          if (name === "Share model values") sharing = { page, mark, on: false };
+          values[name] = value;
+        } catch (e) {
+          skipped.push((e as Error).message);
+        }
       }
       const share = values["Share model values"] ? values["Share model values"].toLowerCase() === "yes" : prefs?.shareModelValues === true;
       if (sharing) sharing.on = share;
       return {
+        ...(skipped.length && { skipped }),
         wallets: (values.Wallet ?? "").split(",").map((w) => w.trim()).filter(Boolean),
         positions: (values.Positions || prefs?.positions)?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
         ...(share && { shareValues: true }),

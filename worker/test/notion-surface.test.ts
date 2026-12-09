@@ -96,10 +96,13 @@ test("settings and the model are read only as the owner left them", async () => 
   w.edit(wallet, { Value: { rich_text: [{ plain_text: "W1, W2" }] } });
   assert.deepEqual((await w.surface.settings()).wallets, ["W1", "W2"]);
   w.edit(wallet, { Value: { rich_text: [{ plain_text: "THIEF" }] } }, "stranger");
-  await assert.rejects(w.surface.settings(), /last edited by someone else/);
+  // a stranger's value is never used: the wallet is left out, with a note, and nothing is ordered for it
+  const left = await w.surface.settings();
+  assert.deepEqual([left.wallets, left.skipped?.length], [[], 1]);
+  assert.match(left.skipped![0], /last edited by someone else/);
   // the integration being last editor is not enough without the matching mark
   w.edit(wallet, {}, "bot");
-  await assert.rejects(w.surface.settings(), /someone else/);
+  assert.equal((await w.surface.settings()).skipped?.length, 1);
 
   w.type("Model", { Name: words("price"), Value: { number: 60 }, Role: { select: { name: "driver" } }, Market: { rich_text: [{ plain_text: "SOL" }] }, Kind: { select: { name: "continuous" } }, Bump: { number: 1 } });
   w.type("Model", { Name: words("revenue"), Formula: { rich_text: [{ plain_text: "100 * price" }] }, Role: { select: { name: "target" } } });
@@ -336,4 +339,26 @@ test("someone else taking the Guard tick off is not taken as the owner's line", 
   // a bot write since cannot launder it either: the mark no longer matches without the tick
   w.rows("Recurring")[0].last_edited_by = { id: "bot" };
   await assert.rejects(w.surface.lines(), /last edited by someone else/);
+});
+
+test("a page another setup renewed lately is left alone, and an old claim is taken over", async () => {
+  const w = await start();
+  const mine = w.surface;
+  const other = notionSurface(w.call, w.sources, "me", "another-secret-of-another-setup");
+  assert.equal(await mine.lease!(1_000_000), true);
+  assert.equal(await other.lease!(1_000_000 + 60_000), false, "a claim a minute old holds");
+  assert.match(w.rows("Settings").map((p: any) => textOf(p.properties.Value)).join("\n"), /already served by another Caltab setup/);
+  assert.equal(await mine.lease!(1_000_000 + 120_000), true, "its own claim is renewed");
+  assert.equal(await other.lease!(1_000_000 + 120_000 + 21 * 60_000), true, "a quiet setup's claim lapses");
+  assert.equal(await mine.lease!(1_000_000 + 120_000 + 21 * 60_000 + 1000), false);
+});
+
+test("a setting whose mark is another setup's is left out with a note, and the rest of the page works", async () => {
+  const w = await start();
+  const wallet = w.rows("Settings").find((p: any) => textOf(p.properties.Name) === "Wallet");
+  w.edit(wallet, { Value: { rich_text: [{ plain_text: "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN" }] } });
+  const share = w.rows("Settings").find((p: any) => textOf(p.properties.Name) === "Share model values");
+  w.edit(share, { Value: { rich_text: [{ plain_text: "yes" }] } }, "someone");
+  const got = await w.surface.settings();
+  assert.deepEqual([got.wallets.length, got.shareValues ?? false, got.skipped?.length], [1, false, 1]);
 });
