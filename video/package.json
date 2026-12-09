@@ -1,0 +1,26 @@
+{
+  "name": "caltab-video",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "studio": "remotion studio",
+    "still": "remotion still",
+    "render:pitch": "remotion render Pitch out/caltab-pitch.mp4 --concurrency=2",
+    "render:tech": "remotion render Technical out/caltab-technical.mp4 --concurrency=2",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@react-three/fiber": "^9.8.2",
+    "@remotion/cli": "^4.0.549",
+    "@remotion/google-fonts": "^4.0.549",
+    "@remotion/three": "^4.0.549",
+    "@remotion/transitions": "^4.0.549",
+    "@types/react": "^19.3.3",
+    "@types/three": "^0.187.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "remotion": "^4.0.549",
+    "three": "^0.171.0",
+    "typescript": "^7.0.2"
+  }
+}
