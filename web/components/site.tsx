@@ -11,9 +11,10 @@ const NAV = [["/how-it-works", "How it works"], ["/security", "Security"], ["/ge
 
 export function Header() {
   return (
-    <header className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3">
-      <Link href="/" className={cn(focus, "flex items-center gap-2 text-lg font-semibold tracking-tight")}>
-        <Image src="/caltab-icon.svg" width={28} height={28} alt="" className="invert" />
+    <header className="relative mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3">
+      {/* on one baseline: the name stands on the line the icon stands on */}
+      <Link href="/" className={cn(focus, "flex items-baseline gap-2.5 text-[1.75rem] leading-none font-semibold tracking-tight")}>
+        <Image src="/caltab-icon.svg" width={34} height={34} alt="" className="invert" />
         Caltab
       </Link>
       <nav aria-label="Main" className="order-3 flex w-full justify-between gap-4 text-sm text-muted-foreground md:order-2 md:w-auto md:gap-8">

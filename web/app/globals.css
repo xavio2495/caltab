@@ -9,6 +9,8 @@
   --color-purple: var(--purple);
   --color-blue: var(--blue);
   --color-green: var(--green);
+  --animate-roll: roll 40s linear infinite;
+  @keyframes roll { to { transform: translateX(-50%); } }
   --animate-draw: draw 0.9s ease-out 0.2s both;
   @keyframes draw {
     from { clip-path: inset(-8px -8px 100% -8px); }
