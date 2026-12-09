@@ -13,7 +13,8 @@ const SAYS: Record<string, string> = {
 };
 const subtitle = (state: string) => `Caltab · ${SAYS[state] ?? state}`;
 
-export type Calendar = ReturnType<typeof calendar>;
+/** `private`: events carry a code, the status and the signing page's address, never size or price. */
+export type Calendar = ReturnType<typeof calendar> & { private?: boolean };
 
 /** `owner` marks this sheet's events, so two sheets on one calendar leave each other's alone. */
 /** `person` is the only author whose event titles are read as orders; without it none are. */
@@ -92,13 +93,13 @@ export function calendar(calendarId: string, owner: string, call = api, person =
 
 const eventId = (id: string) => `ca1${id}`;
 
-const eventFor = (a: Action) => ({
+const eventFor = (a: Action, hide = false) => ({
   id: eventId(a.id),
   status: "confirmed",
-  summary: a.order ? `${a.order.side === "buy" ? "Buy" : "Sell"} ${a.order.units} ${a.order.market} at ${a.order.limitPrice} or better` : `Caltab order ${a.id.slice(0, 4)}`,
+  summary: a.order && !hide ? `${a.order.side === "buy" ? "Buy" : "Sell"} ${a.order.units} ${a.order.market} at ${a.order.limitPrice} or better` : `Caltab order ${a.id.slice(0, 4)}`,
   location: subtitle(a.status),
-  // links only: the explorer page of the run is added once there is one
-  description: a.receipt ? `${a.link}\n${a.receipt}` : a.link,
+  // links only: the explorer page of the run is added once there is one (it shows the trade)
+  description: a.receipt && !hide ? `${a.link}\n${a.receipt}` : a.link,
   start: { dateTime: new Date(a.notBefore).toISOString() },
   end: { dateTime: new Date(a.notAfter).toISOString() },
   // reminders are per person, so the user's own calendar defaults apply
@@ -119,7 +120,7 @@ export async function mirror(cal: Calendar, actions: Action[], keep: string[] = 
   for (const id of keep) existing.delete(eventId(id));
   for (const a of actions) {
     if (a.notAfter - a.notBefore < MIN_WINDOW_MS) continue;
-    const event = eventFor(a);
+    const event = eventFor(a, cal.private);
     const old = existing.get(event.id);
     existing.delete(event.id);
     if (!old || !same(event, old)) await cal.put(event);
@@ -142,8 +143,12 @@ const MARK = "\n— Caltab —\n";
 
 export const words = (title = "") => title.replace(/^\[[A-Z ]+\] /, "");
 
-/** The person's own event: their title stays, the status goes under it, our lines under their text. */
-export function annotated(e: Written, state: string, lines: string[]) {
+/**
+ * The person's own event: their title stays, the status goes under it, our lines under their text.
+ * With `hide`, of our lines only an order's signing page is kept.
+ */
+export function annotated(e: Written, state: string, all: string[], hide = false) {
+  const lines = hide ? all.filter((l) => /^https?:\/\/\S+\/r\//.test(l)) : all;
   const [theirs] = (e.description ?? "").split(MARK.trim());
   const summary = words(e.summary);
   // a place they typed themselves is kept after ours

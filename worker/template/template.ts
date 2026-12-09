@@ -8,6 +8,7 @@ export const LAYOUT = {
   /** what is actually shared: an empty B5 follows the hosted dashboard */
   shareInUse: "Settings!C5",
   template: "Settings!B6",
+  privateCalendar: "Settings!B7",
   templateNote: "Settings!C6",
   drivers: "Drivers!A2:G51",
   stored: "Drivers!H2:J51",
@@ -51,7 +52,7 @@ export const LAYOUT = {
 export const GRID = { rowCount: 1000, columnCount: 50 };
 
 /** Raise this to have sheets set up again: new tabs and styling are applied, typed cells stay. */
-export const VERSION = 11;
+export const VERSION = 12;
 
 export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells", "Policy"];
 
@@ -123,7 +124,7 @@ const perDollar = `${driver("H")}/${driver("I")}`;
 
 /** Cells written once by setup. */
 export const CONTENT: [string, (string | number | boolean)[][]][] = [
-  ["Settings!A1:B6", [["Wallets (public keys, comma separated; orders use the first)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet, read only (blank: testnet)", ""], ["Orders network", "Testnet"], ["Share model values with my AI: yes or no (blank: the dashboard's choice, else no)", ""], ["Load a ready model into ModelCells", ""]]],
+  ["Settings!A1:B7", [["Wallets (public keys, comma separated; orders use the first)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet, read only (blank: testnet)", ""], ["Orders network", "Testnet"], ["Share model values with my AI: yes or no (blank: the dashboard's choice, else no)", ""], ["Load a ready model into ModelCells", ""], ["Private calendar: yes hides size and price in Caltab's events (titles you write stay yours)", ""]]],
   ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell (or none)", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
   ["Orders!A1:T1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned/tap)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit", "recurring line"]]],
   ["Recurring!A1:O1", [["line id", "market", "action (reduce/buy/sell/target)", "amount (reduce %, units, $ to buy or sell, or target position)", "every (daily, mon..sun)", "time (UTC)", "window minutes", "create minutes before", "limit % past the mark (max 2)", "mode (sign/presigned)", "cap units", "on", "last period (UTC)", "last order id", "status"]]],

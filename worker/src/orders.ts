@@ -146,7 +146,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   const written = (await cal.written?.(Date.now() - 86_400_000)) ?? [];
   for (const a of actions) {
     const event = written.find((e) => e.id === from.get(a.id));
-    const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
+    const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""], cal.private);
     if (change) await cal.change(event!.id, change);
   }
 }

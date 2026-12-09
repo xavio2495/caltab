@@ -119,7 +119,8 @@ function shares(cell: Cell | undefined, prefs?: Prefs) {
 export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null, surface = "sheet", prefs?: Prefs) {
   s = oneTick(s);
   const restored = await restore(s);
-  const [walletCell, runCell, rows, from, sharing, chosen] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template]);
+  const [walletCell, runCell, rows, from, sharing, chosen, hidden] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template, L.privateCalendar]);
+  if (cal && ["yes", "true"].includes(String(hidden?.[0]?.[0] ?? "").trim().toLowerCase())) cal = { ...cal, private: true };
   if (chosen[0]?.[0]) await loadTemplate(s, String(chosen[0][0]));
   // say which drivers an interrupted run had left changed
   const notes: Write[] = rows.flatMap((r, i) => {

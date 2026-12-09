@@ -38,6 +38,8 @@ export type Settings = {
   wallets: string[];
   /** which network positions are shown from; orders are always testnet */
   positions: "testnet" | "mainnet";
+  /** calendar events then carry no size or price */
+  privateCalendar?: boolean;
   /** "Share model values with my AI": off unless the owner turns it on */
   shareValues?: boolean;
 };
