@@ -43,7 +43,7 @@ export type Deps = {
   relayFor(tenant: string): Relay;
   sheets(ref: string): Sheets;
   /** `owner` is who proved the calendar, the only person whose event titles are read as orders */
-  calendar(ref: string, key: string, owner: string): Calendar;
+  calendar(ref: string, key: string, owner: string, provedAfter: number): Calendar;
   events(calendarId: string, query: string): Promise<any[]>;
   notion(connection: Connection): Call;
   /** runs one proven sheet, or one proven Notion page */
@@ -153,9 +153,9 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
     // one calendar serves one workspace, the first: two would remove each other's events
     for (const [i, [c, owner]] of workspaces.entries())
       await attempt(c, async () => {
-        let events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
+        let events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1], provedAt.get(cal![0].id) ?? 0) : null;
         // another setup on this calendar: it is not used, and the dashboard says so
-        if (events && (await events.taken?.(Date.now(), provedAt.get(cal![0].id) ?? 0).catch(() => false))) {
+        if (events && (await events.taken?.().catch(() => false))) {
           errors.set(cal![0], TAKEN);
           events = null;
         }
@@ -255,7 +255,7 @@ export function realDeps(relayUrl: string, token: string, boxKey: string): Deps 
     registry: relayClient(relayUrl, token),
     relayFor: (tenant) => relayClient(relayUrl, token, { "x-tenant": tenant }),
     sheets,
-    calendar: (ref, key, owner) => calendar(ref, key, undefined, owner),
+    calendar: (ref, key, owner, after) => calendar(ref, key, undefined, owner, after),
     events: async (id, q) =>
       (await api("GET", `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(id)}/events?q=${encodeURIComponent(q)}&singleEvents=true&maxResults=20`)).items,
     notion: notionCall,
