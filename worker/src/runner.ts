@@ -11,6 +11,7 @@ import { intentId } from "./intents.ts";
 import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States } from "./orders-core.ts";
 import { limitPast, line, nextRun, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
 import { share } from "./share.ts";
+import { follow } from "./follow.ts";
 import { MemoryRejected, type Answer, type AuditLine, type ModelCell, type ModelValue, type OrderView, type Published, type RecurringLine, type Settings, type Surface, type WatchSpec } from "./surface.ts";
 import { repeating } from "./titles.ts";
 import { CONDITIONS, holds, reading } from "./watches.ts";
@@ -244,6 +245,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   }
 
   await attempt(() => runWatches(surface, relay, cal, state, accounts, memory, now, problems), undefined);
+  if (settings?.follow) await attempt(() => (cal ? follow(cal, settings.follow!, now) : Promise.reject(new Error("following needs a calendar"))), undefined);
 
   for (const driver of settings && here ? await surface.placements() : []) {
     const from = Math.ceil((now + 5 * 60_000) / 60_000) * 60_000;
