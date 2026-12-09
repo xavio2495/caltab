@@ -53,6 +53,8 @@ export type Intent = {
   create: boolean;
   /** the order already made from it */
   rowId?: string;
+  /** what the surface last showed for that order */
+  status?: string;
 };
 
 export type MarketView = { symbol: string; mark: number | null; index: number | null; fundingRatePct: number | null; nextFundingTime: number | null };

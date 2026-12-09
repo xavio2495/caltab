@@ -90,3 +90,19 @@ test("typing done while the tick runs is not written over, and is taken up next 
   assert.equal(m.cells.get("Watches!D2"), 55);
   assert.deepEqual([...r.store.values()].map((w) => w.value), [55]);
 });
+
+test("an AI's watch not yet shown because of typing is not taken as removed", async () => {
+  const { m, r } = setup();
+  const run = (relay: Relay) => watches(m.sheets, relay, null, { markets: { SOL: { mark: 60 } } }, [], "", 60_000);
+  await run(r.relay);
+  r.store.set("abcabcabcabc", { id: "abcabcabcabc", market: "BTC", condition: "price_above", value: 1e9, cooldownMinutes: 15, paused: false, source: "mcp" });
+  const typing: Relay = async (path, method, body) => {
+    if (method === "GET" || !method) await m.sheets.set([["Watches!H2", [["typed meanwhile"]]]]);
+    return r.relay(path, method, body);
+  };
+  await run(typing);
+  assert.equal(m.cells.get("Watches!H2"), "typed meanwhile");
+  await run(r.relay);
+  await run(r.relay);
+  assert.ok(r.store.has("abcabcabcabc"));
+});

@@ -311,7 +311,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         }
         read.set(page.id, page);
         const rowId = str(page.properties["Row id"]);
-        found.push({ id: page.id, words: sentence, ...(window && { window }), create: page.properties.Create?.checkbox === true, ...(rowId && { rowId }) });
+        found.push({ id: page.id, words: sentence, ...(window && { window }), create: page.properties.Create?.checkbox === true, ...(rowId && { rowId, status: str(page.properties.Status) }) });
       }
       return found;
     },

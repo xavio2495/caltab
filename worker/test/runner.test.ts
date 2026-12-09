@@ -318,3 +318,71 @@ test("editing an order's words updates the one waiting to be signed", async () =
   await runSurface(w.surface, w.relay, null, now + 120_000);
   assert.deepEqual([...w.rows.values()].map((r) => r.notBefore), [window.from + 3_600_000]);
 });
+
+const one = () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  const answer = w.surface.answer;
+  // as Notion does: the page keeps what it was told
+  w.surface.answer = async (id, a) => {
+    await answer(id, a);
+    Object.assign(w.intents.get(id)!, { status: a.status }, a.rowId !== undefined && { rowId: a.rowId || undefined, create: false });
+  };
+  const window = { from: now + 3_600_000, to: now + 7_200_000 };
+  const type = (change: object) => w.intents.set("p", { ...(w.intents.get("p") ?? { id: "p", words: "buy 0.5 SOL at 59", window }), create: true, ...change });
+  const tickBox = (relay = w.relay, minute = 0) => runSurface(w.surface, relay, null, now + minute * 60_000);
+  return { w, window, type, tickBox };
+};
+
+test("an offer that failed in passing can be ticked again", async () => {
+  const { w, type, tickBox } = one();
+  type({});
+  const down: Relay = async (path, method, body) => (method === "PUT" ? Promise.reject(new Error("relay 502")) : w.relay(path, method, body));
+  await tickBox(down);
+  await tickBox(w.relay, 1);
+  assert.equal(w.rows.size, 0);
+  type({});
+  await tickBox(w.relay, 2);
+  assert.equal(w.rows.size, 1);
+});
+
+test("words refused after others were accepted leave no second order behind", async () => {
+  const { w, window, type, tickBox } = one();
+  type({});
+  await tickBox();
+  const later = { from: window.from + 3_600_000, to: window.to + 3_600_000 };
+  const refuses: Relay = async (path, method, body) => (method === "PUT" ? Promise.reject(Object.assign(new Error("policy: no"), { status: 400 })) : w.relay(path, method, body));
+  type({ window: later });
+  await tickBox(refuses, 1);
+  type({});
+  await tickBox(w.relay, 2);
+  assert.equal(w.rows.size, 1);
+});
+
+test("moving the time of a signed order makes no second one", async () => {
+  const { w, window, type, tickBox } = one();
+  type({});
+  await tickBox();
+  const id = [...w.rows.keys()][0];
+  w.rows.get(id).status = "signed";
+  type({ window: { from: window.from + 3_600_000, to: window.to + 3_600_000 } });
+  await tickBox(w.relay, 1);
+  assert.equal(w.rows.size, 1);
+  assert.match(w.intents.get("p")!.status!, /^not changed: .* signed/);
+  assert.equal(w.intents.get("p")!.rowId, id);
+});
+
+test("moving the event of a signed order makes no second one", async () => {
+  const { w, window, tickBox } = one();
+  const at = (from: number) => ({ dateTime: new Date(from).toISOString() });
+  const event: any = { id: "e1", summary: "Buy 0.5 SOL at 59", start: at(window.from), end: at(window.to), extendedProperties: { private: {} } };
+  const cal = { ...w.cal, written: async () => [structuredClone(event)], change: async (_id: string, c: any) => void Object.assign(event, c) } as unknown as Calendar;
+  await runSurface(w.surface, w.relay, cal, now);
+  const id = [...w.rows.keys()][0];
+  w.rows.get(id).status = "signed";
+  Object.assign(event, { start: at(window.from + 3_600_000), end: at(window.to + 3_600_000) });
+  await runSurface(w.surface, w.relay, cal, now + 60_000);
+  assert.deepEqual([...w.rows.keys()], [id]);
+  assert.match(event.extendedProperties.private.caltabSays, /^not changed: this event's order is signed/);
+});
