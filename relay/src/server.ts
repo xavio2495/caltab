@@ -120,16 +120,27 @@ export function relay(
 
   // What a bonded order costs and pays, for showing before anything is signed. The keeper's pool is
   // the authority for the fee and for how much it can still promise, so both are read from chain.
+  // the pool is the same for everyone, so it is read at most every few seconds however many ask
+  let pool: { until: number; read: Promise<{ fee: bigint; free: bigint } | null> } | null = null;
+  async function readBondPool() {
+    const account = await rpc!.getAccountInfo(await poolAddress(bonded!.program as Address, bonded!.keeper as Address, bonded!.venue as Address), { encoding: "base64", commitment: "confirmed" }).send();
+    if (!account.value) return null;
+    const data = getBase64Encoder().encode(account.value.data[0]) as Uint8Array;
+    const { fee, maxReserved, reserved } = readPool(data);
+    const rent = await rpc!.getMinimumBalanceForRentExemption(BigInt(data.length)).send();
+    const payable = account.value.lamports - rent < maxReserved ? account.value.lamports - rent : maxReserved;
+    return { fee, free: payable > reserved ? payable - reserved : 0n };
+  }
   async function bondTerms(tenant: string) {
     const available = mayBond(tenant === home ? "" : tenant);
     if (!bonded || !rpc || !available) return { available: false };
-    const pool = await rpc.getAccountInfo(await poolAddress(bonded.program as Address, bonded.keeper as Address, bonded.venue as Address), { encoding: "base64", commitment: "confirmed" }).send();
-    if (!pool.value) return { available: false };
-    const data = getBase64Encoder().encode(pool.value.data[0]) as Uint8Array;
-    const { fee, maxReserved, reserved } = readPool(data);
-    const rent = await rpc.getMinimumBalanceForRentExemption(BigInt(data.length)).send();
-    const payable = pool.value.lamports - rent < maxReserved ? pool.value.lamports - rent : maxReserved;
-    const free = payable > reserved ? payable - reserved : 0n;
+    if (!pool || pool.until < Date.now()) {
+      pool = { until: Date.now() + 5_000, read: readBondPool() };
+      pool.read.catch(() => (pool = null)); // a failed read is not kept
+    }
+    const read = await pool.read;
+    if (!read) return { available: false };
+    const { fee, free } = read;
     return {
       available: free >= BigInt(bonded.payout),
       keeper: bonded.keeper,

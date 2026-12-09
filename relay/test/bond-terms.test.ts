@@ -14,8 +14,9 @@ async function serve(bondedTenants: string[], lamports = 1_000_000_000n) {
   const pool = Buffer.alloc(96);
   pool.set(getAddressEncoder().encode(keeper), 0);
   [50_000_000n, 100_000n, 500_000_000n, 40_000_000n].forEach((v, i) => pool.writeBigUInt64LE(v, 32 + i * 8));
+  const reads = { n: 0 };
   const rpc: any = {
-    getAccountInfo: () => ({ send: async () => ({ value: { data: [pool.toString("base64"), "base64"], lamports } }) }),
+    getAccountInfo: () => ({ send: async () => (reads.n++, { value: { data: [pool.toString("base64"), "base64"], lamports } }) }),
     getMinimumBalanceForRentExemption: () => ({ send: async () => 1_000_000n }),
   };
   const bonded = { program: (await generateKeyPairSigner()).address, keeper, venue: venue.exchange.programId, payout: "20000000" } as unknown as Bonded;
@@ -31,7 +32,7 @@ async function serve(bondedTenants: string[], lamports = 1_000_000_000n) {
   const cookie = (await call("POST", "/v1/auth/verify", { ticket: asked.ticket, signature: sign(null, Buffer.from(asked.message), privateKey).toString("base64") })).set.split(";")[0];
   const terms = async () => (await call("GET", "/v1/bond", undefined, cookie)).body;
   const order = () => call("PUT", "/v1/rows/aaaaaaaaaaaa", { wallet, mode: "bonded", market: "SOL", side: "buy", units: 1, limitPrice: 60, notBefore: Date.now() + 60_000, notAfter: Date.now() + 600_000, reduceOnly: false }, cookie);
-  return { server, terms, order, keeper };
+  return { server, terms, order, keeper, reads };
 }
 
 test("bonded orders are for named tenants, or everyone with a star, and their terms are shown first", async () => {
@@ -43,6 +44,8 @@ test("bonded orders are for named tenants, or everyone with a star, and their te
   const open = await serve(["*"]);
   assert.deepEqual(await open.terms(), { available: true, keeper: open.keeper, payoutLamports: "20000000", feeLamports: "100000", room: 23, maxPerWallet: 2, minWindowSeconds: 300 });
   assert.equal((await open.order()).status, 200);
+  await open.terms();
+  assert.equal(open.reads.n, 1); // asked again at once, the pool is not read again
   open.server.close();
 
   // a pool that cannot cover one more says so
