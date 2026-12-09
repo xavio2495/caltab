@@ -27,8 +27,10 @@ export const hidden = (k: number, seconds: number): Rule => (p, random) => {
 };
 
 /**
- * Over many windows (strike = the first price): how often a push of `bps` held for the last `seconds`,
- * against the outcome, turns it. The push is added to the real prices, so it assumes nobody trades against it.
+ * Over many windows (strike = the first price): how often a push of `bps` held for the last `seconds`
+ * turns the outcome. The pusher knows only the prices before the push: it pushes against the side the
+ * price is on then, and never learns the draw. The push is added to the real prices, so it assumes
+ * nobody trades against it.
  */
 export function turned(windows: number[][], rule: Rule, bps: number, seconds: number, seed = 1) {
   const random = seeded(seed);
@@ -37,7 +39,8 @@ export function turned(windows: number[][], rule: Rule, bps: number, seconds: nu
     const draw = Math.floor(random() * 2 ** 31);
     const strike = prices[0];
     const above = rule(prices, seeded(draw)) >= strike;
-    const push = (above ? -1 : 1) * strike * (bps / 10_000);
+    const seen = prices[Math.max(0, prices.length - 1 - Math.ceil(seconds))];
+    const push = (seen >= strike ? -1 : 1) * strike * (bps / 10_000);
     const pushed = prices.map((x, i) => (i >= prices.length - seconds ? x + push : x));
     if (rule(pushed, seeded(draw)) >= strike !== above) flips++;
   }
