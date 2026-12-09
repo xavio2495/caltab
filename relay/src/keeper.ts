@@ -145,6 +145,7 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
   const keep = (duty: string, body: any, row: Row) =>
     jobs.prepare("INSERT OR REPLACE INTO jobs (duty, body, notBefore, deadline) VALUES (?, ?, ?, ?)").run(duty, JSON.stringify({ row: body.row, landing: body.landing }), row.notBefore, row.notBefore + sla(row));
   const tried = new Map<string, number>();
+  const notOpen = new Map<string, number>(); // passes in a row in which a duty was not seen open
   let lastTickAt: number | null = null;
   let ticking = false;
   // One pass: every kept order whose window is open on the chain's clock is sent, unless it was a moment ago. Orders
@@ -172,9 +173,16 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
         // a landed or closed duty is finished: its nonce has moved, so asking run() would only say "not this order" for ever
         const { value } = await rpc.getAccountInfo(job.duty as Address, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 1 } }).send();
         if (!value || getBase64Encoder().encode(value.data[0])[0] !== 1) {
-          jobs.prepare("DELETE FROM jobs WHERE duty = ?").run(job.duty);
+          // a node that is behind can say "no such account" once: dropped only when two passes in a row agree
+          const seen = (notOpen.get(job.duty) ?? 0) + 1;
+          notOpen.set(job.duty, seen);
+          if (seen >= 2) {
+            jobs.prepare("DELETE FROM jobs WHERE duty = ?").run(job.duty);
+            notOpen.delete(job.duty);
+          }
           continue;
         }
+        notOpen.delete(job.duty);
         await run(JSON.parse(job.body));
         tried.set(job.duty, Date.now());
       } catch (e) {
