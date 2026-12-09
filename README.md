@@ -72,18 +72,18 @@ Your model sizes the hedge, a dated row or a plain sentence becomes the order, y
 ### <img src="web/public/logos/claude.svg" width="22" height="22" alt="Claude"> Your AI
 
 - **Any MCP client:** Claude, ChatGPT, Grok or others sign in with your wallet.
-- **Reads, quotes, watches and drafts:** inside per-order and per-day caps. It never holds a key, so it cannot sign or send.
+- **Reads, quotes, watches and drafts:** inside per-order and per-day caps. Through MCP it never holds a key, so it cannot sign or send.
+- **Trades inside a mandate:** with an [agent mandate](#agent-mandates) your wallet signs on chain, an agent or bot trades with its own key, only within the markets, caps and expiry you set, and you can revoke it at once.
 
 ### <img src="web/public/logos/phantom.png" width="22" height="22" alt="Phantom"> <img src="web/public/logos/solflare.png" width="22" height="22" alt="Solflare"> Your wallet
 
-- **The only key:** sign at the time through Solana Pay, or sign one exact order ahead that runs only in its window.
+- **Your key:** sign at the time through Solana Pay, or sign one exact order ahead that runs only in its window.
 - **On time, or you are paid:** a bonded keeper must land a pre-signed order in its window, or its bond pays you.
 - **Pyth price guard:** a pre-signed or tap order on SOL, BTC or ETH can also require the Pyth price to sit near its limit when the window opens.
 
 ### Coming soon
 
 - **Telegram notifications** for orders to sign, fills, misses and watches.
-- **Agent mandates:** a Solana program in which a PDA holds an AI agent's capped, expiring and revocable allowance.
 
 ## Why it matters
 
@@ -261,11 +261,29 @@ Write `yes` in the sheet's Settings B7 or Notion's "Private calendar" setting. E
 
 Write `yes` in column U of an Orders row, or tick "Guard" on a Notion Recurring line, for a pre-signed or tap order on SOL, BTC or ETH. Lighthouse then checks, in the same transaction, that the Pyth price is within 2% of the limit, that its confidence is at most 1%, and that it is fresh at the window start. The relay sends the order only when it passes a simulation, and the review page and receipt show the guard.
 
+### Agent mandates
+
+A mandate lets an AI or a bot place orders for you without ever holding your wallet. You sign the mandate on chain; the agent has its own key, which lives only in a private file on your machine. The mandate program (devnet, [`DHrouU…Ag1A`](https://explorer.solana.com/address/DHrouU1RTquP4jHNmTQXaGG38FmDBM6EAQELpJGpAg1A?cluster=devnet)) enforces:
+
+- **Who, where and until when:** only the named agent key, for the one trader account you named, in the markets and directions you listed, until the expiry you set.
+- **One kind of order:** Phoenix's place-market-order with a limit price, and reduce-only when you ask for it. Withdrawals and collateral moves are refused.
+- **Caps and bands:** per order, per UTC day and in total, counted on what filled; a price band per market on the average fill, and optionally a band around a Pyth price no older than 60 s.
+- **Control:** revoke at once, close to get the rent back, or make narrower sub-mandates under your own (one level, never wider than the parent).
+
+Name a mandate to the relay and each order the agent made appears as a filled row from "agent", with a receipt and an audit that re-reads the transaction. The relay only reads the chain and never holds the agent key. A sub-mandate's orders show under the sub-mandate's own address, so name each one you want watched.
+
+Before you use one:
+
+- **Use a dedicated subaccount.** The agent trades against the whole margin account, so caps and bands limit traded value and price, not loss or margin use. Fund that subaccount only with what you can afford to lose, and turn on reduce-only when the agent should only close.
+- **Mind the day and the band.** The day cap runs per UTC day, so up to twice the cap can be spent across 00:00 UTC. The price band is static: if the market moves away, the agent can still trade at its edge.
+- **Close with `delegated: true` only for the current delegate.** That takes Phoenix's delegation back in the same transaction; an older mandate whose delegation already moved on is closed without it.
+- **Devnet only.** The program is unaudited, sets no bound on loss, and holds no real funds until an independent audit.
+
 ## How it works
 
 ### Roles
 
-Six parties take part. Only one of them holds the key that moves your funds.
+Six parties take part. Your wallet is the key that moves your funds; an agent trades only inside a mandate that wallet signed.
 
 ```mermaid
 flowchart LR
@@ -529,6 +547,7 @@ sequenceDiagram
 | Worker | access to what you shared; a relay token | no |
 | Relay | order rows and bytes you signed | no key: it sends exactly what you signed |
 | Your AI | a limited agent token | reads and drafts |
+| An agent with a mandate | its own key, in a private file on your machine | only inside the mandate your wallet signed |
 | Keeper | its own key for fees and its bond | lands only the order you signed |
 | Your wallet | your only key | yes |
 
@@ -536,7 +555,7 @@ Around the keys, every relay answer carries strict security headers, each addres
 
 ## Feature → code → test
 
-Code and test links are pinned to commit [`6c3501d`](https://github.com/xavio2495/caltab/tree/6c3501d7a19449eb17e31c96a7a59f01eba89d0f), and the rows added since to [`08c3a05`](https://github.com/xavio2495/caltab/tree/08c3a0588a357598ab372f7625148c156df52999). Test names are quoted test titles.
+Code and test links are pinned to commit [`6c3501d`](https://github.com/xavio2495/caltab/tree/6c3501d7a19449eb17e31c96a7a59f01eba89d0f); the copy-trading, private-calendar, Pyth and header rows to [`08c3a05`](https://github.com/xavio2495/caltab/tree/08c3a0588a357598ab372f7625148c156df52999), and the mandate row to [`a310600`](https://github.com/xavio2495/caltab/tree/a3106006985351b05e67c673aa3c96a4ed729760). Test names are quoted test titles.
 
 | Feature | Code | Test |
 |---|---|---|
@@ -560,6 +579,7 @@ Code and test links are pinned to commit [`6c3501d`](https://github.com/xavio249
 | Copy trading: a fill feed becomes calendar suggestions | [follow.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/src/follow.ts), [public-get.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/src/public-get.ts) | [follow.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/test/follow.test.ts): "a leader's fresh fill becomes one event that orders nothing and is never read as an order", "only a fill feed on a named https host is ever fetched"; [export.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/test/export.test.ts): "the fills feed is off until turned on, says only what traded, and its address can be retired" |
 | Private calendar | [calendar.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/src/calendar.ts) | [private.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/test/private.test.ts): "a private calendar's event has a code, the status and the signing page, and nothing of the trade" |
 | Pyth price guard | [pyth.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/src/pyth.ts), [decode.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/src/decode.ts) | [pyth.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/test/pyth.test.ts): "the guard is read back from the signed bytes, and a transaction without it is not this order" |
+| Agent mandates: who, what, how much and until when | [mandate/src/lib.rs](https://github.com/xavio2495/caltab/blob/a3106006985351b05e67c673aa3c96a4ed729760/mandate/src/lib.rs), [mandates.ts](https://github.com/xavio2495/caltab/blob/a3106006985351b05e67c673aa3c96a4ed729760/relay/src/mandates.ts) | [mandate-phoenix.e2e.ts](https://github.com/xavio2495/caltab/blob/a3106006985351b05e67c673aa3c96a4ed729760/relay/test/mandate-phoenix.e2e.ts): "the agent trades the owner's real account through the mandate, inside its caps and band", "only a place-market-order goes through: a withdraw instruction from the agent is refused"; [mandate-sub.e2e.ts](https://github.com/xavio2495/caltab/blob/a3106006985351b05e67c673aa3c96a4ed729760/relay/test/mandate-sub.e2e.ts): "children together can never pass the parent's caps, whatever their own say"; [mandate-day.e2e.ts](https://github.com/xavio2495/caltab/blob/a3106006985351b05e67c673aa3c96a4ed729760/relay/test/mandate-day.e2e.ts): "the day's cap resets exactly at the day boundary, not a second before" |
 | Security headers and per-address limits | [server.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/src/server.ts) | [headers.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/test/headers.test.ts): "every answer refuses framing and loads nothing it did not name", "one address is limited, but not the operator's services or the health check" |
 | No key material in any tracked file | [keyscan.mjs](https://github.com/xavio2495/caltab/blob/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/scripts/keyscan.mjs) | run in CI on every push |
 
@@ -578,6 +598,7 @@ Every link goes to the Solana explorer on devnet. Rows say who signed: a test sc
 | **Bonded, keeper on time**: landed about 3 s after the window opened, fee paid by the keeper, filled 0.1 SOL at 60.16 (script-signed) | [`2JRYv2…JAyc`](https://explorer.solana.com/tx/2JRYv2hBY6FwKZkZPBazZRoo6BHA8ScxJJbM6ysHzbDKXfLQk8mniuvQK5tApEQsFCR82kkkHHMaXiytXyNtJAyc?cluster=devnet) |
 | **Bonded, keeper cut off on purpose**: nothing landed in the window; the user's wallet claimed 0.02 SOL from the pool | [`Dkorhr…H48o`](https://explorer.solana.com/tx/Dkorhrv4HMBgyik4UtC8qopt451p4HwVRues1pUQDj3sFL7LPXztiG9RTLzHmadQWUmaHhQZGmm4WrCyKorH48o?cluster=devnet) |
 | **Copy trading: leader fill → follower suggestion, 2026-12-09**: the leader's pre-signed buy 0.1 SOL filled at 59.82 (script-signed); 11 s later the follower's calendar showed "Your leader: Buy 0.1 SOL at 59.82", with no order made | [`SegwGz…DNWX`](https://explorer.solana.com/tx/SegwGzbdxbKFSno5uQuMLLS81TmZ7DgjrK9fmtYJXkfSG1mGbAnJCffhBkeEfC1JwS91wWHhEB7uZqyRKeXDNWX?cluster=devnet) |
+| **Agent mandate**: an order the agent placed under its mandate, recorded by the relay as an agent row whose audit matches the chain | [`2DsLWS…TiFj`](https://explorer.solana.com/tx/2DsLWSoZBfrgVu4vJGZLx6Qc4R9G37UjG7EDATq3cFpweXJyS766ksgfVQ6MFqrxtzXxo2RdzjnQXk9zZ8U5TiFj?cluster=devnet) |
 | **Notion**: a typed line was read back ("Sell 2 SOL (about $119.92), at least 59.5", 23:00–23:30 UTC) and became a pending order; a Notion Model sized a hedge (sell 40 SOL, average fill 59.75) | off chain, see [Notion](#where-notion) |
 
 ### Measured
@@ -675,6 +696,7 @@ Solana devnet.
 | What | Address |
 |---|---|
 | Test venue program (Phoenix order format) | [`7Xj3eMxrxyMxYLcaepYGyfH791h471tABe3nS65L3RPt`](https://explorer.solana.com/address/7Xj3eMxrxyMxYLcaepYGyfH791h471tABe3nS65L3RPt?cluster=devnet) |
+| Mandate program | [`DHrouU1RTquP4jHNmTQXaGG38FmDBM6EAQELpJGpAg1A`](https://explorer.solana.com/address/DHrouU1RTquP4jHNmTQXaGG38FmDBM6EAQELpJGpAg1A?cluster=devnet) |
 | Duty program | [`8AeCJAcj42SpumQEWNE3FskfHoKcZWmhYzsJjA5is8XH`](https://explorer.solana.com/address/8AeCJAcj42SpumQEWNE3FskfHoKcZWmhYzsJjA5is8XH?cluster=devnet) |
 | Bond pool | [`6Guq58NzgnPpHfRm4cBEBYs1WBFb5DeRk67RUTCZeWTu`](https://explorer.solana.com/address/6Guq58NzgnPpHfRm4cBEBYs1WBFb5DeRk67RUTCZeWTu?cluster=devnet) |
 | Keeper public key | [`HeY9dzC39d8Upv7h3sT1LVt3zJXBKdysKPr7jJsa82j9`](https://explorer.solana.com/address/HeY9dzC39d8Upv7h3sT1LVt3zJXBKdysKPr7jJsa82j9?cluster=devnet) |
