@@ -17,6 +17,7 @@ import { watches } from "./watches.ts";
 import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 import { share } from "./share.ts";
+import { follow } from "./follow.ts";
 import { policyTab } from "./policy.ts";
 import type { HedgeResult, Prefs } from "./surface.ts";
 
@@ -119,7 +120,7 @@ function shares(cell: Cell | undefined, prefs?: Prefs) {
 export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null, surface = "sheet", prefs?: Prefs) {
   s = oneTick(s);
   const restored = await restore(s);
-  const [walletCell, runCell, rows, from, sharing, chosen, hidden] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template, L.privateCalendar]);
+  const [walletCell, runCell, rows, from, sharing, chosen, hidden, leader] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template, L.privateCalendar, L.follow]);
   if (cal && ["yes", "true"].includes(String(hidden?.[0]?.[0] ?? "").trim().toLowerCase())) cal = { ...cal, private: true };
   if (chosen[0]?.[0]) await loadTemplate(s, String(chosen[0][0]));
   // say which drivers an interrupted run had left changed
@@ -210,5 +211,11 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   await audit(s, relay, state.markets);
   await odds(s, relay);
   await watches(s, relay, cal, state, positions, sheetUrl, Date.now());
+  const followed = String(leader?.[0]?.[0] ?? "").trim();
+  if (followed) {
+    // a feed that is down or wrong says so beside its address, and holds nothing else up
+    const said = cal ? await follow(cal, followed, Date.now()).then(() => "following", (e) => (e as Error).message) : "following needs a calendar";
+    await s.set([[L.followNote, [[said]]]]);
+  }
   return nextLine;
 }
