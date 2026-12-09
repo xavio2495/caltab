@@ -1,157 +1,211 @@
 "use client";
 
+// Every tool Caltab joins to, as cards. A card opens the way to connect it.
+import { Bot } from "lucide-react";
 import { useState } from "react";
 import { Copy } from "@/components/copy";
-import { card, Load, time } from "@/components/dashboard-parts";
+import { clock, Confirm, Problem } from "@/components/dash/parts";
 import { link } from "@/components/site";
+import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { api, type Connection, type Kind } from "@/lib/api";
-import { useLive } from "@/lib/live";
+import { Separator } from "@/components/ui/separator";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import type { Connection, Kind } from "@/lib/api";
+import { useConnections, useConnector, useSource } from "@/lib/live";
+import { MARKS } from "@/lib/marks";
 import { canSeal, seal } from "@/lib/seal";
 import { TEMPLATE_URL } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
 const SERVICE_ACCOUNT = process.env.NEXT_PUBLIC_SERVICE_ACCOUNT_EMAIL;
 
-const KINDS: Record<Kind, { name: string; ref: string; proof: (code: string) => string }> = {
-  sheet: { name: "Google Sheet", ref: "Spreadsheet link", proof: (code) => `Share it as an editor, add a tab named "Caltab code" and put ${code} in cell A1.` },
-  calendar: { name: "Google Calendar", ref: "Calendar ID", proof: (code) => `Share it with edit rights and create an event titled "Caltab code ${code}" on it.` },
-  notion: { name: "Notion page", ref: "Page link", proof: (code) => `Add a line "Caltab code ${code}" to the page you shared.` },
+const KINDS: Record<Kind, { ref: string; proof: (code: string) => string }> = {
+  sheet: { ref: "Spreadsheet link", proof: (code) => `Share as editor. Put ${code} in cell A1 of a tab named "Caltab code".` },
+  calendar: { ref: "Calendar ID", proof: (code) => `Share with edit rights. Add an event titled "Caltab code ${code}".` },
+  notion: { ref: "Page link", proof: (code) => `Add the line "Caltab code ${code}" to the page.` },
 };
 
-function Card({ c, remove }: { c: Connection; remove: () => void }) {
+type Tool = Kind | "excel" | "ai";
+const TOOLS: [Tool, string][] = [["sheet", "Google Sheets"], ["calendar", "Google Calendar"], ["notion", "Notion"], ["excel", "Excel"], ["ai", "Your AI (MCP)"]];
+const SOON: [keyof typeof MARKS, string][] = [["slack", "Slack"], ["jira", "Jira"], ["discord", "Discord"], ["telegram", "Telegram"]];
+const isKind = (tool: Tool): tool is Kind => tool in KINDS;
+
+function Mark({ tool }: { tool: Tool | keyof typeof MARKS }) {
+  if (tool === "ai") return <Bot aria-hidden className="size-8" />;
   return (
-    <li className={card}>
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="font-semibold">{KINDS[c.kind].name}</h2>
-        <span className={cn("text-sm", c.status === "active" ? "font-medium text-green" : c.status === "error" ? "text-destructive" : "text-muted-foreground")}>
-          {c.status === "active" ? "Connected" : c.status === "pending" ? "Waiting for your code" : "Problem"}
-        </span>
+    <svg aria-hidden viewBox="0 0 24 24" className="size-8 fill-current">
+      <path d={MARKS[tool]} />
+    </svg>
+  );
+}
+
+function Existing({ c, remove }: { c: Connection; remove: () => void }) {
+  return (
+    <li className="flex flex-col gap-2 text-sm">
+      <p className="break-all">{c.ref}</p>
+      {c.status === "pending" && <p>{KINDS[c.kind].proof(c.code)}</p>}
+      {c.status !== "active" && c.error && <p className="text-destructive">{c.error}</p>}
+      <div className="flex items-center justify-between gap-2 text-muted-foreground">
+        <span>{c.status === "active" && c.lastTickAt ? `Refreshed ${clock(c.lastTickAt)} UTC` : c.checkedAt ? `Checked ${clock(c.checkedAt)} UTC` : "Not checked yet"}</span>
+        <Confirm ask="Disconnect it?" yes="Disconnect" onYes={remove} variant="ghost" size="sm">Disconnect</Confirm>
       </div>
-      <p className="mt-1 text-sm break-all text-muted-foreground">{c.ref}</p>
-      {c.status === "pending" && <p className="mt-2 text-sm">{KINDS[c.kind].proof(c.code)}</p>}
-      {c.status !== "active" && c.error && <p className="mt-2 text-sm">{c.error}</p>}
-      <p className="mt-3 flex items-center justify-between gap-2 text-sm text-muted-foreground">
-        <span>{c.status === "active" && c.lastTickAt ? `Last refreshed ${time(c.lastTickAt)}` : c.checkedAt ? `Checked ${time(c.checkedAt)}` : "Not checked yet"}</span>
-        <Button variant="ghost" size="sm" onClick={remove}>Disconnect</Button>
-      </p>
+      <Separator />
     </li>
   );
 }
 
-function Add({ reload }: { reload: () => void }) {
-  const [kind, setKind] = useState<Kind>("sheet");
+function Add({ kind }: { kind: Kind }) {
+  const { source, reload } = useSource();
   const [ref, setRef] = useState("");
   const [token, setToken] = useState("");
   const [said, setSaid] = useState("");
-  const blocked = kind === "notion" && !api.sample && !canSeal;
+  const blocked = kind === "notion" && !source.sample && !canSeal;
   async function add(e: React.FormEvent) {
     e.preventDefault();
     try {
       const tokenBox = kind === "notion" && token && canSeal ? await seal(token.trim()) : undefined;
-      await api.connect({ kind, ref: ref.trim(), ...(tokenBox && { tokenBox }) });
+      await source.connect({ kind, ref: ref.trim(), ...(tokenBox && { tokenBox }) });
       setRef("");
       setToken("");
-      setSaid("Added. Now put the code in it to show that it is yours.");
-      reload();
+      setSaid("Added. Now put the code in it.");
+      reload("connections");
     } catch (error) {
       setSaid((error as Error).message);
     }
   }
   return (
-    <form onSubmit={add} className={cn(card, "space-y-3")}>
-      <h2 className="font-semibold">Add a connection</h2>
-      <label className="flex flex-col gap-1 text-sm text-muted-foreground">
-        What
-        <select value={kind} onChange={(e) => setKind(e.target.value as Kind)} className="rounded-3xl border bg-background px-3 py-2 text-foreground">
-          {Object.entries(KINDS).map(([id, k]) => <option key={id} value={id}>{k.name}</option>)}
-        </select>
-      </label>
-      <label className="flex flex-col gap-1 text-sm text-muted-foreground">
+    <form onSubmit={add} className="flex flex-col gap-4 text-sm">
+      {kind !== "notion" && SERVICE_ACCOUNT && !source.sample && <div className="flex flex-col gap-1"><p className="text-muted-foreground">Share it with</p><Copy value={SERVICE_ACCOUNT} label="the service account address" /></div>}
+      {kind === "sheet" && TEMPLATE_URL && <a href={TEMPLATE_URL} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "self-start")}>Copy the template</a>}
+      <label className="flex flex-col gap-1 text-muted-foreground">
         {KINDS[kind].ref}
         <Input required value={ref} onChange={(e) => setRef(e.target.value)} />
       </label>
-      {kind === "notion" ? (
-        <label className="flex flex-col gap-1 text-sm text-muted-foreground">
-          Notion integration token (encrypted here; only the worker can open it)
-          {/* a preview takes no secret at all */}
-          <Input type="password" autoComplete="off" required={!api.sample} disabled={api.sample || blocked} value={token} onChange={(e) => setToken(e.target.value)} />
+      {kind === "notion" && (
+        <label className="flex flex-col gap-1 text-muted-foreground">
+          Integration token (encrypted here)
+          {/* a demo takes no secret at all */}
+          <Input type="password" autoComplete="off" required={!source.sample} disabled={source.sample || blocked} value={token} onChange={(e) => setToken(e.target.value)} />
         </label>
-      ) : (
-        SERVICE_ACCOUNT && <div className="space-y-1 text-sm text-muted-foreground"><p>Share it with</p><Copy value={SERVICE_ACCOUNT} label="the service account address" /></div>
       )}
-      {kind === "sheet" && TEMPLATE_URL && <a href={TEMPLATE_URL} className={cn(buttonVariants({ variant: "outline", size: "sm" }))}>Make a copy of the template</a>}
-      <div><Button type="submit" disabled={blocked}>Add</Button></div>
-      <p role="status" className="text-sm">{blocked ? "Notion can be added once this site has the worker's key." : said}</p>
+      <Button type="submit" className="self-start" disabled={blocked}>Connect</Button>
+      <p role="status">{blocked ? "This site has no key for Notion yet." : said}</p>
     </form>
   );
 }
 
 function Excel() {
+  const { source, reload } = useSource();
   const [made, setMade] = useState<{ token: string; url: string } | null>(null);
   const [problem, setProblem] = useState("");
   async function make() {
     try {
-      const { token } = await api.makeToken("Excel");
+      const { token } = await source.makeToken("Excel");
+      reload("tokens");
       // the service's own address, told only to its signed-in user
-      const { url } = await api.quickPage();
+      const { url } = await source.quickPage();
       setMade({ token, url: url ? new URL(url).origin : "" });
     } catch (e) {
       setProblem((e as Error).message);
     }
   }
   return (
-    <div className={cn(card, "space-y-3 text-sm")}>
-      <h2 className="text-base font-semibold">Excel</h2>
-      <p className="text-muted-foreground">Add the add-in with <a href="/excel/manifest.xml" className={link}>its manifest</a>, then paste the address and a token into it.</p>
+    <div className="flex flex-col gap-4 text-sm">
+      <p>Add <a href="/excel/manifest.xml" className={link}>the add-in</a>, then paste in the address and a token.</p>
       {made ? (
         <>
-          {made.url && <div className="space-y-1"><p>Relay address</p><Copy value={made.url} label="the relay address" /></div>}
-          <div className="space-y-1"><p>Token, shown this once</p><Copy value={made.token} label="the token" /></div>
+          {made.url && <div className="flex flex-col gap-1"><p className="text-muted-foreground">Relay address</p><Copy value={made.url} label="the relay address" /></div>}
+          <div className="flex flex-col gap-1"><p className="text-muted-foreground">Token, shown once</p><Copy value={made.token} label="the token" /></div>
         </>
       ) : (
-        <Button variant="outline" onClick={make}>Make a token for Excel</Button>
+        <Button className="self-start" onClick={make}>Make a token</Button>
       )}
-      <p role="alert" className="text-destructive">{problem}</p>
+      <Problem of={[problem]} />
     </div>
   );
 }
 
-function Connector() {
+function Ai() {
+  const { source } = useSource();
+  const { data, error } = useConnector();
   return (
-    <div className={cn(card, "space-y-3 text-sm")}>
-      <h2 className="text-base font-semibold">Your AI</h2>
-      <p className="text-muted-foreground">Add this address as a connector in Claude or another assistant that takes MCP connectors. It reads, drafts and watches; you sign.</p>
-      <Load read={api.connector}>
-        {({ url }) =>
-          url ? <Copy value={url} label="the connector address" /> : <p>{api.sample ? "The address appears here once you sign in to the hosted service." : "Ask the operator for the address, or run Caltab yourself."}</p>
-        }
-      </Load>
+    <div className="flex flex-col gap-4 text-sm">
+      <p>Add as a connector in Claude or another assistant that takes MCP connectors. It drafts and watches; you sign.</p>
+      {data?.url ? <Copy value={data.url} label="the connector address" /> : <p className="text-muted-foreground">{source.sample ? "Sign in to see your address." : data ? "No address on this deployment." : "Loading…"}</p>}
+      <Problem of={[error]} />
     </div>
   );
 }
 
 export function Connections() {
+  const { source, reload } = useSource();
+  const [open, setOpen] = useState<Tool | null>(null);
   const [problem, setProblem] = useState("");
-  // refreshed with the rest, so a proven connection turns to Connected by itself
-  const { connections: list, refresh: reload } = useLive();
+  const [waiting, setWaiting] = useState(false);
+  // while one waits for its code, look again now and then so that it turns to Connected by itself
+  const { data: list, error } = useConnections(waiting);
+  const pending = !!list?.some((c) => c.status === "pending");
+  if (pending !== waiting) setWaiting(pending);
+
+  const of = (tool: Tool) => (isKind(tool) ? (list?.filter((c) => c.kind === tool) ?? []) : []);
+  const badge = (tool: Tool) => {
+    const mine = of(tool);
+    if (mine.some((c) => c.status === "error")) return <Badge variant="destructive">Problem</Badge>;
+    if (mine.some((c) => c.status === "pending")) return <Badge variant="outline">Waiting for code</Badge>;
+    if (mine.length) return <Badge variant="secondary" className="text-green">Connected</Badge>;
+    return <Badge variant="outline">Connect</Badge>;
+  };
+  const card = "flex flex-col items-start gap-3";
   return (
-    <div className="space-y-3">
-        {!list ? <p className="text-muted-foreground">Loading…</p> : (
-          <>
-            <ul data-tour="connections" className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {list.map((c) => <Card key={c.id} c={c} remove={() => confirm("Disconnect it?") && api.disconnect(c.id).then(reload, (e: Error) => setProblem(e.message))} />)}
-              {!list.length && <li className="text-muted-foreground">Nothing connected yet.</li>}
-              <li><Add reload={reload} /></li>
-            </ul>
-            <p role="alert" className="text-sm text-destructive">{problem}</p>
-          </>
-        )}
-      <div className="grid items-start gap-3 xl:grid-cols-2">
-        <Excel />
-        <Connector />
-      </div>
-    </div>
+    <>
+      <Problem of={[error, problem]} />
+      <ul data-tour="connections" className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
+        {TOOLS.map(([tool, name]) => (
+          <li key={tool}>
+            <button onClick={() => setOpen(tool)} className="w-full rounded-3xl text-left outline-none focus-visible:ring-3 focus-visible:ring-blue">
+              <Card className="transition-colors hover:bg-muted/50">
+                <CardContent className={card}>
+                  <Mark tool={tool} />
+                  <span className="font-medium">{name}</span>
+                  {badge(tool)}
+                </CardContent>
+              </Card>
+            </button>
+          </li>
+        ))}
+        {SOON.map(([tool, name]) => (
+          <li key={tool}>
+            <Card className="text-muted-foreground opacity-60">
+              <CardContent className={card}>
+                <Mark tool={tool} />
+                <span className="font-medium">{name}</span>
+                <Badge variant="outline">Coming soon</Badge>
+              </CardContent>
+            </Card>
+          </li>
+        ))}
+      </ul>
+      <Sheet open={open !== null} onOpenChange={(now) => !now && setOpen(null)}>
+        <SheetContent className="overflow-y-auto">
+          {open && (
+            <>
+              <SheetHeader>
+                <SheetTitle>{TOOLS.find(([tool]) => tool === open)![1]}</SheetTitle>
+              </SheetHeader>
+              <div className="flex flex-col gap-4 px-4 pb-4">
+                {isKind(open) ? (
+                  <>
+                    {of(open).length > 0 && <ul className="flex flex-col gap-4">{of(open).map((c) => <Existing key={c.id} c={c} remove={() => source.disconnect(c.id).then(() => reload("connections"), (e: Error) => setProblem(e.message))} />)}</ul>}
+                    <Add key={open} kind={open} />
+                  </>
+                ) : open === "excel" ? <Excel /> : <Ai />}
+              </div>
+            </>
+          )}
+        </SheetContent>
+      </Sheet>
+    </>
   );
 }
