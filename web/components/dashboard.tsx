@@ -55,14 +55,14 @@ export function Dashboard({ children }: { children: React.ReactNode }) {
               <SidebarTrigger />
               <h1 className="text-lg font-semibold">{section.name}</h1>
             </header>
-            <div data-page className={cn("flex min-w-0 flex-1 flex-col gap-4 px-4 pb-4", checked && !address && "pb-40")}>
+            <div data-page className={cn("flex min-w-0 flex-1 flex-col gap-4 px-4 pb-4", checked && !address && "pb-40 max-sm:pb-24")}>
               {checked ? children : <Skeleton className="h-64" />}
             </div>
             <p className="px-4 pb-4 text-xs text-muted-foreground">{WARNING} <Legal /></p>
           </SidebarInset>
           {checked && !address && (
-            <Card role="status" className="fixed right-4 bottom-4 z-30 w-72 shadow-xl">
-              <CardContent className="flex flex-col gap-3 text-sm">
+            <Card role="status" className="fixed right-4 bottom-4 z-30 w-72 shadow-xl max-sm:inset-x-3 max-sm:bottom-3 max-sm:w-auto max-sm:py-3">
+              <CardContent className="flex flex-col gap-3 text-sm max-sm:flex-row max-sm:items-center max-sm:justify-between max-sm:px-4">
                 <p>This is a demo. Sign in to see your own.</p>
                 <Button onClick={askSignIn}>Sign in</Button>
               </CardContent>
