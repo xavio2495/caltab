@@ -386,3 +386,14 @@ test("moving the event of a signed order makes no second one", async () => {
   assert.deepEqual([...w.rows.keys()], [id]);
   assert.match(event.extendedProperties.private.caltabSays, /^not changed: this event's order is signed/);
 });
+
+test("a guarded recurring line asks the relay for the guard", async () => {
+  const w = world();
+  w.intents.clear();
+  w.surface.placements = async () => [];
+  const bodies: any[] = [];
+  const relay: Relay = async (path, method, body) => (method === "PUT" && path.startsWith("/v1/rows/") && bodies.push(body), w.relay(path, method, body));
+  w.lines.push({ id: "L", market: "SOL", action: "buy", amount: 0.1, every: "daily", time: "10:05", window: 30, before: 10, limitPct: 1, mode: "presigned", on: true, guard: true });
+  await runSurface(w.surface, relay, null, now);
+  assert.equal(bodies[0].pyth, true);
+});
