@@ -21,10 +21,15 @@ test("a calendar another setup has written on lately is taken; one's own, old, l
   assert.equal(await on([event({ caltab: "1" })]).taken(now), false, "the first versions' plain 1");
   assert.equal(await on([event({ caltab: OTHER }, at(1), "cancelled")]).taken(now), false);
   assert.equal(await on([]).taken(now), false);
+  // markers older than the owner's proof for this setup are history; newer ones are not
+  assert.equal(await on([event({ caltab: OTHER }, at(1))]).taken(now, now - 3_600_000), false);
+  assert.equal(await on([event({ caltab: OTHER }, at(0.01))]).taken(now, now - 3_600_000), true);
   // the question asks only for what changed in the last week
   let asked = "";
   await calendar("c@example.com", MINE, async (_m, url) => (asked = url, { items: [] })).taken(now);
   assert.match(asked, new RegExp(`updatedMin=${encodeURIComponent(at(7))}`));
+  await calendar("c@example.com", MINE, async (_m, url) => (asked = url, { items: [] })).taken(now, now - 3_600_000);
+  assert.match(asked, new RegExp(`updatedMin=${encodeURIComponent(new Date(now - 3_600_000).toISOString())}`));
 });
 
 test("a sheet whose calendar is taken uses none of it and says why", async () => {

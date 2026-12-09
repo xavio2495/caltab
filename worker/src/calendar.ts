@@ -29,13 +29,14 @@ export function calendar(calendarId: string, owner: string, call = api, person =
     owner,
     /**
      * Whether another Caltab setup has been writing on this calendar lately. Two would each turn the
-     * same event title into an order and rewrite each other's notes, so one is left alone.
+     * same event title into an order and rewrite each other's notes, so one is left alone. `after`: when
+     * the owner proved this calendar to this setup: what an earlier setup wrote before then is history.
      */
-    async taken(now = Date.now()) {
-      const since = new Date(now - SERVED_MS).toISOString();
-      const res = await call("GET", `${events}?updatedMin=${encodeURIComponent(since)}&maxResults=250`);
+    async taken(now = Date.now(), after = 0) {
+      const from = Math.max(now - SERVED_MS, after);
+      const res = await call("GET", `${events}?updatedMin=${encodeURIComponent(new Date(from).toISOString())}&maxResults=250`);
       return (res.items as any[]).some((e) => {
-        if (e.status === "cancelled") return false;
+        if (e.status === "cancelled" || Date.parse(e.updated) < from) return false;
         const p = e.extendedProperties?.private ?? {};
         // a sheet's or page's id: the very first versions marked events with a plain 1
         return [p.caltab, p.caltabAlert, p.caltabBy].some((by) => typeof by === "string" && /^[A-Za-z0-9_-]{20,}$/.test(by) && by !== owner);

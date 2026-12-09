@@ -54,6 +54,9 @@ export type Deps = {
 
 const line = (code: string) => `Caltab code ${code}`;
 
+/** When each calendar's proof event was made: markers of other setups from before it are history. */
+const provedAt = new Map<string, number>();
+
 /** Who proved it ("" for a sheet, where editing it is the proof). Throws NotProven. */
 async function prove(d: Deps, c: Connection): Promise<string> {
   if (c.kind === "sheet") {
@@ -68,6 +71,7 @@ async function prove(d: Deps, c: Connection): Promise<string> {
       (e) => e.summary?.trim() === line(c.code) && e.status !== "cancelled" && e.organizer?.self === true && !e.attendees?.length && e.creator?.email,
     );
     if (!found) throw new NotProven(`create an event titled "${line(c.code)}" in this calendar`);
+    provedAt.set(c.id, Date.parse(found.created ?? "") || 0);
     return found.creator.email;
   }
   const call = d.notion(c);
@@ -151,7 +155,7 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
       await attempt(c, async () => {
         let events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
         // another setup on this calendar: it is not used, and the dashboard says so
-        if (events && (await events.taken?.().catch(() => false))) {
+        if (events && (await events.taken?.(Date.now(), provedAt.get(cal![0].id) ?? 0).catch(() => false))) {
           errors.set(cal![0], TAKEN);
           events = null;
         }
