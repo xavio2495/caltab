@@ -1,67 +1,77 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
-import { AppSidebar, SECTIONS, type Section } from "@/components/app-sidebar";
-import { View } from "@/components/dashboard-views";
-import { WalletSignIn } from "@/components/wallet-sign-in";
+import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
+import { AppSidebar } from "@/components/app-sidebar";
 import { Legal } from "@/components/site";
 import { Tour } from "@/components/tour";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { api } from "@/lib/api";
-import { LiveProvider, useLive } from "@/lib/live";
-import { useAddress } from "@/lib/wallet";
-import { short, WARNING } from "@/lib/site";
+import { WalletSignIn } from "@/components/wallet-sign-in";
+import { Source } from "@/lib/live";
+import { href, SECTIONS } from "@/lib/sections";
+import { WARNING } from "@/lib/site";
+import { useAddress, useChecked } from "@/lib/wallet";
+import { cn } from "@/lib/utils";
 
-const subscribe = (changed: () => void) => {
-  window.addEventListener("hashchange", changed);
-  return () => window.removeEventListener("hashchange", changed);
-};
-const current = (): Section => SECTIONS.find((s) => `#${s.id}` === location.hash)?.id ?? "overview";
+const SIGN_IN = "caltab:signin";
+export const askSignIn = () => void window.dispatchEvent(new Event(SIGN_IN));
 
-/** When the figures were last read, and what could not be. */
-function Freshness() {
-  const { at, problems, refresh } = useLive();
+function SignIn({ address }: { address: string }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const ask = () => setOpen(true);
+    window.addEventListener(SIGN_IN, ask);
+    return () => window.removeEventListener(SIGN_IN, ask);
+  }, []);
   return (
-    <p className="ml-auto flex min-w-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
-      <span aria-hidden className={`size-2 shrink-0 rounded-full ${problems.length ? "bg-destructive" : "bg-green"}`} />
-      <span className="truncate" title={problems.join("; ")}>{problems.length ? `Could not read ${problems[0]}` : at ? `Updated ${new Date(at).toISOString().slice(11, 19)} UTC` : "Loading"}</span>
-      <button onClick={refresh} className="underline underline-offset-4 hover:text-foreground">Refresh</button>
-    </p>
+    <Dialog open={open && !address} onOpenChange={setOpen}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Sign in with your wallet</DialogTitle>
+        </DialogHeader>
+        <WalletSignIn />
+      </DialogContent>
+    </Dialog>
   );
 }
 
-export function Dashboard() {
-  const section = useSyncExternalStore(subscribe, current, () => "overview" as const);
+export function Dashboard({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
   const address = useAddress();
+  const checked = useChecked();
+  const section = SECTIONS.find((s) => href(s.id) === path) ?? SECTIONS[0];
   return (
     <TooltipProvider>
-      <LiveProvider>
-      <SidebarProvider style={{ "--sidebar-width": "15rem" } as React.CSSProperties}>
-        <AppSidebar active={section} />
-        <SidebarInset className="min-w-0">
-          <header className="flex h-14 shrink-0 items-center gap-3 px-4">
-            <SidebarTrigger />
-            <h1 className="text-lg font-semibold">{SECTIONS.find((s) => s.id === section)!.name}</h1>
-            {(api.sample || address) && <Freshness />}
-            <p className="shrink-0 text-sm text-muted-foreground tabular-nums">{address ? short(address) : <a href="#settings">Sign in</a>}</p>
-          </header>
-          <div className="min-w-0 flex-1 space-y-3 p-4 pt-0">
-            {api.sample && <p role="note" className="rounded-2xl border border-dashed p-3 text-sm">Preview with sample data. Nothing here is connected, sent or saved.</p>}
-            {api.sample || address ? (
-              <View key={section} section={section} />
-            ) : (
-              <div className="space-y-3">
-                <p>Sign in with your wallet to see your dashboard.</p>
-                <WalletSignIn />
-              </div>
-            )}
-          </div>
-          <p className="p-4 text-xs text-muted-foreground">{WARNING} <Legal /></p>
-        </SidebarInset>
-        <Tour />
-      </SidebarProvider>
-      </LiveProvider>
+      <Source wallet={address}>
+        <SidebarProvider style={{ "--sidebar-width": "15rem" } as React.CSSProperties}>
+          <AppSidebar active={section.id} />
+          <SidebarInset className="min-w-0">
+            <header className="flex h-14 shrink-0 items-center gap-3 px-4">
+              <SidebarTrigger />
+              <h1 className="text-lg font-semibold">{section.name}</h1>
+            </header>
+            <div data-page className={cn("flex min-w-0 flex-1 flex-col gap-4 px-4 pb-4", checked && !address && "pb-40")}>
+              {checked ? children : <Skeleton className="h-64" />}
+            </div>
+            <p className="px-4 pb-4 text-xs text-muted-foreground">{WARNING} <Legal /></p>
+          </SidebarInset>
+          {checked && !address && (
+            <Card role="status" className="fixed right-4 bottom-4 z-30 w-72 shadow-xl">
+              <CardContent className="flex flex-col gap-3 text-sm">
+                <p>This is a demo. Sign in to see your own.</p>
+                <Button onClick={askSignIn}>Sign in</Button>
+              </CardContent>
+            </Card>
+          )}
+          <SignIn address={address} />
+          <Tour />
+        </SidebarProvider>
+      </Source>
     </TooltipProvider>
   );
 }

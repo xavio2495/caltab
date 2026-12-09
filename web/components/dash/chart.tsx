@@ -1,25 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clock, tone, usd } from "@/components/dash/parts";
-import { api, type Market } from "@/lib/api";
-import type { Point } from "@/lib/live";
+import type { Market } from "@/lib/api";
+import { useHistory } from "@/lib/live";
 import { cn } from "@/lib/utils";
 
+type Point = [time: number, price: number];
+
 /** One market's mark as a small line; pointing at it reads a moment off the line. */
-export function PriceCard({ symbol, market, points: seen }: { symbol: string; market: Market; points: Point[] }) {
+export function PriceCard({ symbol, market, asOf }: { symbol: string; market: Market; asOf: number }) {
   const [at, setAt] = useState<number | null>(null);
-  // the relay's two hours, read again each minute, then what has arrived since
-  const [past, setPast] = useState<Point[]>([]);
-  useEffect(() => {
-    const read = () => void api.history(symbol).then(setPast, () => {});
-    read();
-    const timer = setInterval(() => document.visibilityState === "visible" && read(), 60_000);
-    return () => clearInterval(timer);
-  }, [symbol]);
+  // the relay's two hours, then the mark as it is now
+  const past: Point[] = useHistory(symbol).data ?? [];
   const since = past.at(-1)?.[0] ?? 0;
-  const points = [...past, ...seen.filter(([time]) => time > since)];
+  const points = market.mark !== null && asOf > since ? [...past, [asOf, market.mark] as Point] : past;
   const prices = points.map((p) => p[1]);
   const [low, high] = [Math.min(...prices), Math.max(...prices)];
   const x = (i: number) => (points.length > 1 ? (i / (points.length - 1)) * 200 : 200);
@@ -28,7 +25,9 @@ export function PriceCard({ symbol, market, points: seen }: { symbol: string; ma
   const change = prices.length > 1 ? ((prices.at(-1)! - prices[0]) / prices[0]) * 100 : 0;
   const digits = (market.mark ?? 0) >= 1000 ? 0 : 2;
   return (
-    <figure className="min-w-0 rounded-xl border bg-card p-3 tabular-nums">
+    <Card size="sm" className="min-w-0 tabular-nums">
+    <CardContent>
+    <figure>
       <figcaption className="flex items-baseline justify-between gap-2">
         <span className="text-sm font-semibold">{symbol}</span>
         <span className={cn("text-xs", tone(change))}>{change >= 0 ? "+" : ""}{change.toFixed(2)}%</span>
@@ -54,5 +53,7 @@ export function PriceCard({ symbol, market, points: seen }: { symbol: string; ma
         <span>funding {market.fundingRatePct === null ? "–" : `${market.fundingRatePct.toFixed(4)}%`}</span>
       </p>
     </figure>
+    </CardContent>
+    </Card>
   );
 }

@@ -1,8 +1,5 @@
-import type { Metadata } from "next";
-import { Dashboard } from "@/components/dashboard";
+import { View } from "@/components/dash/view";
 
-export const metadata: Metadata = { title: "Caltab dashboard", robots: { index: false } };
-
-export default function App() {
-  return <Dashboard />;
+export default function Page() {
+  return <View section="overview" />;
 }

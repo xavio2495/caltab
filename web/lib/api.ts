@@ -30,6 +30,15 @@ export type AgentLimits = { maxNotionalUsd?: number; draftsPerDay?: number; mark
 export type Settings = { positions: "testnet" | "mainnet"; shareModelValues: boolean };
 export type Token = { id: string; label: string; created: number };
 export type Private = { url: string; note: string };
+export type Overview = {
+  asOf: number;
+  rows: { total: number; byStatus: Record<string, number>; bySurface: Record<string, number> };
+  limits: { policy: Limits; today: Today };
+  next: Row[];
+  fills: Row[];
+  connections: Pick<Connection, "id" | "kind" | "status" | "note" | "lastTickAt" | "error">[];
+  watches: { total: number; paused: number };
+};
 export type Deleted = { removed: number; kept: { id: string; why: string }[] };
 
 export interface CaltabApi {
@@ -42,8 +51,10 @@ export interface CaltabApi {
   /** whom the session cookie signs in */
   me(): Promise<{ wallet: string; balanceLamports?: number | null }>;
   rows(): Promise<Row[]>;
-  /** prices and funding of every market, and one wallet's positions */
-  state(wallet: string, network: Settings["positions"]): Promise<State>;
+  /** counts, what is next, the latest fills, limits and connections, in one read */
+  overview(): Promise<Overview>;
+  /** prices and funding of every market, and the signed-in wallet's positions */
+  state(network: Settings["positions"]): Promise<State>;
   /** the last two hours of one market's mark, oldest first */
   history(market: string): Promise<[time: number, price: number][]>;
   events(): Promise<Event[]>;
@@ -90,7 +101,8 @@ const live: CaltabApi = {
   me: () => call("/me"),
   rows: async () => (await call<{ rows: Row[] }>("/rows")).rows,
   history: async (market) => (await call<{ points: [number, number][] }>(`/markets/history?market=${encodeURIComponent(market)}&span=2h`)).points,
-  state: (wallet, network) => call(`/state?network=${network}${wallet ? `&wallet=${encodeURIComponent(wallet)}` : ""}`),
+  overview: () => call("/overview"),
+  state: (network) => call(`/state?network=${network}`),
   events: async () => (await call<{ events: Event[] }>("/events")).events,
   connections: async () => (await call<{ connections: Connection[] }>("/connections")).connections,
   connect: (add) => done("/connections", "POST", add),
@@ -129,7 +141,7 @@ function sample(): CaltabApi {
   // prices that wander a little from one refresh to the next
   const drift = (base: number, k: number) => Math.round(base * (1 + Math.sin(Date.now() / (9000 * k)) / 200) * 100) / 100;
   const nothing: Private = { url: "", note: "A private address appears here once you sign in to the hosted service." };
-  return {
+  const made: CaltabApi = {
     sample: true,
     challenge: async (wallet) => ({
       ticket: "sample",
@@ -182,7 +194,23 @@ function sample(): CaltabApi {
     calendarFeed: async () => nothing,
     rotate: async () => {},
     deleteData: async () => ({ removed: 0, kept: [] }),
+    overview: async () => {
+      const rows = await made.rows();
+      const count = (key: (r: Row) => string) => rows.reduce((n: Record<string, number>, r) => ((n[key(r)] = (n[key(r)] ?? 0) + 1), n), {});
+      return {
+        asOf: Date.now(),
+        rows: { total: rows.length, byStatus: count((r) => r.status), bySurface: count((r) => r.surface ?? "unknown") },
+        limits: await made.limits(),
+        next: rows.filter((r) => r.status === "pending" || r.status === "signed"),
+        fills: rows.filter((r) => r.fill),
+        connections,
+        watches: { total: 2, paused: 1 },
+      };
+    },
   };
+  return made;
 }
 
-export const api: CaltabApi = process.env.NEXT_PUBLIC_HOSTED === "1" ? live : sample();
+/** Stand-in data, which is also what a visitor who has not signed in is shown. */
+export const demo: CaltabApi = sample();
+export const api: CaltabApi = process.env.NEXT_PUBLIC_HOSTED === "1" ? live : demo;
