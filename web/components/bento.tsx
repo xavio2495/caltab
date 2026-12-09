@@ -5,14 +5,21 @@ import { cn } from "@/lib/utils";
 
 const WIRES = { purple: "#c86bf0", red: "#f0685c", blue: "#5ea8f3", green: "#2fbf6b" };
 type Tone = keyof typeof WIRES;
+// one soft shape of colour per tile, cut a few ways
+const CUTS = {
+  corner: (c: string) => `linear-gradient(135deg, transparent 62%, ${c} 62%)`,
+  mirror: (c: string) => `linear-gradient(225deg, transparent 62%, ${c} 62%)`,
+  arc: (c: string) => `radial-gradient(circle at 100% 0, ${c} 36%, transparent calc(36% + 1px))`,
+  stripe: (c: string) => `linear-gradient(135deg, transparent 56%, ${c} 56% 70%, transparent 70% 76%, ${c} 76% 82%, transparent 82%)`,
+};
+type Cut = keyof typeof CUTS;
 type Side = "right" | "left" | "down";
 
 /** One tile of a bento grid. The grid is six wide, so a tile takes 2, 3, 4 or all 6. */
-export function Tile({ className, children, wedge, band, join, ...props }: React.ComponentProps<"section"> & { wedge?: Tone; band?: Tone; join?: Side | Side[] }) {
+export function Tile({ className, children, wedge, cut = "corner", join, ...props }: React.ComponentProps<"section"> & { wedge?: Tone; cut?: Cut; join?: Side | Side[] }) {
   return (
     <section data-tile className={cn("relative flex min-w-0 flex-col gap-3 rounded-3xl border bg-white/85 p-6 shadow-sm backdrop-blur-sm md:p-7", className)} {...props}>
-      {wedge && <span aria-hidden className="pointer-events-none absolute inset-0 rounded-3xl opacity-15" style={{ background: `linear-gradient(135deg, transparent 62%, ${WIRES[wedge]} 62%)` }} />}
-      {band && <span aria-hidden className="absolute inset-x-6 top-0 h-1.5 rounded-b-full" style={{ background: WIRES[band] }} />}
+      {wedge && <span aria-hidden className="pointer-events-none absolute inset-0 rounded-3xl opacity-15" style={{ background: CUTS[cut](WIRES[wedge]) }} />}
       {[join ?? []].flat().map((to) => <Wire key={to} to={to} />)}
       {children}
     </section>

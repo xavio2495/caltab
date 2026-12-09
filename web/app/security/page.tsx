@@ -7,28 +7,27 @@ import { short, tx } from "@/lib/site";
 export const metadata: Metadata = { title: "Caltab security" };
 
 const HOLDS = [
-  { title: "No key outside your wallet", line: "Sheets, calendar, worker and relay hold no private key or seed phrase of yours.", accent: "bg-purple" },
-  { title: "The relay can't sign", line: "It builds your order and sends what you signed. The signature is only ever yours.", accent: "bg-blue" },
-  { title: "On time, or the bond pays you", line: "A bonded keeper lands your order in its window, or its bond is yours.", accent: "bg-green" },
+  { wedge: "purple" as const, cut: "arc" as const, title: "No key outside your wallet", line: "Sheets, calendar, worker and relay hold no private key or seed phrase of yours." },
+  { wedge: "blue" as const, cut: "stripe" as const, title: "The relay can't sign", line: "It builds your order and sends what you signed. The signature is only ever yours." },
+  { wedge: "green" as const, cut: "mirror" as const, title: "On time, or the bond pays you", line: "A bonded keeper lands your order in its window, or its bond is yours." },
 ];
 
 export default function Security() {
   return (
     <Page
       title="Your key stays in your wallet"
-      line="Caltab prepares orders. Only you can sign them."
+      line="Sheet bots keep or derive keys. Caltab holds none."
       around={
         <>
           <Tile wedge="purple" join="right" className="md:col-start-1"><Stat value="0" label="of your keys held by Caltab" /></Tile>
-          <Tile band="green" join="left" className="md:col-start-5"><Stat value="6" label="fills from a real Google Sheet, signed by a test script" /></Tile>
+          <Tile wedge="green" cut="arc" join="left" className="md:col-start-5"><Stat value="6" label="fills from a real Google Sheet, signed by a test script" /></Tile>
           <Tile join="right" className="md:col-start-1"><Stat value="0.02 SOL" label="paid by the bond when we cut the keeper off" /></Tile>
           <Tile wedge="blue" className="md:col-start-5"><Stat value="100+" label="tests on the relay alone" /></Tile>
         </>
       }
     >
-      {HOLDS.map(({ title, line, accent }) => (
-        <Tile key={title} className="md:col-span-2 md:pt-20">
-          <span aria-hidden className={`block h-1 w-10 rounded-full ${accent}`} />
+      {HOLDS.map(({ title, line, wedge, cut }) => (
+        <Tile key={title} wedge={wedge} cut={cut} className="md:col-span-2 md:pt-20">
           <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
           <p className="text-muted-foreground">{line}</p>
         </Tile>
@@ -50,7 +49,7 @@ export default function Security() {
         <p className="text-sm text-muted-foreground">Devnet orders use a test venue in Phoenix&apos;s order format.</p>
       </Tile>
       {[["0.6–0.8 s", "to record a fill after confirmation"], ["5.8–8.3 s", "for one full sheet refresh"]].map(([value, label]) => (
-        <Tile key={label} className="justify-center md:col-span-2">
+        <Tile key={label} wedge="red" cut="stripe" className="justify-center md:col-span-2">
           <p className="text-4xl font-semibold tracking-tight tabular-nums">{value}</p>
           <p className="text-muted-foreground">{label}</p>
         </Tile>
