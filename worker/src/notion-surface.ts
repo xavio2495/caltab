@@ -36,7 +36,7 @@ const options = (...names: string[]) => ({ select: { options: names.map((name) =
 const ORDERS = "Caltab orders";
 /** How long a setup's claim on a page holds without being renewed (it renews at every full refresh). */
 const LEASE_MS = 20 * 60_000;
-export const PAGE_TAKEN = "this page is already served by another Caltab setup: it is left alone until that one has been quiet for 20 minutes. Two setups under different Notion integrations are told apart only if the integration may read users";
+export const PAGE_TAKEN = "this page is already served by another Caltab setup: it is left alone until that one has been quiet for 20 minutes. Two setups under different Notion integrations are told apart only if the integration may read users. If someone else's integration holds this page, remove their access to it and delete the 'Caltab served by' line";
 const SCHEMA: Record<string, Record<string, object>> = {
   Settings: { ...NAME, Value: words, "In use": words, Mark: words },
   Model: { ...NAME, Value: num, Formula: words, Role: options("driver", "line", "target", "hedge"), Market: words, Kind: options("binary", "continuous"), Bump: num, Computed: num, Problem: words, Mark: words },
