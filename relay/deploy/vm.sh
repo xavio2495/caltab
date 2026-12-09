@@ -2,9 +2,9 @@
 # Moves the relay from Cloud Run to an always-free e2-micro VM, and back. Safe to run again.
 # Run from this directory, signed in to gcloud as an owner of the project. No secret is read or
 # printed here: the VM reads them itself.
-#   ./vm.sh create     the VM, its identity and firewall; nothing live changes
-#   ./vm.sh cutover    stop Cloud Run's relay, then start the VM's from the same bucket
-#   ./vm.sh point      after DNS: send the workers and MCP to the new address
+#   ./vm.sh create     the VM, its identity and firewall; nothing live changes. Then set DNS.
+#   ./vm.sh cutover    stop Cloud Run's relay, start the VM's from the same bucket, then `point`
+#   ./vm.sh point      send the workers and MCP to the new address (cutover does this itself)
 #   ./vm.sh rollback   back to Cloud Run
 #   ./vm.sh status
 set -euo pipefail
@@ -30,6 +30,15 @@ on_vm() { g compute ssh "$VM" --zone "$ZONE" --tunnel-through-iap --command "$1"
 service_json() { g run services describe "$SERVICE" --region "$REGION" --format=json; }
 run_url() { g run services describe "$SERVICE" --region "$REGION" --format='value(status.url)'; }
 ip() { g compute addresses describe "$VM" --region "$ADDRESS_REGION" --format='value(address)'; }
+redirecting() { g run services describe "$SERVICE" --region "$REGION" --format='value(spec.template.spec.containers[0].command)' | grep -q .; }
+may_write() { g storage buckets add-iam-policy-binding "gs://$BUCKET" --member "serviceAccount:$1" --role roles/storage.objectAdmin >/dev/null; }
+# Succeeds only when the bucket's own listing shows the account gone; a listing that fails proves nothing.
+cannot_write() {
+  g storage buckets remove-iam-policy-binding "gs://$BUCKET" --member "serviceAccount:$1" --role roles/storage.objectAdmin >/dev/null 2>&1 || true
+  local policy
+  policy=$(g storage buckets get-iam-policy "gs://$BUCKET" --format=json) || return 1
+  [ -n "$policy" ] && ! grep -qF "\"serviceAccount:$1\"" <<<"$policy"
+}
 
 # the Cloud Run relay's current image and settings, copied to the VM
 send_files() {
@@ -38,7 +47,8 @@ send_files() {
   local json
   json=$(service_json)
   # K_SERVICE is how the relay knows to prove itself to the keeper with an ID token
-  python3 env.py spec K_SERVICE=vm ${PUBLIC_URL:+PUBLIC_URL="$PUBLIC_URL"} <<<"$json" > "$tmp/spec"
+  # its own address, so wallets are never sent through a redirect
+  python3 env.py spec K_SERVICE=vm "PUBLIC_URL=${PUBLIC_URL:-https://$RELAY_HOSTNAME}" <<<"$json" > "$tmp/spec"
   # after a cutover the service runs a redirect from the same image, so this stays right
   printf 'PROJECT=%q\nIMAGE=%q\nRELAY_HOSTNAME=%q\n' "$PROJECT" "${IMAGE:-$(python3 env.py image <<<"$json")}" "$RELAY_HOSTNAME" > "$tmp/vars"
   cp compose.yml env.py on-vm.sh "$tmp/"
@@ -79,7 +89,7 @@ create() {
   say "Docker, the image and the settings (nothing is started)"
   send_files
   on_vm 'sudo ~/caltab/on-vm.sh install && sudo ~/caltab/on-vm.sh prepare'
-  say "Ready. Address for DNS:"
+  say "Ready. Set DNS now, before the cutover (nothing answers there yet):"
   echo "  vercel dns add xavio.dev relay A $(ip)"
 }
 
@@ -87,7 +97,9 @@ create() {
 STUB='require("http").createServer((q,r)=>{r.writeHead(307,{location:"https://'"$RELAY_HOSTNAME"'"+q.url});r.end()}).listen(process.env.PORT)'
 
 cutover() {
-  if on_vm 'sudo ~/caltab/on-vm.sh running' 2>/dev/null; then
+  g compute instances start "$VM" --zone "$ZONE" >/dev/null
+  for _ in $(seq 30); do on_vm true >/dev/null 2>&1 && break; sleep 5; done
+  if redirecting && on_vm 'sudo ~/caltab/on-vm.sh running' 2>/dev/null; then
     echo "The VM's relay is already running; nothing to do."
     return
   fi
@@ -103,18 +115,26 @@ cutover() {
   g storage cp -r "gs://$BUCKET/rows" "$backup/" >/dev/null
   echo "copy of the database kept at $backup"
   # whatever of the old instance might linger can no longer write: never two writers
-  g storage buckets remove-iam-policy-binding "gs://$BUCKET" --member "serviceAccount:$OLD_SA" --role roles/storage.objectAdmin >/dev/null 2>&1 || true
-  if g storage buckets get-iam-policy "gs://$BUCKET" --format=json | grep -q "serviceAccount:$OLD_SA"; then
-    echo "Cloud Run's relay can still write to the bucket; stopping here. Go back with: ./vm.sh rollback"
+  if ! cannot_write "$OLD_SA"; then
+    echo "Could not show that Cloud Run's relay can no longer write to the bucket; stopping here. Go back with: ./vm.sh rollback"
     exit 1
   fi
+  # create gave this, and a rollback takes it away
+  may_write "$SA"
   echo "waiting 90 s for that to take effect"
   sleep 90
 
   say "VM: restore from the bucket and start"
   on_vm 'sudo ~/caltab/on-vm.sh start' || { echo "It did not start. Go back with: ./vm.sh rollback"; exit 1; }
-  say "Now point DNS at it, wait a few minutes, then: ./vm.sh point"
-  echo "  vercel dns add xavio.dev relay A $(ip)"
+
+  say "The workers and MCP are refused until they are pointed at the new address; doing that now"
+  for _ in $(seq 36); do
+    curl -sf -m 10 "https://$RELAY_HOSTNAME/health" >/dev/null && { point; return; }
+    sleep 5
+  done
+  echo "https://$RELAY_HOSTNAME does not answer yet. Set DNS to $(ip) and then run ./vm.sh point AT ONCE:"
+  echo "until then the workers and MCP get 401 and do nothing."
+  exit 1
 }
 
 set_clients() {
@@ -133,13 +153,27 @@ point() {
   echo "  vercel env rm RELAY_URL production -y; printf %s https://$RELAY_HOSTNAME | vercel env add RELAY_URL production; vercel --prod"
 }
 
+# Before Cloud Run may write again, the VM must be unable to: its access removed, or the machine off.
+vm_off() {
+  g compute instances stop "$VM" --zone "$ZONE" >/dev/null 2>&1 || true
+  [ "$(g compute instances describe "$VM" --zone "$ZONE" --format='value(status)')" = TERMINATED ]
+}
+
 rollback() {
   say "VM: stop, letting Litestream write its last changes"
-  on_vm 'sudo ~/caltab/on-vm.sh stop' || echo "could not reach the VM; make sure it is stopped before going on (Ctrl-C now)"
+  local stopped=yes
+  on_vm 'sudo ~/caltab/on-vm.sh stop' || stopped=no
   sleep 20
+  if cannot_write "$SA"; then
+    # unreachable, it may still be serving: off it goes as well
+    [ "$stopped" = yes ] || vm_off || echo "the VM could not be stopped; it can no longer write, but stop it by hand"
+  elif ! vm_off; then
+    echo "Could neither remove the VM's access to the bucket nor stop the VM. Nothing else was changed."
+    exit 1
+  fi
   say "Cloud Run: may write again, and runs the relay again"
-  g storage buckets add-iam-policy-binding "gs://$BUCKET" --member "serviceAccount:$OLD_SA" --role roles/storage.objectAdmin >/dev/null
-  echo "waiting 90 s for that to take effect"
+  may_write "$OLD_SA"
+  echo "waiting 90 s for both changes to take effect"
   sleep 90
   g run services update "$SERVICE" --region "$REGION" --command= --args= --min-instances=1 --no-cpu-throttling >/dev/null
   local url
@@ -152,11 +186,11 @@ rollback() {
 
 status() {
   echo "VM relay:        $(on_vm 'sudo ~/caltab/on-vm.sh running' >/dev/null 2>&1 && echo running || echo 'not running')"
-  echo "Cloud Run relay: $(g run services describe "$SERVICE" --region "$REGION" --format='value(spec.template.spec.containers[0].command)' | grep -q . && echo 'redirect only' || echo 'the relay')"
+  echo "Cloud Run relay: $(redirecting && echo 'redirect only' || echo 'the relay')"
   echo "address:         $(ip 2>/dev/null || echo none)"
 }
 
 case "${1:-}" in
   create | cutover | point | rollback | status) "$1" ;;
-  *) sed -n '2,10p' "$0"; exit 1 ;;
+  *) sed -n '2,11p' "$0"; exit 1 ;;
 esac
