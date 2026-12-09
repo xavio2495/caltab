@@ -41,8 +41,19 @@ const keep = (address: string) => {
   window.dispatchEvent(new Event(CHANGED));
 };
 
+let asked = false;
+
 /** The signed-in public address, or "". */
-export const useAddress = () => useSyncExternalStore(subscribe, () => sessionStorage.getItem(KEY) ?? "", () => "");
+export function useAddress() {
+  // the cookie is the truth: another tab, or an earlier visit, may have signed in
+  useEffect(() => {
+    if (asked || api.sample) return;
+    asked = true;
+    // signed out answers 401, which has already dropped any address kept here
+    api.me().then(({ wallet }) => keep(wallet), () => {});
+  }, []);
+  return useSyncExternalStore(subscribe, () => sessionStorage.getItem(KEY) ?? "", () => "");
+}
 
 export async function signIn(wallet: Wallet) {
   const [account] = (await wallet.features["standard:connect"]!.connect()).accounts;

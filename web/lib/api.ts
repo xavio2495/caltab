@@ -33,6 +33,8 @@ export interface CaltabApi {
   challenge(wallet: string): Promise<{ message: string; ticket: string }>;
   verify(ticket: string, signature: Uint8Array): Promise<void>;
   logout(everywhere?: boolean): Promise<void>;
+  /** whom the session cookie signs in */
+  me(): Promise<{ wallet: string }>;
   rows(): Promise<Row[]>;
   events(): Promise<Event[]>;
   connections(): Promise<Connection[]>;
@@ -75,6 +77,7 @@ const live: CaltabApi = {
   challenge: (wallet) => call("/auth/challenge", "POST", { wallet }),
   verify: (ticket, signature) => done("/auth/verify", "POST", { ticket, signature: btoa(String.fromCharCode(...signature)) }),
   logout: (everywhere = false) => done("/auth/logout", "POST", { everywhere }),
+  me: () => call("/me"),
   rows: async () => (await call<{ rows: Row[] }>("/rows")).rows,
   events: async () => (await call<{ events: Event[] }>("/events")).events,
   connections: async () => (await call<{ connections: Connection[] }>("/connections")).connections,
@@ -119,6 +122,7 @@ function sample(): CaltabApi {
     }),
     verify: async () => {},
     logout: async () => {},
+    me: async () => ({ wallet: "" }),
     rows: async () => [row("000000000001", "sell", 2, 59.5, 1, "pending"), row("000000000002", "buy", 0.1, 60.82, -2, "filled"), row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), row("000000000004", "sell", 0.5, 58, 0, "signed", "tap")],
     events: async () => [
       { at: at(0), kind: "draft", ref: "000000000001", text: "Drafted from a Notion line: sell 2 SOL" },
