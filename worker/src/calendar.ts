@@ -1,5 +1,6 @@
 // Mirrors order rows into the user's own calendar: the order as the title, "Caltab · status" under
 // it, the private sign link in the body. No attendees, and nothing is ever read back from them.
+import { createHash } from "node:crypto";
 import { api, ApiError } from "./google.ts";
 
 export type Action = { id: string; status: string; link: string; receipt?: string; order?: { side: string; units: number; market: string; limitPrice: number }; notBefore: number; notAfter: number };
@@ -68,6 +69,23 @@ export function calendar(calendarId: string, owner: string, call = api, person =
       } catch (e) {
         if ([404, 410].includes((e as ApiError).status)) return false;
         throw e;
+      }
+    },
+    /** A one-off note about someone else's trade: never read as an order, and made once per `key`. */
+    async propose(key: string, now: number, summary: string, description: string) {
+      try {
+        await call("POST", events, {
+          id: `ca3${createHash("sha256").update(key).digest("hex").slice(0, 32)}`,
+          summary,
+          description,
+          start: { dateTime: new Date(now + 60_000).toISOString() },
+          end: { dateTime: new Date(now + 16 * 60_000).toISOString() },
+          reminders: { useDefault: true },
+          transparency: "transparent",
+          extendedProperties: { private: { caltabAlert: owner } },
+        });
+      } catch (e) {
+        if ((e as ApiError).status !== 409) throw e;
       }
     },
     change: (id: string, body: object) => call("PATCH", `${events}/${id}`, body),

@@ -211,9 +211,9 @@ export function styleRequests(found: any[]): unknown[] {
 
   const settings = ids.get("Settings");
   if (settings !== undefined) {
-    cell(grid("Settings", 0, 7, 0), { backgroundColor: rgb(GROUPS.settings[0]), textFormat: { foregroundColor: WHITE, bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
+    cell(grid("Settings", 0, 8, 0), { backgroundColor: rgb(GROUPS.settings[0]), textFormat: { foregroundColor: WHITE, bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
     // the cells the owner types into
-    cell(grid("Settings", 0, 7, 1), { backgroundColor: rgb("#fefce8"), textFormat: { bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
+    cell(grid("Settings", 0, 8, 1), { backgroundColor: rgb("#fefce8"), textFormat: { bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
     out.push({ setDataValidation: { range: grid("Settings", 1, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });
     // not a checkbox: an empty one would look unticked while the dashboard says yes
     out.push({ setDataValidation: { range: grid("Settings", 4, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: [{ userEnteredValue: "yes" }, { userEnteredValue: "no" }] }, strict: false, showCustomUi: true } } });

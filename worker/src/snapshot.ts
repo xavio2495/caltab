@@ -6,7 +6,7 @@ import type { Cell, Sheets, Write } from "./google.ts";
 
 /** Read only to be used: nothing typed is written back over from them. */
 const INPUTS = [
-  "_caltab!AF1", L.version, L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template, L.privateCalendar,
+  "_caltab!AF1", L.version, L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template, L.privateCalendar, L.follow,
   L.stored, L.history, L.audit, L.alerts, L.watchState, L.known, L.repeats, "Policy!A1:B1",
 ];
 /**
