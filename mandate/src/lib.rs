@@ -365,7 +365,7 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             if has_parent {
                 count(parent, now, value)?;
             }
-            msg!("caltab-mandate agent={} mandate={} value={}", agent.key, mandate.key, value);
+            msg!("caltab-mandate agent={} mandate={} value={} base={}", agent.key, mandate.key, value, base);
             Ok(())
         }
         // revoke: the owner. It holds from the next transaction on.

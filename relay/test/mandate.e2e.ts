@@ -23,7 +23,8 @@ import {
 } from "@solana/kit";
 import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import { createInstruction, executeInstruction, mandateAddress, packet, PLACE, Refused, u64 } from "./mandate-ix.ts";
-import { createMarketInstructions, MARKET_SIZE, setPriceInstruction } from "../src/testvenue.ts";
+import { createMarketInstructions, MARKET_SIZE, setPriceInstruction, testVenue } from "../src/testvenue.ts";
+import { relay } from "../src/server.ts";
 
 const rpc = createSolanaRpc(process.env.RPC_URL!);
 const VENUE = address(process.env.VENUE_ID!);
@@ -301,5 +302,41 @@ test("random orders never take the counters past the caps, and every count match
     } else await assert.rejects(attempt, (e: any) => /custom program error: 0x(a|b|c)\b/.test(text(e)));
     assert.deepEqual(await spent(m), [BigInt(day), BigInt(total)]);
     assert(day <= caps.day && total <= caps.total);
+  }
+});
+
+test("the relay finds what the agent did on chain and records it as filled rows with surface agent, reading only", async () => {
+  const venue = await testVenue(VENUE, [{ symbol: "SOL", marketPubkey: market.address, tickSize: 10, baseLotsDecimals: 2 }]);
+  const token = "t".repeat(32);
+  const server = relay(token, async () => ({ markets: [] }), { testVenue: venue, rpc: rpc as never, mandateProgram: PROGRAM, db: ":memory:", linkSecret: "l".repeat(32) }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const call = async (method: string, path: string) => {
+    const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${token}` } });
+    return { status: res.status, body: (await res.json()) as any };
+  };
+  try {
+    await price(100);
+    const m = await create();
+    const added = await call("PUT", `/v1/mandates/${m}`);
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.equal((await call("PUT", `/v1/mandates/${market.address}`)).status, 404); // not a mandate
+    await send([execute(m, { lots: 10 })]);
+    await send([execute(m, { lots: 4, sell: true })]);
+    await refused(send([execute(m, { lots: 30 })]), Refused.OverOrder); // refused: never lands, never recorded
+    assert.equal(await server.mandates!.scan(), 2);
+    assert.equal(await server.mandates!.scan(), 0); // nothing twice
+    await send([execute(m, { lots: 2 })]);
+    assert.equal(await server.mandates!.scan(), 1);
+    const rows = (await call("GET", "/v1/rows")).body.rows.filter((r: any) => r.surface === "agent");
+    assert.deepEqual(rows.map((r: any) => [r.market, r.side, r.units, r.status]).sort(), [["SOL", "buy", 0.02, "filled"], ["SOL", "buy", 0.1, "filled"], ["SOL", "sell", 0.04, "filled"]]);
+    const receipts = (await call("GET", "/v1/receipts")).body.receipts.filter((r: any) => r.surface === "agent");
+    assert.equal(receipts.length, 3);
+    assert.ok(receipts.every((r: any) => r.fill.price === 0.01 && r.fill.signature));
+    const audit = (await call("GET", `/v1/rows/${receipts[0].id}/audit`)).body;
+    assert.equal(audit.matches, true);
+    assert.equal((await call("GET", "/v1/mandates")).body.mandates[0].mandate.spentTotal, "1600");
+    assert.equal((await call("DELETE", `/v1/mandates/${m}`)).status, 200);
+  } finally {
+    server.close();
   }
 });

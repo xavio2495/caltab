@@ -10,7 +10,7 @@ import { badPolicy, breach, sentence, usage, utcDay, type Counted, type Policy }
 
 export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; surface?: string; connection?: string; tenant?: string; savedAt?: number; hedge?: { key: string; swing: number } };
+export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; surface?: string; connection?: string; tenant?: string; savedAt?: number; hedge?: { key: string; swing: number }; mandate?: string };
 
 // own: the agent made this row and it still has the agent's terms
 const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly", "pyth"] as const;
@@ -231,6 +231,14 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       const change = fill && ["pending", "missed"].includes(row.status) ? { status: "filled", fill } : {};
       write({ ...row, ...change, ran: true, account });
       if (!row.ran) log(row, fill ? "filled" : "ran");
+    },
+
+    // A fill seen on chain that no row of ours made, such as an agent's order under a mandate. Once only, by its id.
+    record(row: Omit<Stored, "tenant">) {
+      if (load(row.id)) return false;
+      db.prepare("INSERT INTO rows (id, body, tenant) VALUES (?, ?, ?)").run(row.id, JSON.stringify(row), mine);
+      log({ ...row, tenant: mine }, "filled", `${row.side} ${row.units} ${row.market}`);
+      return true;
     },
 
     // Testnet positions: the net of a wallet's fills, at average entry.

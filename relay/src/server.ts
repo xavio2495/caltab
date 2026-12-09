@@ -18,6 +18,7 @@ import { watchStore } from "./watches.ts";
 import { events, logEvent, openDb } from "./db.ts";
 import { connections, tenants } from "./portal.ts";
 import { telegram, type Order } from "./telegram.ts";
+import { fillOf, mandates } from "./mandates.ts";
 import { COLUMNS, Csv, csv } from "./export.ts";
 import { accounts as userAccounts } from "./auth.ts";
 import { hedgeStore } from "./hedges.ts";
@@ -87,6 +88,8 @@ export function relay(
     bot = { token: "", name: "", request: fetch as typeof fetch },
     // accounts a hosted relay takes
     tenantCap = 200,
+    // the agent mandate program, when what agents did under a mandate is to be recorded (read only)
+    mandateProgram = "",
     // the site's own proxy proves itself with this, and then its word on the caller's address counts
     proxySecret = "",
   } = {},
@@ -115,6 +118,7 @@ export function relay(
   const version = (base: string, raised?: number) => (raised ? `${base}.${raised}` : base);
   // every tenant's rows, for the watcher and for pages that carry a row's own key
   const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null, null, home);
+  const watching = mandateProgram && rpc && testVenue ? mandates(store, mandateProgram, rpc, testVenue, (t) => of(t).rows, home) : null;
   // who may bond an order: the home tenant, those named, or everyone once "*" is
   const mayBond = (own: string) => bonded !== null && (!own || bondedTenants.includes(own) || bondedTenants.includes("*"));
 
@@ -378,6 +382,16 @@ export function relay(
     const signature = row.fill.signature as Signature;
     const found = await rpc.getTransaction(signature, { commitment: "confirmed", encoding: "base64", maxSupportedTransactionVersion: 0 }).send();
     if (!found) throw new RowError(404, "the network does not return this transaction");
+    if (row.mandate) {
+      // an agent's order under a mandate: the order is inside the mandate program's instruction, so read it from there
+      const fill = fillOf(found.transaction[0], found.meta?.logMessages ?? [], mandateProgram, testVenue);
+      return {
+        signature, rowId: id, memo: null,
+        matches: !found.meta?.err && fill !== null && fill.mandate === row.mandate && fill.market === row.market && fill.side === row.side && fill.units === Number(row.units),
+        order: fill && { wallet: row.wallet, market: fill.market, side: fill.side, units: fill.units, limitPrice: fill.limit, reduceOnly: fill.reduceOnly },
+        time: Number(found.blockTime) * 1000,
+      };
+    }
     const tx = getTransactionDecoder().decode(getBase64Encoder().encode(found.transaction[0]));
     const view = await describe(tx, testVenue).catch(() => null);
     const market = testVenue.markets.find((m) => m.symbol === row.market)!;
@@ -559,6 +573,13 @@ export function relay(
     const surface = url.pathname.match(/^\/v1\/hedges\/([a-z]{1,16})$/);
     if (surface && method === "PUT") return hedges.put(surface[1], await json(req, 200_000));
     if (url.pathname === "/v1/policy" && method === "PUT") return rows.setPolicy(await json(req, 16_000));
+    const mandate = url.pathname.match(/^\/v1\/mandates(?:\/([1-9A-HJ-NP-Za-km-z]{32,44}))?$/);
+    if (mandate) {
+      if (!watching) throw new RowError(409, "agent mandates are not offered here");
+      if (!mandate[1] && method === "GET") return { program: watching.program, mandates: await watching.list(tenant) };
+      if (mandate[1] && method === "PUT") return { mandate: await watching.add(tenant, mandate[1]) };
+      if (mandate[1] && method === "DELETE") return watching.forget(tenant, mandate[1]), { removed: mandate[1] };
+    }
     if (url.pathname === "/v1/telegram/code" && method === "POST") return chats.code(tenant);
     if (url.pathname === "/v1/telegram" && method === "DELETE") return chats.unlink(tenant);
     if (url.pathname === "/v1/feed" && method === "PUT") {
@@ -843,7 +864,7 @@ export function relay(
     }
   });
   const notify = () => chats.notify((tenant) => of(tenant).rows.list() as Order[]);
-  return Object.assign(server, { rows, telegram: { receive: chats.receive, notify } });
+  return Object.assign(server, { rows, mandates: watching, telegram: { receive: chats.receive, notify } });
 }
 
 async function json(req: IncomingMessage, max = 4096) {
@@ -909,6 +930,7 @@ if (import.meta.main) {
     home: process.env.HOME_TENANT || "",
     site: process.env.SITE_ORIGIN || "",
     tenantCap: Number(process.env.TENANT_CAP || 200),
+    mandateProgram: process.env.MANDATE_PROGRAM || "",
     proxySecret: process.env.PROXY_SECRET || "",
     mcpUrl: process.env.MCP_URL || "",
     bot: { token: process.env.TELEGRAM_BOT_TOKEN || "", name: process.env.TELEGRAM_BOT_NAME || "", request: fetch },
@@ -931,6 +953,13 @@ if (import.meta.main) {
     void every(() => server.telegram.receive(), 0);
     void every(() => server.telegram.notify(), 20_000);
   }
+  // what agents did under mandates, read from the chain
+  if (server.mandates) void (async () => {
+    for (;;) {
+      await server.mandates!.scan().catch((e: Error) => console.error(`mandates: ${e.name}`));
+      await new Promise((done) => setTimeout(done, 15_000));
+    }
+  })();
   // This process, not the sheet, decides when orders go out.
   // WATCH_RPC_URL gives the watcher an RPC of its own, apart from the one the public pages use.
   if (venue) run(server.rows, process.env.WATCH_RPC_URL ? patientRpc(process.env.WATCH_RPC_URL) : rpc, venue, ws, bonded);
