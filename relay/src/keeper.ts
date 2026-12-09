@@ -169,6 +169,12 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
       }
       if (now < job.notBefore || (tried.get(job.duty) ?? 0) > Date.now() - 30_000) continue;
       try {
+        // a landed or closed duty is finished: its nonce has moved, so asking run() would only say "not this order" for ever
+        const { value } = await rpc.getAccountInfo(job.duty as Address, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 1 } }).send();
+        if (!value || getBase64Encoder().encode(value.data[0])[0] !== 1) {
+          jobs.prepare("DELETE FROM jobs WHERE duty = ?").run(job.duty);
+          continue;
+        }
         await run(JSON.parse(job.body));
         tried.set(job.duty, Date.now());
       } catch (e) {

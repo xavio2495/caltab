@@ -20,13 +20,16 @@ async function world() {
   const user = await generateKeyPairSigner();
   const program = (await generateKeyPairSigner()).address;
   const bond = { program, keeper: signer.address, payout: "1", venue: venue.exchange.programId };
-  const chain = { now: 1000, duty: "open" as "open" | "landed", sent: [] as string[], attempts: 0, fail: false, delay: 0 };
-  const nonce = Buffer.from(getNonceEncoder().encode({ version: NonceVersion.Current, state: NonceState.Initialized, authority: user.address, blockhash: NONCE as never, lamportsPerSignature: 5000n })).toString("base64");
+  const chain = { now: 1000, duty: "open" as "open" | "landed", sent: [] as string[], attempts: 0, fail: false, delay: 0, spent: false };
+  const nonceOf = (value: string) => Buffer.from(getNonceEncoder().encode({ version: NonceVersion.Current, state: NonceState.Initialized, authority: user.address, blockhash: value as never, lamportsPerSignature: 5000n })).toString("base64");
+  const nonce = nonceOf(NONCE);
+  // once an order has landed, the wallet's nonce account holds a new value
+  const moved = nonceOf("5NCYB3kRT8sCNodPNuCZo8VUh4xqpBQxsxed2wd9xaD4");
   const row = { ...ROW, wallet: user.address };
   const nonceAccount = await nonceAddress(user.address, row.id);
   const rpc: any = {
     getAccountInfo: (account: string) => ({ send: async () => (await new Promise((done) => setTimeout(done, chain.delay)), { value: account === nonceAccount
-      ? { data: [nonce, "base64"], executable: false, lamports: 1n, owner: SYSTEM_PROGRAM_ADDRESS, space: BigInt(getNonceSize()), rentEpoch: 0n }
+      ? { data: [chain.spent ? moved : nonce, "base64"], executable: false, lamports: 1n, owner: SYSTEM_PROGRAM_ADDRESS, space: BigInt(getNonceSize()), rentEpoch: 0n }
       // the duty: 209 bytes, state 1 open or 2 landed
       : { owner: program, data: [Buffer.concat([Buffer.from([chain.duty === "open" ? 1 : 2]), Buffer.alloc(208)]).toString("base64"), "base64"] } }) }),
     getProgramAccounts: () => ({ send: async () => [] }),
@@ -120,5 +123,18 @@ test("a send that fails is not tried again for a few seconds", async (t) => {
   await w.first.tick();
   await w.first.tick();
   assert.equal(w.chain.attempts - before, 1);
+  w.first.close();
+});
+
+test("once the order has landed and the nonce has moved, the job is dropped and nothing is asked of the order again", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const w = await world();
+  w.chain.now = 2100;
+  w.chain.duty = "landed";
+  w.chain.spent = true;
+  await w.first.tick();
+  const url = `http://127.0.0.1:${(w.first.address() as { port: number }).port}/status`;
+  assert.equal(((await (await fetch(url, { headers: { authorization: `Bearer ${"k".repeat(32)}` } })).json()) as { jobs: number }).jobs, 0);
+  assert.equal(errors.mock.callCount(), 0);
   w.first.close();
 });
