@@ -9,7 +9,9 @@ const wallet = "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN";
 test("each order says where it was written, once, without looking changed afterwards", async () => {
   const m = fake({});
   const row = (line: string): Cell[] => ["", "SOL", "buy", 1, 59, 47_000, 47_000.05, "sign", false, "", "", "", "", "", "", "", "", "", "", line];
-  await m.sheets.set([["Orders!A2:T4", [row(""), row("calendar:e1"), row("notion")]]]);
+  await m.sheets.set([["Orders!A2:T6", [row(""), row("calendar:e1"), row("notion"), row("abcabcabcabc"), row("123123123123")]]]);
+  // the first of the two recurring lines came from a repeating event
+  await m.sheets.set([["_caltab!AJ1", [[JSON.stringify({ abcabcabcabc: "e2" })]]]]);
   const puts: any[] = [];
   const rows = new Map<string, any>();
   const relay: Relay = async (path, method = "GET", body: any) => {
@@ -20,5 +22,5 @@ test("each order says where it was written, once, without looking changed afterw
   };
   await syncOrders(m.sheets, relay, null, wallet, {}, false, "excel");
   await syncOrders(m.sheets, relay, null, wallet, {}, false, "excel");
-  assert.deepEqual(puts.map((p) => p.surface), ["excel", "calendar", "notion"]);
+  assert.deepEqual(puts.map((p) => p.surface), ["excel", "calendar", "notion", "calendar", "excel"]);
 });

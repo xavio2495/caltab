@@ -52,16 +52,18 @@ export const relayRows = async (relay: Relay): Promise<States> => new Map((await
  */
 export const isLost = (states: States, id: string, shownStatus: unknown) => !states.has(id) && ["signed", ...FINISHED].includes(String(shownStatus));
 
-/** Puts the order if it is new or changed, and says what to show for it. */
-/** `from` is where the order was written, for the dashboard; the relay keeps what the first save said. */
+/**
+ * Puts the order if it is new or changed, and says what to show for it. `from` is where the order was
+ * written, for the dashboard; the relay keeps what the first save said.
+ */
 export async function offer(relay: Relay, states: States, known: Known, id: string, body: OrderBody | string, from = "sheet") {
   let problem = "";
   let held = false;
   if (typeof body === "string") problem = body;
   else if (!states.has(id) || JSON.stringify(body) !== JSON.stringify(known[id])) {
     try {
-      states.set(id, checked(// not part of `known`: naming it must not make an order look changed
-      await relay(`/v1/rows/${id}`, "PUT", { ...body, surface: from })));
+      // the surface is not part of `known`: naming it must not make an order look changed
+      states.set(id, checked(await relay(`/v1/rows/${id}`, "PUT", { ...body, surface: from })));
       known[id] = body;
     } catch (e) {
       const { status, message } = e as ApiError;

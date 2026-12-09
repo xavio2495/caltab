@@ -51,7 +51,9 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   // on a sheet others can view, the signing link stays in the calendar only
   const shown = (i: number, link: string) =>
     !hideLinks || !link ? link : Number(rows[i][6]) - Number(rows[i][5]) < 15 / 1440 ? "hidden (no calendar event under 15 minutes)" : "open from your calendar";
-  const [rows, stored] = await s.get([L.orderStatus, L.known]);
+  const [rows, stored, repeating] = await s.get([L.orderStatus, L.known, L.repeats]);
+  // the recurring lines that came from a repeating calendar event
+  const fromEvents: Record<string, string> = JSON.parse(String(repeating?.[0]?.[0] || "{}"));
   for (let i = 0; i < rows.length; i++) rows[i] ??= [];
   // what the relay last accepted from this sheet, by row id; only these are ever deleted
   const known: Known = JSON.parse(String(stored[0]?.[0] || "{}"));
@@ -114,7 +116,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
     // an order stays with the wallet it was made for, whatever Settings lists first now
     // the line column says when a row came from a calendar title or a Notion page instead
     const line = String(rows[i][19] ?? "");
-    const from = line.startsWith("calendar:") ? "calendar" : line === "notion" ? "notion" : surface;
+    const from = line.startsWith("calendar:") || Object.hasOwn(fromEvents, line) ? "calendar" : line === "notion" ? "notion" : surface;
     const { status, problem, state } = await offer(relay, states, known, id, parse(rows[i], known[id]?.wallet ?? wallet), from);
     const f = state?.fill;
     out.push([status, problem, shown(i, state?.link ?? ""), f?.price ?? "", f?.units ?? "", f?.fee ?? "", state?.receipt ?? "", f ? serial(f.time) : ""]);
