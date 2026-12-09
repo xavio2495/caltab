@@ -22,8 +22,11 @@ use solana_program::{
 
 entrypoint!(process);
 
-const RECORD: usize = 48; // market, lowest and highest average price
-const LEN: usize = 198 + MAX_MARKETS * RECORD;
+const RECORD: usize = 88; // market, lowest and highest average price, price feed, quote lots per base lot per dollar
+const LEN: usize = 200 + MAX_MARKETS * RECORD;
+// the Pyth receiver program that owns the push-oracle price accounts
+const PYTH_RECEIVER: Pubkey = solana_program::pubkey!("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
+const PYTH_MAX_AGE: i64 = 60;
 const MAX_MARKETS: usize = 8;
 // the venue's place-market-order instruction: the only thing an agent may send
 const PLACE_MARKET_ORDER: [u8; 8] = [0x5a, 0x76, 0xc0, 0xfc, 0xc0, 0x63, 0x27, 0x91];
@@ -51,7 +54,8 @@ const COUNT: usize = 163;
 const BUMP: usize = 164;
 const REDUCE: usize = 165;
 const TRADER_AT: usize = 166;
-const MARKETS: usize = 198;
+const BAND_BPS: usize = 198;
+const MARKETS: usize = 200;
 
 #[repr(u32)]
 enum Refused {
@@ -70,6 +74,8 @@ enum Refused {
     NotTheVenue,
     WrongAccount,
     Price,
+    Oracle,
+    OffOracle,
 }
 impl From<Refused> for ProgramError {
     fn from(r: Refused) -> Self {
@@ -103,6 +109,23 @@ fn load(program: &Pubkey, mandate: &AccountInfo) -> Result<(), ProgramError> {
     Ok(())
 }
 
+/// A Pyth push-oracle price in dollars times 1e8, only if it is the expected account, fully verified, fresh and tight.
+fn oracle_price(feed: &AccountInfo, expected: &Pubkey, now: i64) -> Result<u64, ProgramError> {
+    let bad = || ProgramError::from(Refused::Oracle);
+    if feed.key != expected || feed.owner != &PYTH_RECEIVER {
+        return Err(bad());
+    }
+    let d = feed.try_borrow_data()?;
+    if d.len() < 101 || d[40] != 1 || i32::from_le_bytes(d[89..93].try_into().unwrap()) != -8 || now.saturating_sub(i64::from_le_bytes(d[93..101].try_into().unwrap())) > PYTH_MAX_AGE {
+        return Err(bad());
+    }
+    let (price, conf) = (i64::from_le_bytes(d[73..81].try_into().unwrap()), u64_at(&d, 81));
+    if price <= 0 || conf.checked_mul(100).ok_or_else(bad)? > price as u64 {
+        return Err(bad());
+    }
+    Ok(price as u64)
+}
+
 fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     let (tag, rest) = data.split_first().ok_or(ProgramError::InvalidInstructionData)?;
     let now = Clock::get()?.unix_timestamp;
@@ -111,16 +134,16 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
         0 => {
             let [owner, mandate, system] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
             signer(owner)?;
-            if rest.len() < 138 {
+            if rest.len() < 140 {
                 return Err(ProgramError::InvalidInstructionData);
             }
             let (id, agent, venue, trader) = (&rest[0..8], &rest[8..40], &rest[40..72], &rest[72..104]);
             let (order, day, total) = (u64_at(rest, 104), u64_at(rest, 112), u64_at(rest, 120));
             let expires = i64::from_le_bytes(rest[128..136].try_into().unwrap());
-            let (sides, reduce, markets) = (rest[136], rest[137], &rest[138..]);
+            let (sides, reduce, bps, markets) = (rest[136], rest[137], u16::from_le_bytes([rest[138], rest[139]]), &rest[140..]);
             let n = markets.len() / RECORD;
             // an expired or empty mandate, or a cap above the one it sits inside, is a mistake
-            if rest.len() != 138 + n * RECORD || (0..n).any(|i| u64_at(markets, i * RECORD + 32) == 0 || u64_at(markets, i * RECORD + 32) > u64_at(markets, i * RECORD + 40)) || n == 0 || n > MAX_MARKETS || sides == 0 || sides > 3 || reduce > 1 || order == 0 || order > day || day > total || expires <= now {
+            if rest.len() != 140 + n * RECORD || bps > 10_000 || (bps > 0 && (0..n).any(|i| markets[i * RECORD + 48..i * RECORD + 80] == [0; 32] || u64_at(markets, i * RECORD + 80) == 0)) || (0..n).any(|i| u64_at(markets, i * RECORD + 32) == 0 || u64_at(markets, i * RECORD + 32) > u64_at(markets, i * RECORD + 40)) || n == 0 || n > MAX_MARKETS || sides == 0 || sides > 3 || reduce > 1 || order == 0 || order > day || day > total || expires <= now {
                 return Err(Refused::Terms.into());
             }
             let (pda, bump) = Pubkey::find_program_address(&[b"mandate", owner.key.as_ref(), agent, id], program);
@@ -147,6 +170,7 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             put(&mut d, EXPIRES, &expires.to_le_bytes());
             d[SIDES] = sides;
             d[REDUCE] = reduce;
+            put(&mut d, BAND_BPS, &bps.to_le_bytes());
             d[COUNT] = n as u8;
             d[BUMP] = bump;
             put(&mut d, MARKETS, markets);
@@ -154,7 +178,7 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
         }
         // execute: agent, mandate, venue, then the venue's order accounts. Data: the venue's order.
         1 => {
-            let [agent, mandate, venue, order_accounts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+            let [agent, mandate, venue, feed, order_accounts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
             signer(agent)?;
             load(program, mandate)?;
             let (side, band) = {
@@ -187,9 +211,9 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
                     return Err(Refused::NotAnOrder.into());
                 }
                 let market = order_accounts[MARKET].key;
-                (rest[9], (0..d[COUNT] as usize).find(|&i| key_at(&d, MARKETS + RECORD * i) == *market).map(|i| (u64_at(&d, MARKETS + RECORD * i + 32), u64_at(&d, MARKETS + RECORD * i + 40))))
+                (rest[9], (0..d[COUNT] as usize).find(|&i| key_at(&d, MARKETS + RECORD * i) == *market).map(|i| (u64_at(&d, MARKETS + RECORD * i + 32), u64_at(&d, MARKETS + RECORD * i + 40), key_at(&d, MARKETS + RECORD * i + 48), u64_at(&d, MARKETS + RECORD * i + 80), u16::from_le_bytes([d[BAND_BPS], d[BAND_BPS + 1]]))))
             };
-            let Some((lowest, highest)) = band else { return Err(Refused::Market.into()) };
+            let Some((lowest, highest, feed_key, scale, bps)) = band else { return Err(Refused::Market.into()) };
             if mandate.try_borrow_data()?[SIDES] & (1 << side) == 0 {
                 return Err(Refused::Side.into());
             }
@@ -221,6 +245,14 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             // the average price of what filled, whatever the order asked for
             if (value as u128) < base as u128 * lowest as u128 || value as u128 > base as u128 * highest as u128 {
                 return Err(Refused::Price.into());
+            }
+            // against the oracle too, when the owner asked: the average price in dollars, from the venue's lots
+            if bps > 0 && base > 0 {
+                let price = oracle_price(feed, &feed_key, now)?;
+                let average = (value as u128 * 100_000_000) / (base as u128 * scale as u128);
+                if average.abs_diff(price as u128) * 10_000 > price as u128 * bps as u128 {
+                    return Err(Refused::OffOracle.into());
+                }
             }
             let mut d = mandate.try_borrow_mut_data()?;
             if value > u64_at(&d, MAX_ORDER) {

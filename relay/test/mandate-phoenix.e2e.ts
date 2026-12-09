@@ -44,7 +44,7 @@ async function world() {
     const ix = await context.marketOrderWith(o.of ?? actor, "SOL", o.side ?? Side.Bid, orderSizeBaseUnits(o.units ?? 1), o.limit ?? 151, { signer: m, reduceOnly: o.reduceOnly });
     const wrapped = {
       programAddress: w.program,
-      accounts: [{ address: agent.address, role: AccountRole.READONLY_SIGNER, signer: agent }, { address: m, role: AccountRole.WRITABLE }, { address: w.venue, role: AccountRole.READONLY },
+      accounts: [{ address: agent.address, role: AccountRole.READONLY_SIGNER, signer: agent }, { address: m, role: AccountRole.WRITABLE }, { address: w.venue, role: AccountRole.READONLY }, { address: w.venue, role: AccountRole.READONLY },
         ...ix.accounts.map((a: any, i: number) => (i === 3 ? { address: m, role: AccountRole.WRITABLE } : { address: a.address, role: a.role }))],
       data: Buffer.concat([Buffer.from([1]), Buffer.from(ix.data)]),
     } as Instruction;
@@ -93,7 +93,7 @@ test("only a place-market-order goes through: a withdraw instruction from the ag
   const m = await x.mandate({ id: 1 });
   const k = x.keys;
   const withdraw: any = buildWithdrawFundsIx({ ...resolvePhoenixInstructionAddresses(), programAddress: k.programId, trader: m, traderAccount: x.actor.traderAccount, mint: k.canonicalMint, perpAssetMap: k.perpAssetMap, destinationTokenAccount: x.actor.fakeUsdcTokenAccount, globalVault: k.globalVault, withdrawQueue: k.withdrawQueue, globalTraderIndex: k.globalTraderIndex, activeTraderBuffer: k.activeTraderBuffer, amount: 1_000_000n } as never);
-  const wrapped = { programAddress: x.w.program, accounts: [{ address: x.agent.address, role: AccountRole.READONLY_SIGNER, signer: x.agent }, { address: m, role: AccountRole.WRITABLE }, { address: x.w.venue, role: AccountRole.READONLY }, ...withdraw.accounts.map((a: any, i: number) => (a.address === m ? { address: m, role: AccountRole.WRITABLE } : { address: a.address, role: a.role }))], data: Buffer.concat([Buffer.from([1]), Buffer.from(withdraw.data)]) } as Instruction;
+  const wrapped = { programAddress: x.w.program, accounts: [{ address: x.agent.address, role: AccountRole.READONLY_SIGNER, signer: x.agent }, { address: m, role: AccountRole.WRITABLE }, { address: x.w.venue, role: AccountRole.READONLY }, { address: x.w.venue, role: AccountRole.READONLY }, ...withdraw.accounts.map((a: any, i: number) => (a.address === m ? { address: m, role: AccountRole.WRITABLE } : { address: a.address, role: a.role }))], data: Buffer.concat([Buffer.from([1]), Buffer.from(withdraw.data)]) } as Instruction;
   assert.match(await x.send(x.agent, [wrapped]), x.code(Refused.NotAnOrder));
 });
 
