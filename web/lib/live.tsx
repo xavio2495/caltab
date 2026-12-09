@@ -1,7 +1,7 @@
 "use client";
 
 // Everything the dashboard shows, read once for all its sections and again every few seconds. Prices
-// are kept as they arrive, so the charts draw what has been seen since the page was opened.
+// are kept as they arrive, to carry the charts on from the history they start with.
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api, type Connection, type Event, type Limits, type Row, type State, type Today, type Watch } from "@/lib/api";
 import { useAddress } from "@/lib/wallet";
