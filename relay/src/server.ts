@@ -18,7 +18,7 @@ import { watchStore } from "./watches.ts";
 import { events, logEvent, openDb } from "./db.ts";
 import { connections, tenants } from "./portal.ts";
 import { telegram, type Order } from "./telegram.ts";
-import { fillOf, mandates } from "./mandates.ts";
+import { fillsOf, mandates } from "./mandates.ts";
 import { COLUMNS, Csv, csv } from "./export.ts";
 import { accounts as userAccounts } from "./auth.ts";
 import { hedgeStore } from "./hedges.ts";
@@ -384,7 +384,9 @@ export function relay(
     if (!found) throw new RowError(404, "the network does not return this transaction");
     if (row.mandate) {
       // an agent's order under a mandate: the order is inside the mandate program's instruction, so read it from there
-      const fill = fillOf(found.transaction[0], found.meta?.logMessages ?? [], mandateProgram, testVenue);
+      const fills = fillsOf({ wire: found.transaction[0], logs: found.meta?.logMessages ?? [], loaded: found.meta?.loadedAddresses, inner: found.meta?.innerInstructions as never }, mandateProgram, testVenue).fills;
+      // this row's own order, when one transaction held several
+      const fill = fills.find((f) => f.mandate === row.mandate && f.market === row.market && f.side === row.side && f.units === Number(row.units)) ?? null;
       return {
         signature, rowId: id, memo: null,
         matches: !found.meta?.err && fill !== null && fill.mandate === row.mandate && fill.market === row.market && fill.side === row.side && fill.units === Number(row.units),

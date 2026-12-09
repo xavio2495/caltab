@@ -4,11 +4,13 @@
 // Devnet only, unaudited, and the venue holds no funds.
 //   node scripts/mandate-devnet.ts <mandate program id> <venue file> [owner key file] [agent key file]
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import { address, appendTransactionMessageInstructions, createKeyPairSignerFromBytes, createTransactionMessage, generateKeyPairSigner, getBase64EncodedWireTransaction, getSignatureFromTransaction, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash, signTransactionMessageWithSigners, type Instruction, type TransactionSigner } from "@solana/kit";
+import { address, appendTransactionMessageInstructions, createTransactionMessage, generateKeyPairSigner, getBase64EncodedWireTransaction, getSignatureFromTransaction, pipe, setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash, signTransactionMessageWithSigners, type Instruction, type TransactionSigner } from "@solana/kit";
 import { getTransferSolInstruction } from "@solana-program/system";
+import { loadAgentKey } from "../src/agent-key.ts";
 import * as mandate from "../src/mandate.ts";
 import { REFUSED } from "../src/mandate.ts";
 import { patientRpc } from "../src/rpc.ts";
@@ -22,16 +24,19 @@ await devnetOnly([["devnet", url]]);
 const rpc = patientRpc(url);
 const venue = JSON.parse(readFileSync(venueFile, "utf8"));
 const w = { program: address(programId), venue };
-const owner = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(ownerFile, "utf8"))));
+const owner = await loadAgentKey(ownerFile); // the same checks as for the agent: a private file, no links, no key text in an error
 
 // the agent's key: made once, in a private file, and never printed
-if (!existsSync(agentFile)) {
-  const made = await generateKeyPairSigner(true);
-  const secret = new Uint8Array(await crypto.subtle.exportKey("pkcs8", made.keyPair.privateKey)).slice(-32);
-  writeFileSync(agentFile, JSON.stringify([...secret, ...new Uint8Array(await crypto.subtle.exportKey("raw", made.keyPair.publicKey))]), { mode: 0o600 });
-  chmodSync(agentFile, 0o600);
+mkdirSync(dirname(agentFile), { recursive: true, mode: 0o700 });
+const made = await generateKeyPairSigner(true);
+const secret = new Uint8Array(await crypto.subtle.exportKey("pkcs8", made.keyPair.privateKey)).slice(-32);
+try {
+  // "wx": never over an existing file, and never through a link someone left there
+  writeFileSync(agentFile, JSON.stringify([...secret, ...new Uint8Array(await crypto.subtle.exportKey("raw", made.keyPair.publicKey))]), { flag: "wx", mode: 0o600 });
+} catch (e) {
+  if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
 }
-const agent = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(agentFile, "utf8"))));
+const agent = await loadAgentKey(agentFile);
 
 async function send(payer: TransactionSigner, instructions: Instruction[], what: string) {
   const { value } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();

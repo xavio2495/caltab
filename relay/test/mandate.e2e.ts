@@ -327,14 +327,18 @@ test("the relay finds what the agent did on chain and records it as filled rows 
     assert.equal(await server.mandates!.scan(), 0); // nothing twice
     await send([execute(m, { lots: 2 })]);
     assert.equal(await server.mandates!.scan(), 1);
+    // two orders in one transaction, behind a memo that prints a made-up fill line: both are read, the memo's line is not
+    const memo = { programAddress: address("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"), accounts: [], data: Buffer.from(`caltab-mandate agent=${agent.address} mandate=${m} value=999999999 base=1`) } as Instruction;
+    await send([memo, execute(m, { lots: 1 }), execute(m, { lots: 1, sell: true })]);
+    assert.equal(await server.mandates!.scan(), 2);
     const rows = (await call("GET", "/v1/rows")).body.rows.filter((r: any) => r.surface === "agent");
-    assert.deepEqual(rows.map((r: any) => [r.market, r.side, r.units, r.status]).sort(), [["SOL", "buy", 0.02, "filled"], ["SOL", "buy", 0.1, "filled"], ["SOL", "sell", 0.04, "filled"]]);
+    assert.deepEqual(rows.map((r: any) => [r.market, r.side, r.units, r.status]).sort(), [["SOL", "buy", 0.01, "filled"], ["SOL", "buy", 0.02, "filled"], ["SOL", "buy", 0.1, "filled"], ["SOL", "sell", 0.01, "filled"], ["SOL", "sell", 0.04, "filled"]]);
     const receipts = (await call("GET", "/v1/receipts")).body.receipts.filter((r: any) => r.surface === "agent");
-    assert.equal(receipts.length, 3);
+    assert.equal(receipts.length, 5);
     assert.ok(receipts.every((r: any) => r.fill.price === 0.01 && r.fill.signature));
     const audit = (await call("GET", `/v1/rows/${receipts[0].id}/audit`)).body;
     assert.equal(audit.matches, true);
-    assert.equal((await call("GET", "/v1/mandates")).body.mandates[0].mandate.spentTotal, "1600");
+    assert.equal((await call("GET", "/v1/mandates")).body.mandates[0].mandate.spentTotal, "1800");
     assert.equal((await call("DELETE", `/v1/mandates/${m}`)).status, 200);
   } finally {
     server.close();

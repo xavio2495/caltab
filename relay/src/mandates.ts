@@ -3,42 +3,101 @@
 // row with surface "agent", so receipts, export and notifications cover it like any other.
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { address, getBase64Encoder, getCompiledTransactionMessageDecoder, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
+import { address, getBase58Encoder, getBase64Encoder, getCompiledTransactionMessageDecoder, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
+import { logEvent } from "./db.ts";
 import { read } from "./mandate.ts";
 import type { Venue } from "./order.ts";
 import { RowError, type rowStore } from "./rows.ts";
 
-const LOG = /caltab-mandate agent=(\w+) mandate=(\w+) value=(\d+) base=(\d+)/;
+const LOG = /^Program log: caltab-mandate agent=(\w+) mandate=(\w+) value=(\d+) base=(\d+)$/;
+const FRAME = /^Program (\w+) (invoke \[(\d+)\]|success|failed.*)$/;
 type Rows = ReturnType<typeof rowStore>;
+export type Seen = {
+  wire: string;
+  logs: readonly string[];
+  loaded?: { writable: readonly string[]; readonly: readonly string[] };
+  inner?: readonly { index: number; instructions: readonly { programIdIndex: number; accounts: readonly number[]; data: string }[] }[];
+};
 
-/** The order an `execute` carried and what filled, from the transaction and its logs. Null if it holds no such fill. */
-export function fillOf(wire: string, logs: readonly string[], program: string, venue: Venue) {
-  const hit = logs.map((l) => LOG.exec(l)).find(Boolean);
-  if (!hit) return null;
-  const message = getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(getBase64Encoder().encode(wire)).messageBytes);
-  const keys = message.staticAccounts;
-  // the program's execute: tag 1; accounts are agent, mandate, parent, venue, feed, then the venue's order accounts
-  const ix = message.instructions.find((i) => keys[i.programAddressIndex] === program && i.data?.[0] === 1 && keys[i.accountIndices![1]] === hit[2]);
-  if (!ix?.data || !ix.accountIndices || ix.accountIndices.length < 14) return null;
-  const order = Buffer.from(ix.data).subarray(1);
-  const market = venue.markets.find((m) => m.marketPubkey === keys[ix.accountIndices[5 + 8]]);
-  if (!market || order.length !== 65) return null;
-  const [value, base] = [BigInt(hit[3]), BigInt(hit[4])];
-  const dec = 10 ** market.baseLotsDecimals;
-  return {
-    market: market.symbol,
-    side: order[9] === 0 ? ("buy" as const) : ("sell" as const),
-    units: Number(base) / dec,
-    // the average price: quote lots per base lot, over the quote lots a dollar is
-    price: Number(value) / Number(base) / 10 ** (6 - market.baseLotsDecimals),
-    limit: (Number(order.readBigUInt64LE(11)) * market.tickSize * dec) / 1e6,
-    reduceOnly: (order[63] & 0x80) !== 0,
-    mandate: hit[2],
-    agent: hit[1],
-  };
+/**
+ * Every order an `execute` of the mandate program carried in one transaction, and what filled, from its instructions and
+ * from the log lines the program itself wrote (a line printed under any other program's name is not read). The
+ * transaction's own accounts include those loaded from lookup tables. `unread` counts executes whose line is missing,
+ * as when the logs were cut short: that is not "nothing filled".
+ */
+export function fillsOf(tx: Seen, program: string, venue: Venue) {
+  const message = getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(getBase64Encoder().encode(tx.wire)).messageBytes);
+  const keys: string[] = [...message.staticAccounts, ...(tx.loaded?.writable ?? []), ...(tx.loaded?.readonly ?? [])];
+  const text = (bytes: Uint8Array | readonly number[]) => Buffer.from(bytes as Uint8Array);
+  const b58 = getBase58Encoder();
+  // each invocation of the mandate program, in order, with the line it wrote and where its instruction is
+  const calls: { top: number; depth: number; inner: number; line: RegExpExecArray | null }[] = [];
+  const stack: { program: string; call?: number }[] = [];
+  let top = -1;
+  let inner = 0;
+  for (const raw of tx.logs) {
+    const frame = FRAME.exec(raw);
+    if (frame) {
+      if (frame[3]) {
+        const depth = Number(frame[3]);
+        if (depth === 1) [top, inner] = [top + 1, 0];
+        const mine = frame[1] === program;
+        if (mine) calls.push({ top, depth, inner: depth === 1 ? -1 : inner, line: null });
+        if (depth > 1) inner++;
+        stack.push({ program: frame[1], call: mine ? calls.length - 1 : undefined });
+      } else stack.pop();
+      continue;
+    }
+    const at = stack[stack.length - 1];
+    if (at?.call !== undefined && !calls[at.call].line) calls[at.call].line = LOG.exec(raw);
+  }
+  const found: { id: number; market: string; side: "buy" | "sell"; units: number; price: number; limit: number; reduceOnly: boolean; mandate: string; agent: string }[] = [];
+  let unread = 0;
+  // a top-level execute with no frame in the logs: they were cut short, and nothing can be said of its fill
+  message.instructions.forEach((ix, i) => {
+    if (keys[ix.programAddressIndex] === program && ix.data?.[0] === 1 && !calls.some((c) => c.top === i && c.depth === 1)) unread++;
+  });
+  calls.forEach((call, id) => {
+    const ix = call.depth === 1 ? message.instructions[call.top] : tx.inner?.find((x) => x.index === call.top)?.instructions[call.inner];
+    if (!ix) return void unread++;
+    const data = call.depth === 1 ? (ix as (typeof message.instructions)[number]).data : b58.encode((ix as { data: string }).data);
+    const accounts = ((call.depth === 1 ? (ix as (typeof message.instructions)[number]).accountIndices : (ix as { accounts: number[] }).accounts) ?? []).map((n) => keys[n]);
+    if (!data || data[0] !== 1) return; // some other instruction of the program
+    if (!call.line) return void (call.depth > 1 && unread++);
+    const hit = call.line;
+    const order = text(data).subarray(1);
+    const market = venue.markets.find((m) => m.marketPubkey === accounts[5 + 8]);
+    // the line must be about this very instruction
+    if (!market || order.length !== 65 || accounts.length < 14 || accounts[1] !== hit[2] || accounts[0] !== hit[1]) return;
+    const [value, base] = [BigInt(hit[3]), BigInt(hit[4])];
+    const dec = 10 ** market.baseLotsDecimals;
+    found.push({
+      id,
+      market: market.symbol,
+      side: order[9] === 0 ? "buy" : "sell",
+      units: Number(base) / dec,
+      // the average price: quote lots per base lot, over the quote lots a dollar is
+      price: Number(value) / Number(base) / 10 ** (6 - market.baseLotsDecimals),
+      limit: (Number(order.readBigUInt64LE(11)) * market.tickSize * dec) / 1e6,
+      reduceOnly: (order[63] & 0x80) !== 0,
+      mandate: hit[2],
+      agent: hit[1],
+    });
+  });
+  return { fills: found, unread };
 }
 
-export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcApi> | null, venue: Venue | null, rowsOf: (tenant: string) => Rows, home = "") {
+/** The only fill, for a transaction known to hold one. */
+export const fillOf = (tx: Seen, program: string, venue: Venue) => fillsOf(tx, program, venue).fills[0] ?? null;
+
+const PER_TENANT = 20; // mandates one tenant may have watched
+const IN_ALL = 500; // and all of them together
+const PER_PASS = 200; // transactions read in one pass over every mandate, so one busy mandate cannot starve the rest
+const PAGE = 1000; // signatures the network returns at most in one answer
+const GIVE_UP = 20; // passes a transaction may come back empty before it is set aside
+
+export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcApi> | null, venue: Venue | null, rowsOf: (tenant: string) => Rows, home = "", limits: { page?: number; perPass?: number } = {}) {
+  const PAGE_SIZE = limits.page ?? PAGE;
   const list = (tenant: string) => db.prepare("SELECT address FROM mandates WHERE tenant = ?").all(tenant) as { address: string }[];
   // what goes out over HTTP, where a whole number too big for a double is a string
   const plain = (m: ReturnType<typeof read>) => m && Object.fromEntries(Object.entries(m).map(([k, v]) => [k, typeof v === "bigint" ? String(v) : v]));
@@ -46,6 +105,7 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
     const info = await rpc!.getAccountInfo(address(key), { encoding: "base64", commitment: "confirmed" }).send();
     return info.value && info.value.owner === program ? read(Buffer.from(info.value.data[0], "base64")) : null;
   };
+  const empty = new Map<string, number>(); // a signature the network would not return yet
   return {
     program,
     async list(tenant: string) {
@@ -58,32 +118,71 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
       const found = await state(key);
       if (!found) throw new RowError(404, "no mandate of this program at that address");
       if (tenant && found.owner !== tenant && !(tenant === home && found.owner === home)) throw new RowError(403, "that mandate belongs to another wallet");
+      const had = db.prepare("SELECT 1 FROM mandates WHERE tenant = ? AND address = ?").get(tenant, key);
+      if (!had && (list(tenant).length >= PER_TENANT || (db.prepare("SELECT count(*) AS n FROM mandates").get() as { n: number }).n >= IN_ALL)) throw new RowError(409, `at most ${PER_TENANT} mandates can be watched`);
       db.prepare("INSERT OR IGNORE INTO mandates (tenant, address) VALUES (?, ?)").run(tenant, key);
       return plain(found);
     },
     forget(tenant: string, key: string) {
       if (!db.prepare("DELETE FROM mandates WHERE tenant = ? AND address = ?").run(tenant, key).changes) throw new RowError(404, "not watching this mandate");
     },
-    // One pass over every watched mandate: new transactions oldest first, each recorded once by a row id made from its signature.
+    // One pass over every watched mandate: its new transactions oldest first, each order recorded once by an id made from
+    // the signature and the call's place in it. The cursor moves only past what was fully handled.
     async scan() {
       if (!rpc || !venue) return 0;
       let recorded = 0;
+      let budget = limits.perPass ?? PER_PASS;
       for (const { tenant, address: key, until } of db.prepare("SELECT tenant, address, until FROM mandates").all() as { tenant: string; address: string; until: string | null }[]) {
-        const seen = await rpc.getSignaturesForAddress(address(key), { limit: 50, commitment: "confirmed", ...(until && { until: until as Signature }) }).send();
-        for (const s of [...seen].reverse()) {
-          if (s.err) continue;
-          const tx = await rpc.getTransaction(s.signature, { encoding: "base64", commitment: "confirmed", maxSupportedTransactionVersion: 0 }).send();
-          const fill = tx && fillOf(tx.transaction[0], tx.meta?.logMessages ?? [], program, venue);
-          if (!tx || !fill) continue;
-          const at = Number(tx.blockTime);
-          if (rowsOf(tenant).record({
-            id: createHash("sha256").update(s.signature).digest("hex").slice(0, 12),
-            wallet: (await state(key).catch(() => null))?.owner ?? tenant, market: fill.market, side: fill.side, units: String(fill.units), limit: String(fill.limit),
-            notBefore: at, notAfter: at, reduceOnly: fill.reduceOnly, mode: "sign", status: "filled", ran: true, account: key, surface: "agent", mandate: key, savedAt: at * 1000,
-            fill: { price: fill.price, units: fill.units, fee: 0, signature: s.signature, time: at * 1000 },
-          })) recorded++;
+        try {
+          // every signature newer than the cursor, newest first, page by page
+          const news: { signature: Signature; err: unknown }[] = [];
+          for (let before: Signature | undefined; ; ) {
+            const page = await rpc.getSignaturesForAddress(address(key), { limit: PAGE_SIZE, commitment: "confirmed", ...(until && { until: until as Signature }), ...(before && { before }) }).send();
+            news.push(...page);
+            if (page.length < PAGE_SIZE) break;
+            before = page[page.length - 1].signature;
+          }
+          const owner = (await state(key).catch(() => null))?.owner ?? tenant;
+          let done: string | null = null;
+          for (const s of news.reverse()) {
+            if (budget <= 0) break;
+            if (!s.err) {
+              const tx = await rpc.getTransaction(s.signature, { encoding: "base64", commitment: "confirmed", maxSupportedTransactionVersion: 0 }).send();
+              if (!tx) {
+                // not returned yet: ask again next pass, but not for ever
+                const tries = (empty.get(s.signature) ?? 0) + 1;
+                empty.set(s.signature, tries);
+                if (tries < GIVE_UP) break;
+                logEvent(db, tenant, "unread", s.signature.slice(0, 12), "the network never returned a transaction on this mandate");
+              } else {
+                budget--;
+                const { fills, unread } = fillsOf(
+                  {
+                    wire: tx.transaction[0], logs: tx.meta?.logMessages ?? [], loaded: tx.meta?.loadedAddresses,
+                    inner: tx.meta?.innerInstructions as never,
+                  },
+                  program,
+                  venue,
+                );
+                if (unread) logEvent(db, tenant, "unread", s.signature.slice(0, 12), `${unread} order(s) on this mandate could not be read from the logs`);
+                const at = Number(tx.blockTime);
+                for (const fill of fills.filter((f) => f.mandate === key)) {
+                  if (rowsOf(tenant).record({
+                    id: createHash("sha256").update(`${s.signature}:${fill.id}`).digest("hex").slice(0, 12),
+                    wallet: owner, market: fill.market, side: fill.side, units: String(fill.units), limit: String(fill.limit),
+                    notBefore: at, notAfter: at, reduceOnly: fill.reduceOnly, mode: "sign", status: "filled", ran: true, account: key, surface: "agent", mandate: key, savedAt: at * 1000,
+                    fill: { price: fill.price, units: fill.units, fee: 0, signature: s.signature, time: at * 1000 },
+                  })) recorded++;
+                }
+              }
+            }
+            done = s.signature;
+          }
+          if (done) db.prepare("UPDATE mandates SET until = ? WHERE tenant = ? AND address = ?").run(done, tenant, key);
+        } catch (e) {
+          // one mandate's trouble, or one transaction's, must not end the pass for the others
+          console.error(`mandates: ${(e as Error).name}`);
         }
-        if (seen[0]) db.prepare("UPDATE mandates SET until = ? WHERE tenant = ? AND address = ?").run(seen[0].signature, tenant, key);
       }
       return recorded;
     },
