@@ -27,6 +27,7 @@ const LEN: usize = 200 + MAX_MARKETS * RECORD;
 // the Pyth receiver program that owns the push-oracle price accounts
 const PYTH_RECEIVER: Pubkey = solana_program::pubkey!("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
 const PYTH_MAX_AGE: i64 = 60;
+const PYTH_MAX_AHEAD: i64 = 5; // a price stamped later than this is not from the past
 const MAX_MARKETS: usize = 8;
 // the venue's place-market-order instruction: the only thing an agent may send
 const PLACE_MARKET_ORDER: [u8; 8] = [0x5a, 0x76, 0xc0, 0xfc, 0xc0, 0x63, 0x27, 0x91];
@@ -116,7 +117,7 @@ fn oracle_price(feed: &AccountInfo, expected: &Pubkey, now: i64) -> Result<u64, 
         return Err(bad());
     }
     let d = feed.try_borrow_data()?;
-    if d.len() < 101 || d[40] != 1 || i32::from_le_bytes(d[89..93].try_into().unwrap()) != -8 || now.saturating_sub(i64::from_le_bytes(d[93..101].try_into().unwrap())) > PYTH_MAX_AGE {
+    if d.len() < 101 || d[40] != 1 || i32::from_le_bytes(d[89..93].try_into().unwrap()) != -8 || !(-PYTH_MAX_AHEAD..=PYTH_MAX_AGE).contains(&now.saturating_sub(i64::from_le_bytes(d[93..101].try_into().unwrap()))) {
         return Err(bad());
     }
     let (price, conf) = (i64::from_le_bytes(d[73..81].try_into().unwrap()), u64_at(&d, 81));

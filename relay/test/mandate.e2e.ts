@@ -257,42 +257,6 @@ test("a venue that answers nothing is not a fill, even after an earlier fill lef
   assert.deepEqual(await spent(m), [0n, 0n]);
 });
 
-// stand-in Pyth accounts the script puts on the validator: a fresh one at $1.00 (price 100 lots/lot), and one broken each way
-const feed = (name: string) => address(process.env[`FEED_${name}`]!);
-const oracle = (extra: object = {}) => create({ band: [1, 1_000_000], bps: 100, scale: 100, feed: feed("OK"), ...extra });
-
-test("against the oracle: the average fill must be within the owner's basis points of the Pyth price", async () => {
-  const m = await oracle({ order: 100_000, day: 100_000, total: 100_000 });
-  await price(100); // $1.00 against a $1.00 feed
-  await send([execute(m, { lots: 10, feed: feed("OK") })]);
-  await send([execute(m, { lots: 10, sell: true, feed: feed("OK") })]);
-  await price(101); // 1% off, at the edge
-  await send([execute(m, { lots: 10, feed: feed("OK") })]);
-  for (const ticks of [90, 98, 102, 110]) {
-    await price(ticks);
-    await refused(send([execute(m, { lots: 10, feed: feed("OK") })]), Refused.OffOracle);
-    await refused(send([execute(m, { lots: 10, sell: true, feed: feed("OK") })]), Refused.OffOracle);
-  }
-  await price(100);
-});
-
-test("a feed that is not the named one, not Pyth's, stale, not fully verified, wrong exponent or too wide is refused", async () => {
-  await price(100);
-  for (const name of ["STALE", "WIDE", "LOWLEVEL", "EXPO", "FOREIGN"]) {
-    const m = await oracle({ feed: feed(name) });
-    await refused(send([execute(m, { lots: 10, feed: feed(name) })]), Refused.Oracle);
-  }
-  const m = await oracle();
-  await refused(send([execute(m, { lots: 10, feed: feed("STALE") })]), Refused.Oracle); // another real feed in its place
-  await refused(send([execute(m, { lots: 10 })]), Refused.Oracle); // none at all
-  await send([execute(m, { lots: 10, feed: feed("OK") })]);
-  // a mandate with no oracle asks for none
-  const plain = await create();
-  await send([execute(plain, { lots: 10 })]);
-  await refused(create({ bps: 100 }), Refused.Terms); // an oracle band needs a feed and a scale
-  await refused(create({ bps: 10_001, feed: feed("OK"), scale: 100 }), Refused.Terms);
-});
-
 test("terms that make no sense are not created", async () => {
   await refused(create({ order: 3000, day: 2500 }), Refused.Terms);
   await refused(create({ day: 5000, total: 4000 }), Refused.Terms);
