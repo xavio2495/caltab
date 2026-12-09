@@ -221,7 +221,7 @@ function Ending({ back, on }: { back: () => void; on: () => void }) {
   return (
     <div data-page className="fixed inset-0 z-20">
       <Landing />
-      <div className="fixed right-3 bottom-3 flex gap-2">
+      <div className="fixed right-3 bottom-3 flex gap-2 max-md:bottom-24">
         <Button variant="outline" size="icon" aria-label="Previous slide" onClick={back}><ChevronLeft /></Button>
         <Button variant="outline" size="icon" aria-label="Go to the home page" onClick={on}><ChevronRight /></Button>
       </div>

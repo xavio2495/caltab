@@ -226,7 +226,7 @@ export function Orders() {
         <Export what={["orders", "fills"]} />
       </div>
       <Tabs value={only} onValueChange={setOnly}>
-        <TabsList className="h-auto flex-wrap">
+        <TabsList className="max-w-full justify-start overflow-x-auto">
           {sources.map((s) => <TabsTrigger key={s} value={s}>{s}</TabsTrigger>)}
         </TabsList>
       </Tabs>
