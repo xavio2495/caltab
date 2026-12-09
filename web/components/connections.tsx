@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import type { Connection, Kind } from "@/lib/api";
-import { useConnections, useConnector, useSource } from "@/lib/live";
+import { useConnections, useConnector, useSource, useTelegram } from "@/lib/live";
 import { MARKS } from "@/lib/marks";
 import { canSeal, seal } from "@/lib/seal";
 import { TEMPLATE_URL } from "@/lib/site";
@@ -27,9 +27,9 @@ const KINDS: Record<Kind, { ref: string; proof: (code: string) => string }> = {
   notion: { ref: "Page link", proof: (code) => `Add the line "Caltab code ${code}" to the page.` },
 };
 
-type Tool = Kind | "excel" | "ai";
+type Tool = Kind | "excel" | "ai" | "telegram";
 const TOOLS: [Tool, string][] = [["sheet", "Google Sheets"], ["calendar", "Google Calendar"], ["notion", "Notion"], ["excel", "Excel"], ["ai", "Your AI (MCP)"]];
-const SOON: [keyof typeof MARKS, string][] = [["slack", "Slack"], ["jira", "Jira"], ["discord", "Discord"], ["telegram", "Telegram"]];
+const SOON: [keyof typeof MARKS, string][] = [["slack", "Slack"], ["jira", "Jira"], ["discord", "Discord"]];
 const isKind = (tool: Tool): tool is Kind => tool in KINDS;
 
 function Mark({ tool }: { tool: Tool | keyof typeof MARKS }) {
@@ -139,9 +139,47 @@ function Ai() {
   );
 }
 
+function Telegram() {
+  const { source, reload } = useSource();
+  const [url, setUrl] = useState("");
+  const [problem, setProblem] = useState("");
+  // after the code is out, look until the chat has pressed Start
+  const { data, error } = useTelegram(url !== "");
+  const failed = (e: Error) => setProblem(e.message);
+  const connect = () =>
+    source.telegramCode().then((got) => {
+      // only ever a Telegram address
+      if (!got.url.startsWith("https://t.me/")) throw new Error("The service sent something that is not a Telegram link");
+      setUrl(got.url);
+    }).catch(failed);
+  return (
+    <div className="flex flex-col items-start gap-4 text-sm">
+      <p>Hear of orders to sign, fills, misses and watches.</p>
+      {data?.linked ? (
+        <>
+          <p className="text-green">Linked{data.bot ? ` to @${data.bot}` : ""}</p>
+          <Button variant="outline" onClick={() => source.unlinkTelegram().then(() => (setUrl(""), reload("telegram")), failed)}>Unlink</Button>
+        </>
+      ) : url ? (
+        <>
+          <a href={url} target="_blank" rel="noreferrer" className={buttonVariants()}>Open Telegram</a>
+          <p className="text-muted-foreground">Press Start there.</p>
+        </>
+      ) : (
+        <Button onClick={connect}>Connect</Button>
+      )}
+      <Problem of={[error, problem]} />
+    </div>
+  );
+}
+
 export function Connections() {
   const { source, reload } = useSource();
   const [open, setOpen] = useState<Tool | null>(null);
+  const telegram = useTelegram().data;
+  // a card of its own only where this deployment has a bot
+  const tools: [Tool, string][] = telegram?.available ? [...TOOLS, ["telegram", "Telegram"]] : TOOLS;
+  const soon: [keyof typeof MARKS, string][] = telegram?.available ? SOON : [...SOON, ["telegram", "Telegram"]];
   const [problem, setProblem] = useState("");
   const [waiting, setWaiting] = useState(false);
   // while one waits for its code, look again now and then so that it turns to Connected by itself
@@ -152,6 +190,7 @@ export function Connections() {
   const of = (tool: Tool) => (isKind(tool) ? (list?.filter((c) => c.kind === tool) ?? []) : []);
   const badge = (tool: Tool) => {
     const mine = of(tool);
+    if (tool === "telegram" && telegram?.linked) return <Badge variant="secondary" className="text-green">Linked</Badge>;
     if (mine.some((c) => c.status === "error")) return <Badge variant="destructive">Problem</Badge>;
     if (mine.some((c) => c.status === "pending")) return <Badge variant="outline">Waiting for code</Badge>;
     if (mine.length) return <Badge variant="secondary" className="text-green">Connected</Badge>;
@@ -162,7 +201,7 @@ export function Connections() {
     <>
       <Problem of={[error, problem]} />
       <ul data-tour="connections" className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
-        {TOOLS.map(([tool, name]) => (
+        {tools.map(([tool, name]) => (
           <li key={tool}>
             <button onClick={() => setOpen(tool)} className="w-full rounded-3xl text-left outline-none focus-visible:ring-3 focus-visible:ring-blue">
               <Card className="transition-colors hover:bg-muted/50">
@@ -175,7 +214,7 @@ export function Connections() {
             </button>
           </li>
         ))}
-        {SOON.map(([tool, name]) => (
+        {soon.map(([tool, name]) => (
           <li key={tool}>
             <Card className="text-muted-foreground opacity-60">
               <CardContent className={card}>
@@ -192,7 +231,7 @@ export function Connections() {
           {open && (
             <>
               <SheetHeader>
-                <SheetTitle>{TOOLS.find(([tool]) => tool === open)![1]}</SheetTitle>
+                <SheetTitle>{tools.find(([tool]) => tool === open)?.[1]}</SheetTitle>
               </SheetHeader>
               <div className="flex flex-col gap-4 px-4 pb-4">
                 {isKind(open) ? (
@@ -200,7 +239,7 @@ export function Connections() {
                     {of(open).length > 0 && <ul className="flex flex-col gap-4">{of(open).map((c) => <Existing key={c.id} c={c} remove={() => source.disconnect(c.id).then(() => reload("connections"), (e: Error) => setProblem(e.message))} />)}</ul>}
                     <Add key={open} kind={open} />
                   </>
-                ) : open === "excel" ? <Excel /> : <Ai />}
+                ) : open === "excel" ? <Excel /> : open === "ai" ? <Ai /> : <Telegram />}
               </div>
             </>
           )}

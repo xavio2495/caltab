@@ -49,6 +49,7 @@ export type Receipt = Pick<Row, "id" | "market" | "side" | "units" | "status" | 
 };
 /** The public list of recent fills, off unless its owner turns it on. */
 export type Feed = { on: boolean; url: string | null };
+export type Telegram = { available: boolean; linked: boolean; bot: string | null };
 export type Deleted = { removed: number; kept: { id: string; why: string }[] };
 
 export interface CaltabApi {
@@ -70,6 +71,10 @@ export interface CaltabApi {
   receipts(): Promise<Receipt[]>;
   feed(): Promise<Feed>;
   saveFeed(on: boolean): Promise<void>;
+  telegram(): Promise<Telegram>;
+  /** the bot's address with a code that links the chat which presses Start there */
+  telegramCode(): Promise<{ code: string; url: string }>;
+  unlinkTelegram(): Promise<void>;
   events(): Promise<Event[]>;
   connections(): Promise<Connection[]>;
   connect(add: { kind: Kind; ref: string; tokenBox?: string }): Promise<void>;
@@ -117,6 +122,9 @@ const live: CaltabApi = {
   receipts: async () => (await call<{ receipts: Receipt[] }>("/receipts")).receipts,
   feed: () => call("/feed"),
   saveFeed: (on) => done("/feed", "PUT", { on }),
+  telegram: () => call("/telegram"),
+  telegramCode: () => call("/telegram/code", "POST"),
+  unlinkTelegram: () => done("/telegram", "DELETE"),
   overview: () => call("/overview"),
   state: (network) => call(`/state?network=${network}`),
   events: async () => (await call<{ events: Event[] }>("/events")).events,
@@ -186,6 +194,9 @@ function sample(): CaltabApi {
         .map((r) => ({ ...r, memo: `caltab:${r.id}`, tx: null, duty: r.status === "missed" ? { state: "open", payout: 20_000_000, claimable: false } : null, claimLink: null })),
     feed: async () => ({ on: sharing, url: null }),
     saveFeed: async (on) => void (sharing = on),
+    telegram: async () => ({ available: false, linked: false, bot: null }),
+    telegramCode: async () => ({ code: "", url: "" }),
+    unlinkTelegram: async () => {},
     state: async () => {
       const [sol, btc] = [drift(60.4, 1), drift(97_250, 2)];
       return { asOf: Date.now(), markets: { SOL: market(sol, 0.0011), BTC: market(btc, 0.0008), ETH: market(drift(3410, 3), -0.0004) }, account: { positions: [{ market: "SOL", size: 0.1, entry: 60.71, mark: sol, unrealizedPnl: (sol - 60.71) * 0.1, liquidationPrice: null }] } };
