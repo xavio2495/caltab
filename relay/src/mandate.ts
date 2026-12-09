@@ -54,9 +54,16 @@ export async function mandateAddress({ program }: Where, owner: Address, agent: 
 /** The venue trader account of a wallet, the one a mandate trades for. */
 export const traderAccountOf = (venue: Venue, owner: Address) => getPhoenixTraderAddress(owner as never, 0, 0, address(venue.exchange.programId) as never) as Promise<Address>;
 
+/** A Pyth feed id as 32 bytes: 64 hex characters, with or without 0x. Anything else is an error, not a guess. */
+export function feedBytes(feedId: string) {
+  const hex = feedId.replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error("a Pyth feed id is 64 hex characters");
+  return Buffer.from(hex, "hex");
+}
+
 /** The sponsored Pyth price account for a feed id (hex), derived, never taken from anyone. */
 export async function pythAccount(feedId: string): Promise<Address> {
-  return (await getProgramDerivedAddress({ programAddress: PUSH_ORACLE, seeds: [new Uint8Array([0, 0]), Buffer.from(feedId, "hex")] }))[0];
+  return (await getProgramDerivedAddress({ programAddress: PUSH_ORACLE, seeds: [new Uint8Array([0, 0]), feedBytes(feedId)] }))[0];
 }
 
 /** Makes a mandate, or with `parent` a narrower one under it. The owner must also make the mandate the trader account's delegate (`delegate`). */
@@ -67,7 +74,7 @@ export async function make(w: Where, owner: TransactionSigner, t: Terms, parent?
     Buffer.from([parent ? 4 : 0]), u64(t.id), Buffer.from(enc.encode(t.agent)), Buffer.from(enc.encode(address(w.venue.exchange.programId))), Buffer.from(enc.encode(t.traderAccount)),
     u64(t.maxOrder), u64(t.maxDay), u64(t.maxTotal), Buffer.from(new BigInt64Array([BigInt(t.expires)]).buffer),
     Buffer.from([(t.sides.includes("buy") ? 1 : 0) | (t.sides.includes("sell") ? 2 : 0), t.reduceOnly ? 1 : 0]), Buffer.from(new Uint16Array([t.bandBps ?? 0]).buffer),
-    ...t.markets.map((m) => Buffer.concat([Buffer.from(enc.encode(address(market(w.venue, m.symbol).marketPubkey))), u64(m.lowest), u64(m.highest), m.feedId ? Buffer.from(m.feedId, "hex") : Buffer.alloc(32), u64(t.bandBps ? scaleOf(w.venue, m.symbol) : 0)])),
+    ...t.markets.map((m) => Buffer.concat([Buffer.from(enc.encode(address(market(w.venue, m.symbol).marketPubkey))), u64(m.lowest), u64(m.highest), m.feedId ? feedBytes(m.feedId) : Buffer.alloc(32), u64(t.bandBps ? scaleOf(w.venue, m.symbol) : 0)])),
   ]);
   const signing = { address: owner.address, role: AccountRole.WRITABLE_SIGNER, signer: owner };
   const rest = [{ address: mandate, role: AccountRole.WRITABLE }, { address: SYSTEM, role: AccountRole.READONLY }];
@@ -87,8 +94,12 @@ export const delegate = (w: Where, owner: TransactionSigner, mandate: Address, t
 /** Takes the delegation back to the owner. The mandate stays inert until it is delegated to again. */
 export const undelegate = (w: Where, owner: TransactionSigner, traderAccount: Address) => delegate(w, owner, owner.address, traderAccount);
 
-/** Ends a mandate and returns its rent. For a top-level mandate it also takes the delegation back, which closing alone does not. */
-export const close = (w: Where, owner: TransactionSigner, mandate: Address, traderAccount: Address, topLevel = true) => [owned(w, owner, mandate, 3), ...(topLevel ? [undelegate(w, owner, traderAccount)] : [])];
+/**
+ * Ends a mandate and returns its rent. Closing does not touch the venue's delegation. Say `delegated: true` only when this
+ * mandate is the trader account's CURRENT delegate: the delegation is then taken back in the same transaction. Closing an
+ * old mandate after the delegation moved to another must not cut that one off, so the default leaves it alone.
+ */
+export const close = (w: Where, owner: TransactionSigner, mandate: Address, traderAccount: Address, { delegated = false } = {}) => [owned(w, owner, mandate, 3), ...(delegated ? [undelegate(w, owner, traderAccount)] : [])];
 
 export type Order = { symbol: string; side: "buy" | "sell"; units: number; limitUsd: number; reduceOnly?: boolean };
 

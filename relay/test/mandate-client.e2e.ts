@@ -93,7 +93,7 @@ test("close ends the mandate AND takes the delegation back: the agent is refused
   assert.equal(await x.send(x.owner, [await mandate.make(x.w, x.owner, x.terms(1)), mandate.delegate(x.w, x.owner, m, x.actor.traderAccount)]), "");
   const buy = await mandate.order(x.w, x.agent, m, x.actor.traderAccount, { symbol: "SOL", side: "buy", units: 1, limitUsd: 151 });
   assert.equal(await x.send(x.agent, [buy]), "");
-  assert.equal(await x.send(x.owner, await mandate.close(x.w, x.owner, m, x.actor.traderAccount)), "");
+  assert.equal(await x.send(x.owner, await mandate.close(x.w, x.owner, m, x.actor.traderAccount, { delegated: true })), "");
   assert.equal(x.vm.getAccount(m).exists, false);
   // the mandate is gone, and made again under the same id it still cannot trade: the delegation is not its any more
   assert.equal(await x.send(x.owner, [await mandate.make(x.w, x.owner, x.terms(1))]), "");
@@ -103,4 +103,23 @@ test("close ends the mandate AND takes the delegation back: the agent is refused
   // the owner is the position authority again, and can trade on the account itself
   assert.equal(await x.send(x.owner, [await x.context.marketOrderWith(x.actor, "SOL", 0, { kind: "baseUnits", value: 1 }, 151)]), "");
   assert.equal(await x.position(), 200n);
+});
+
+test("closing an old mandate does not cut off the one the delegation moved to", async () => {
+  const x = await world();
+  const [m1, m2] = [await mandate.mandateAddress(x.w, x.owner.address, x.agent.address, 1), await mandate.mandateAddress(x.w, x.owner.address, x.agent.address, 2)];
+  assert.equal(await x.send(x.owner, [await mandate.make(x.w, x.owner, x.terms(1)), mandate.delegate(x.w, x.owner, m1, x.actor.traderAccount)]), "");
+  assert.equal(await x.send(x.owner, [await mandate.make(x.w, x.owner, x.terms(2)), mandate.delegate(x.w, x.owner, m2, x.actor.traderAccount)]), ""); // the delegation moves to the second
+  assert.equal(await x.send(x.owner, await mandate.close(x.w, x.owner, m1, x.actor.traderAccount)), ""); // the first, no longer the delegate
+  const buy = await mandate.order(x.w, x.agent, m2, x.actor.traderAccount, { symbol: "SOL", side: "buy", units: 1, limitUsd: 151 });
+  assert.equal(await x.send(x.agent, [buy]), ""); // the second still trades
+  assert.equal(await x.position(), 100n);
+});
+
+test("a feed id is 64 hex characters, with or without 0x, and nothing else is guessed at", async () => {
+  assert.equal(await mandate.pythAccount(`0x${SOL_FEED}`), await mandate.pythAccount(SOL_FEED));
+  assert.equal(await mandate.pythAccount(SOL_FEED.toUpperCase()), await mandate.pythAccount(SOL_FEED));
+  await assert.rejects(mandate.pythAccount(SOL_FEED.slice(2)), /64 hex/);
+  await assert.rejects(mandate.pythAccount(`${SOL_FEED}00`), /64 hex/);
+  await assert.rejects(mandate.pythAccount(`${SOL_FEED.slice(0, 63)}g`), /64 hex/);
 });
