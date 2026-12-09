@@ -7,6 +7,7 @@ import { link } from "@/components/site";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, type Connection, type Kind } from "@/lib/api";
+import { useLive } from "@/lib/live";
 import { canSeal, seal } from "@/lib/seal";
 import { TEMPLATE_URL } from "@/lib/site";
 import { cn } from "@/lib/utils";
@@ -25,14 +26,14 @@ function Card({ c, remove }: { c: Connection; remove: () => void }) {
       <div className="flex items-center justify-between gap-3">
         <h2 className="font-semibold">{KINDS[c.kind].name}</h2>
         <span className={cn("text-sm", c.status === "active" ? "font-medium text-green" : c.status === "error" ? "text-destructive" : "text-muted-foreground")}>
-          {c.status === "pending" ? "Waiting for your code" : c.status}
+          {c.status === "active" ? "Connected" : c.status === "pending" ? "Waiting for your code" : "Problem"}
         </span>
       </div>
       <p className="mt-1 text-sm break-all text-muted-foreground">{c.ref}</p>
       {c.status === "pending" && <p className="mt-2 text-sm">{KINDS[c.kind].proof(c.code)}</p>}
-      {c.error && <p className="mt-2 text-sm">{c.error}</p>}
+      {c.status !== "active" && c.error && <p className="mt-2 text-sm">{c.error}</p>}
       <p className="mt-3 flex items-center justify-between gap-2 text-sm text-muted-foreground">
-        <span>{c.lastTickAt ? `Last refreshed ${time(c.lastTickAt)}` : ""}</span>
+        <span>{c.status === "active" && c.lastTickAt ? `Last refreshed ${time(c.lastTickAt)}` : c.checkedAt ? `Checked ${time(c.checkedAt)}` : "Not checked yet"}</span>
         <Button variant="ghost" size="sm" onClick={remove}>Disconnect</Button>
       </p>
     </li>
@@ -59,7 +60,7 @@ function Add({ reload }: { reload: () => void }) {
     }
   }
   return (
-    <form onSubmit={add} className={cn(card, "max-w-xl space-y-3")}>
+    <form onSubmit={add} className={cn(card, "space-y-3")}>
       <h2 className="font-semibold">Add a connection</h2>
       <label className="flex flex-col gap-1 text-sm text-muted-foreground">
         What
@@ -101,7 +102,7 @@ function Excel() {
     }
   }
   return (
-    <div className={cn(card, "max-w-xl space-y-3 text-sm")}>
+    <div className={cn(card, "space-y-3 text-sm")}>
       <h2 className="text-base font-semibold">Excel</h2>
       <p className="text-muted-foreground">Add the add-in with <a href="/excel/manifest.xml" className={link}>its manifest</a>, then paste the address and a token into it.</p>
       {made ? (
@@ -119,7 +120,7 @@ function Excel() {
 
 function Connector() {
   return (
-    <div className={cn(card, "max-w-xl space-y-3 text-sm")}>
+    <div className={cn(card, "space-y-3 text-sm")}>
       <h2 className="text-base font-semibold">Your AI</h2>
       <p className="text-muted-foreground">Add this address as a connector in Claude or another assistant that takes MCP connectors. It reads, drafts and watches; you sign.</p>
       <Load read={api.connector}>
@@ -133,22 +134,24 @@ function Connector() {
 
 export function Connections() {
   const [problem, setProblem] = useState("");
+  // refreshed with the rest, so a proven connection turns to Connected by itself
+  const { connections: list, refresh: reload } = useLive();
   return (
-    <div className="space-y-6">
-      <Load read={api.connections}>
-        {(list, reload) => (
+    <div className="space-y-3">
+        {!list ? <p className="text-muted-foreground">Loading…</p> : (
           <>
-            <ul data-tour="connections" className="grid gap-4 md:grid-cols-2">
+            <ul data-tour="connections" className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {list.map((c) => <Card key={c.id} c={c} remove={() => confirm("Disconnect it?") && api.disconnect(c.id).then(reload, (e: Error) => setProblem(e.message))} />)}
               {!list.length && <li className="text-muted-foreground">Nothing connected yet.</li>}
+              <li><Add reload={reload} /></li>
             </ul>
             <p role="alert" className="text-sm text-destructive">{problem}</p>
-            <Add reload={reload} />
           </>
         )}
-      </Load>
-      <Excel />
-      <Connector />
+      <div className="grid items-start gap-3 xl:grid-cols-2">
+        <Excel />
+        <Connector />
+      </div>
     </div>
   );
 }

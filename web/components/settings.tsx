@@ -135,8 +135,8 @@ function Leave() {
 export function SettingsView() {
   const address = useAddress();
   return (
-    <div className="max-w-xl space-y-6">
-      <WalletSignIn />
+    <div className="grid items-start gap-3 xl:grid-cols-2">
+      <div className="xl:col-span-2"><WalletSignIn /></div>
       {(api.sample || address) && (
         <>
           <Load read={api.settings}>{(value, reload) => <Sheet value={value} reload={reload} />}</Load>
@@ -150,7 +150,7 @@ export function SettingsView() {
           <Leave />
         </>
       )}
-      <Button variant="outline" onClick={startTour}>Replay the tour</Button>
+      <Button variant="outline" className="justify-self-start" onClick={startTour}>Replay the tour</Button>
       <p className="text-sm text-muted-foreground">Orders go to devnet only.</p>
     </div>
   );
