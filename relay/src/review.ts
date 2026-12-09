@@ -38,6 +38,8 @@ export async function page(row: Row & { mode?: string }, view: View | null, prob
     ["Not after", utc(row.notAfter), view && utc(view.notAfter)],
     ["Wallet", row.wallet, view?.wallet],
   ];
+  if (row.pyth || view?.pyth)
+    lines.push(["Price guard (Pyth)", row.pyth ? "runs only while the price is within 2% of the limit" : "none", view?.pyth ? `${view.pyth.low.toFixed(4)} to ${view.pyth.high.toFixed(4)} USD` : "none"]);
   if (view?.builder) lines.push(["Builder fee goes to", "Caltab builder code", view.builder]);
   const wallet = walletUrl && !problems.length ? walletUrl : null;
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

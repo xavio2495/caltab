@@ -40,14 +40,14 @@ export async function titles(s: Sheets, relay: Relay, cal: Calendar, wallet: str
     // unchanged words are never read again: "at market" is fixed when first read
     if (seen?.caltabWords === hash) {
       if (slot < 0 && seen.caltabRow) {
-        const change = annotated(e, "REMOVED", ["its row was removed from the Orders tab"]);
+        const change = annotated(e, "REMOVED", ["its row was removed from the Orders tab"], cal.private);
         if (change) changes.push([e.id, change]);
       }
       continue;
     }
     const answer = (tag: string, line: string, row = "") => {
-      const change = annotated(e, tag, [line]);
-      changes.push([e.id, { ...change, extendedProperties: { private: { caltabWords: hash, caltabSays: line, caltabRow: row } } }]);
+      const change = annotated(e, tag, [line], cal.private);
+      changes.push([e.id, { ...change, extendedProperties: { private: { caltabWords: hash, caltabSays: cal.private ? "" : line, caltabRow: row, caltabBy: cal.owner } } }]);
     };
     if (e.recurrence) {
       const lineId = intentId("calendar", e.id);

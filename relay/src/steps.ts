@@ -115,6 +115,7 @@ export async function plan(s: Step, offered: Uint8Array | null = null) {
       for (const [label, key] of [["Market", "market"], ["Side", "side"], ["Units", "units"], ["Limit (USD)", "limit"], ["Reduce only", "reduceOnly"], ["Wallet", "wallet"]] as const)
         lines.push([label, String(s.row[key]), String(view[key])]);
       lines.push(["Not before", utc(s.row.notBefore), utc(view.notBefore)], ["Not after", utc(s.row.notAfter), utc(view.notAfter)]);
+      if (view.pyth) lines.push(["Price guard (Pyth)", "runs only near the limit", `${view.pyth.low.toFixed(4)} to ${view.pyth.high.toFixed(4)} USD`]);
     }
   } else {
     lines.push(["Wallet", s.row.wallet, s.row.wallet], [s.step === "refund" ? "Run-once account" : "Nonce account", "yours, for this row", s.nonceAccount]);

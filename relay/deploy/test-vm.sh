@@ -9,7 +9,7 @@ cat > "$T/bin/gcloud" <<'F'
 a="$*"; a="${a#--project ether8-testnet --quiet }"
 echo "$a" >> "$LOG"
 case "$a" in
-  "run services describe caltab-relay"*format=json) echo '{"spec":{"template":{"spec":{"containers":[{"image":"x/relay:1","env":[{"name":"PUBLIC_URL","value":"https://old.example"}]}]}}}}' ;;
+  "run services describe caltab-relay"*format=json) echo '{"spec":{"template":{"spec":{"containers":[{"image":"x/relay:1","env":[{"name":"PUBLIC_URL","value":"https://old.example"},{"name":"NEW_TOKEN","valueFrom":{"secretKeyRef":{"name":"caltab-new-secret","key":"latest"}}}]}]}}}}' ;;
   *"containers[0].command"*) echo "${REDIRECT:-}" ;;
   *"value(status.url)"*) echo https://old.run.app ;;
   "compute addresses describe"*) echo 203.0.113.5 ;;
@@ -84,6 +84,12 @@ run "${live[@]}" ./vm.sh update x/relay:old
 check "update: the running image is not replaced by itself" "$code/$(count 'compute scp')/$(count 'builds submit')" 1/0/0
 run ./vm.sh rollback
 check "rollback runs the VM's current image on Cloud Run" "$(count 'update caltab-relay .*--command= .*--image=x/relay:old')" 1
+
+run "${live[@]}" ./vm.sh drill
+check "drill only sends the scripts and runs the drill" "$code/$(count 'on-vm.sh drill')/$(count 'swap')/$(count 'wipe')/$(sent)" 0/1/0/0/x/relay:old
+
+run "${live[@]}" ./vm.sh update x/relay:new
+check "update lets the VM read a secret added since it was made" "$(count 'secrets add-iam-policy-binding caltab-new-secret .*relay-vm@')" 1
 
 rm -rf "$T"
 exit $failed

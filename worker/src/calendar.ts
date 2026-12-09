@@ -1,8 +1,14 @@
 // Mirrors order rows into the user's own calendar: the order as the title, "Caltab · status" under
 // it, the private sign link in the body. No attendees, and nothing is ever read back from them.
+import { createHash } from "node:crypto";
 import { api, ApiError } from "./google.ts";
 
 export type Action = { id: string; status: string; link: string; receipt?: string; order?: { side: string; units: number; market: string; limitPrice: number }; notBefore: number; notAfter: number };
+
+/** How recently another setup must have written on a calendar for it to count as serving it. */
+const SERVED_MS = 7 * 86_400_000;
+export const TAKEN = "this calendar looks served by another Caltab setup: someone with access wrote Caltab events here in the last week. If that setup is gone (an old sheet of your own), delete its Caltab events here; moving to a new sheet can be held up for up to 7 days by them";
+export const UNCHECKED = "could not check whether another Caltab setup uses this calendar: using it anyway";
 
 /** Shorter windows are too tight for a calendar reminder. */
 const MIN_WINDOW_MS = 15 * 60_000;
@@ -13,13 +19,30 @@ const SAYS: Record<string, string> = {
 };
 const subtitle = (state: string) => `Caltab · ${SAYS[state] ?? state}`;
 
-export type Calendar = ReturnType<typeof calendar>;
+/** `private`: events carry a code, the status and the signing page's address, never size or price. */
+export type Calendar = ReturnType<typeof calendar> & { private?: boolean };
 
 /** `owner` marks this sheet's events, so two sheets on one calendar leave each other's alone. */
 /** `person` is the only author whose event titles are read as orders; without it none are. */
-export function calendar(calendarId: string, owner: string, call = api, person = "") {
+export function calendar(calendarId: string, owner: string, call = api, person = "", provedAfter = 0) {
   const events = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
   return {
+    owner,
+    /**
+     * Whether another Caltab setup has been writing on this calendar lately. Two would each turn the
+     * same event title into an order and rewrite each other's notes, so one is left alone. `after`: when
+     * the owner proved this calendar to this setup (`provedAfter`): what an earlier setup wrote before then is history.
+     */
+    async taken(now = Date.now()) {
+      const from = Math.max(now - SERVED_MS, provedAfter);
+      const res = await call("GET", `${events}?updatedMin=${encodeURIComponent(new Date(from).toISOString())}&maxResults=250`);
+      return (res.items as any[]).some((e) => {
+        if (e.status === "cancelled" || Date.parse(e.updated) < from) return false;
+        const p = e.extendedProperties?.private ?? {};
+        // a sheet's or page's id: the very first versions marked events with a plain 1
+        return [p.caltab, p.caltabAlert, p.caltabBy].some((by) => typeof by === "string" && /^[A-Za-z0-9_-]{20,}$/.test(by) && by !== owner);
+      });
+    },
     async list() {
       const out: any[] = [];
       let page = "";
@@ -69,6 +92,23 @@ export function calendar(calendarId: string, owner: string, call = api, person =
         throw e;
       }
     },
+    /** A one-off note about someone else's trade: never read as an order, and made once per `key`. */
+    async propose(key: string, now: number, summary: string, description: string) {
+      try {
+        await call("POST", events, {
+          id: `ca3${createHash("sha256").update(key).digest("hex").slice(0, 32)}`,
+          summary,
+          description,
+          start: { dateTime: new Date(now + 60_000).toISOString() },
+          end: { dateTime: new Date(now + 16 * 60_000).toISOString() },
+          reminders: { useDefault: true },
+          transparency: "transparent",
+          extendedProperties: { private: { caltabAlert: owner } },
+        });
+      } catch (e) {
+        if ((e as ApiError).status !== 409) throw e;
+      }
+    },
     change: (id: string, body: object) => call("PATCH", `${events}/${id}`, body),
     /** A one-off "something fired" event, starting now so the calendar's default notification rings. */
     async alert(key: string, now: number, link: string) {
@@ -92,13 +132,13 @@ export function calendar(calendarId: string, owner: string, call = api, person =
 
 const eventId = (id: string) => `ca1${id}`;
 
-const eventFor = (a: Action) => ({
+const eventFor = (a: Action, hide = false) => ({
   id: eventId(a.id),
   status: "confirmed",
-  summary: a.order ? `${a.order.side === "buy" ? "Buy" : "Sell"} ${a.order.units} ${a.order.market} at ${a.order.limitPrice} or better` : `Caltab order ${a.id.slice(0, 4)}`,
+  summary: a.order && !hide ? `${a.order.side === "buy" ? "Buy" : "Sell"} ${a.order.units} ${a.order.market} at ${a.order.limitPrice} or better` : `Caltab order ${a.id.slice(0, 4)}`,
   location: subtitle(a.status),
-  // links only: the explorer page of the run is added once there is one
-  description: a.receipt ? `${a.link}\n${a.receipt}` : a.link,
+  // links only: the explorer page of the run is added once there is one (it shows the trade)
+  description: a.receipt && !hide ? `${a.link}\n${a.receipt}` : a.link,
   start: { dateTime: new Date(a.notBefore).toISOString() },
   end: { dateTime: new Date(a.notAfter).toISOString() },
   // reminders are per person, so the user's own calendar defaults apply
@@ -119,7 +159,7 @@ export async function mirror(cal: Calendar, actions: Action[], keep: string[] = 
   for (const id of keep) existing.delete(eventId(id));
   for (const a of actions) {
     if (a.notAfter - a.notBefore < MIN_WINDOW_MS) continue;
-    const event = eventFor(a);
+    const event = eventFor(a, cal.private);
     const old = existing.get(event.id);
     existing.delete(event.id);
     if (!old || !same(event, old)) await cal.put(event);
@@ -142,8 +182,12 @@ const MARK = "\n— Caltab —\n";
 
 export const words = (title = "") => title.replace(/^\[[A-Z ]+\] /, "");
 
-/** The person's own event: their title stays, the status goes under it, our lines under their text. */
-export function annotated(e: Written, state: string, lines: string[]) {
+/**
+ * The person's own event: their title stays, the status goes under it, our lines under their text.
+ * With `hide`, of our lines only an order's signing page is kept.
+ */
+export function annotated(e: Written, state: string, all: string[], hide = false) {
+  const lines = hide ? all.filter((l) => /^https?:\/\/\S+\/r\//.test(l)) : all;
   const [theirs] = (e.description ?? "").split(MARK.trim());
   const summary = words(e.summary);
   // a place they typed themselves is kept after ours

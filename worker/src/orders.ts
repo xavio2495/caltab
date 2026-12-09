@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { LAYOUT as L } from "../template/template.ts";
 import { annotated, mirror, type Calendar } from "./calendar.ts";
 import type { Cell, Sheets } from "./google.ts";
-import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay } from "./orders-core.ts";
+import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, GUARDED, NO_GUARD } from "./orders-core.ts";
 
 export { RAN, safeLink, type Relay } from "./orders-core.ts";
 
@@ -41,9 +41,12 @@ export function parse(r: Cell[], wallet: string): OrderBody | string {
   if (how !== "sign" && how !== "presigned" && how !== "tap") return "mode must be sign, presigned or tap (quick button)";
   const capped = typeof cap === "number" && cap > 0;
   if (cap !== undefined && cap !== "" && !capped) return "cap must be a number above 0, or empty";
+  // column U: a guard asked for and not possible is said, never quietly left out
+  const guard = ["yes", "true"].includes(String(r[20] ?? "").trim().toLowerCase());
+  if (guard && (how === "sign" || !GUARDED.includes(String(market)))) return NO_GUARD;
   return {
     wallet, market: String(market), side, units, limitPrice, notBefore: ms(from), notAfter: ms(to), mode: how,
-    reduceOnly: reduceOnly === true, ...(capped ? { maxUnits: cap } : {}),
+    reduceOnly: reduceOnly === true, ...(capped ? { maxUnits: cap } : {}), ...(guard ? { pyth: true } : {}),
   };
 }
 
@@ -133,6 +136,8 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   await s.set([[L.known, [[JSON.stringify(known)]]], [L.held, [[kept.join("; ")]]]]);
   if (await moved(Array.from({ length: rows.length }, (_, i) => ids[i] ?? ""))) return;
   await s.set([[L.orderStates, out], [L.estimates, estimates],
+    // a slot whose order was removed forgets its guard; one typed ahead in an empty slot stays
+    ...rows.flatMap((r, i) => (!ids[i] && r[0] && r[20] ? [[`Orders!U${i + 2}`, [[""]]] as Write] : [])),
     // a slot with no order forgets which recurring line filled it
     [L.orderLines, ids.map((id, i) => [id ? (rows[i]?.[19] ?? "") : ""])]]);
 
@@ -146,7 +151,7 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
   const written = (await cal.written?.(Date.now() - 86_400_000)) ?? [];
   for (const a of actions) {
     const event = written.find((e) => e.id === from.get(a.id));
-    const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
+    const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""], cal.private);
     if (change) await cal.change(event!.id, change);
   }
 }
@@ -168,10 +173,10 @@ export async function placeHedges(s: Sheets, markets: any, now: number) {
     const buy = units > 0;
     const limit = (buy ? Math.ceil : Math.floor)((avgFill * (buy ? 1.01 : 0.99)) / m.tickSizeUsd) * m.tickSizeUsd;
     // the whole row, so a reused slot keeps no id, status or line of the order before it
-    await s.set([[`Orders!A${free + 2}:T${free + 2}`, [[
+    await s.set([[`Orders!A${free + 2}:U${free + 2}`, [[
       "", String(drivers[i][5]), buy ? "buy" : "sell", Math.abs(units), Number(limit.toFixed(8)),
       serial(now + 5 * 60_000), serial(now + 65 * 60_000), "sign", false, Math.abs(units),
-      ...Array<string>(10).fill(""),
+      ...Array<string>(11).fill(""),
     ]]]]);
     free++;
   }

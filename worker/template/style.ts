@@ -124,9 +124,9 @@ const TABS: Record<string, Tab> = {
     formats: [["H", "usd"], ["I", "units"], ["K", "units"], ["L:N", "usd"]], lists: [["C", ["binary", "continuous"]]], checks: [["P", 50]], written: ["H:O"],
   },
   Orders: { group: "orders",
-    header: [0], frozen: [1, 2], widths: [100, 70, 60, 80, 80, 130, 130, 90, 70, 70, 110, 240, 220, 80, 70, 50, 220, 130, 90, 120],
+    header: [0], frozen: [1, 2], widths: [100, 70, 60, 80, 80, 130, 130, 90, 70, 70, 110, 240, 220, 80, 70, 50, 220, 130, 90, 120, 90],
     formats: [["D", "units"], ["E", "usd"], ["F:G", "time"], ["J", "units"], ["N", "usd"], ["O", "units"], ["P", "usd"], ["R", "time"], ["S", "pct"]],
-    lists: [["C", SIDE], ["H", ORDER_MODE]], checks: [["I", 100]], written: ["A", "K:T"],
+    lists: [["C", SIDE], ["H", ORDER_MODE], ["U", ["yes"]]], checks: [["I", 100]], written: ["A", "K:T"],
   },
   Intents: { group: "orders", header: [0], frozen: [1, 0], widths: [420, 520, 130, 70, 110], checks: [["D", 50]], written: ["B:C", "E"] },
   Recurring: { group: "orders",
@@ -211,12 +211,13 @@ export function styleRequests(found: any[]): unknown[] {
 
   const settings = ids.get("Settings");
   if (settings !== undefined) {
-    cell(grid("Settings", 0, 6, 0), { backgroundColor: rgb(GROUPS.settings[0]), textFormat: { foregroundColor: WHITE, bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
+    cell(grid("Settings", 0, 8, 0), { backgroundColor: rgb(GROUPS.settings[0]), textFormat: { foregroundColor: WHITE, bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
     // the cells the owner types into
-    cell(grid("Settings", 0, 6, 1), { backgroundColor: rgb("#fefce8"), textFormat: { bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
+    cell(grid("Settings", 0, 8, 1), { backgroundColor: rgb("#fefce8"), textFormat: { bold: true } }, "userEnteredFormat(backgroundColor,textFormat)");
     out.push({ setDataValidation: { range: grid("Settings", 1, 1, 1), rule: { condition: { type: "BOOLEAN" } } } });
     // not a checkbox: an empty one would look unticked while the dashboard says yes
     out.push({ setDataValidation: { range: grid("Settings", 4, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: [{ userEnteredValue: "yes" }, { userEnteredValue: "no" }] }, strict: false, showCustomUi: true } } });
+    out.push({ setDataValidation: { range: grid("Settings", 6, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: [{ userEnteredValue: "yes" }, { userEnteredValue: "no" }] }, strict: false, showCustomUi: true } } });
     out.push({ setDataValidation: { range: grid("Settings", 2, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: [{ userEnteredValue: "testnet" }, { userEnteredValue: "mainnet" }] }, strict: true, showCustomUi: true } } });
     out.push({ setDataValidation: { range: grid("Settings", 5, 1, 1), rule: { condition: { type: "ONE_OF_LIST", values: Object.keys(TEMPLATES).map((v) => ({ userEnteredValue: v })) }, strict: false, showCustomUi: true } } });
   }

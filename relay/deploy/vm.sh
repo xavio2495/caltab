@@ -8,6 +8,7 @@
 #   ./vm.sh update [image]  a new relay on the live VM; without an image, HEAD is built and pushed
 #   ./vm.sh rollback   back to Cloud Run
 #   ./vm.sh status
+#   ./vm.sh drill      on the VM: restore the backup into a throwaway container and count what is in it
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -60,6 +61,14 @@ send_files() {
   rm -rf "$tmp"
 }
 
+# the VM reads each of the relay's secrets itself, so one added since it was made must be granted too
+grant_secrets() {
+  local s
+  for s in $(python3 env.py spec <<<"$(service_json)" | awk -F'\t' '$2=="secret"{split($3,a,":"); print a[1]}' | sort -u); do
+    g secrets add-iam-policy-binding "$s" --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor >/dev/null
+  done
+}
+
 create() {
   say "APIs and the VM's own identity"
   g services enable compute.googleapis.com iap.googleapis.com
@@ -67,11 +76,7 @@ create() {
   for _ in $(seq 30); do have iam service-accounts describe "$SA" && break; sleep 2; done
 
   say "What it may reach: the relay's secrets, the row bucket, the keeper, the images"
-  local secrets
-  secrets=$(python3 env.py spec <<<"$(service_json)" | awk -F'\t' '$2=="secret"{split($3,a,":"); print a[1]}' | sort -u)
-  for s in $secrets; do
-    g secrets add-iam-policy-binding "$s" --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor >/dev/null
-  done
+  grant_secrets
   g storage buckets add-iam-policy-binding "gs://$BUCKET" --member "serviceAccount:$SA" --role roles/storage.objectAdmin >/dev/null
   g run services add-iam-policy-binding "$KEEPER" --region "$REGION" --member "serviceAccount:$SA" --role roles/run.invoker >/dev/null
   g artifacts repositories add-iam-policy-binding caltab --location "$REGION" --member "serviceAccount:$SA" --role roles/artifactregistry.reader >/dev/null
@@ -221,6 +226,7 @@ update() {
   public=$(on_vm "awk -F'\t' '\$1 == \"PUBLIC_URL\" { print \$3 }' caltab/spec")
   PUBLIC_URL=${PUBLIC_URL:-$public}
 
+  grant_secrets
   say "Fetching $image on the VM while the old relay keeps running"
   IMAGE=$image send_files
   if ! on_vm 'sudo ~/caltab/on-vm.sh prepare'; then
@@ -250,5 +256,7 @@ status() {
 case "${1:-}" in
   create | cutover | point | rollback | status) "$1" ;;
   update) update "${2:-}" ;;
-  *) sed -n '2,12p' "$0"; exit 1 ;;
+  # the VM's copy of the script may be older, so it is sent again; nothing running is changed
+  drill) IMAGE=$(vm_image) PUBLIC_URL=$(on_vm "awk -F'\t' '\$1 == \"PUBLIC_URL\" { print \$3 }' caltab/spec") send_files && on_vm 'sudo ~/caltab/on-vm.sh drill' ;;
+  *) sed -n '2,13p' "$0"; exit 1 ;;
 esac

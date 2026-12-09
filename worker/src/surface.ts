@@ -34,10 +34,16 @@ export type ModelCell = {
 export type Prefs = { positions: "testnet" | "mainnet"; shareModelValues: boolean };
 
 export type Settings = {
+  /** settings left out because someone else last edited them, as the owner's words were not proved */
+  skipped?: string[];
   /** public addresses; orders are for the first */
   wallets: string[];
   /** which network positions are shown from; orders are always testnet */
   positions: "testnet" | "mainnet";
+  /** a leader's fill feed to follow */
+  follow?: string;
+  /** calendar events then carry no size or price */
+  privateCalendar?: boolean;
   /** "Share model values with my AI": off unless the owner turns it on */
   shareValues?: boolean;
 };
@@ -128,6 +134,8 @@ export type RecurringLine = {
   mode: string;
   cap?: number;
   on: boolean;
+  /** pre-signed orders run only while Pyth's price is near the limit */
+  guard?: boolean;
 };
 
 /** A condition to be told about. For "time", value is Unix milliseconds. */
@@ -152,6 +160,11 @@ export interface Surface {
   /** shown in order rows as where they came from */
   name: string;
   settings(): Promise<Settings>;
+  /**
+   * Whether this setup may serve the surface now. Two setups on one page would each answer every line, so
+   * one that finds another's recent claim steps aside, after saying so on the surface. Without it: always.
+   */
+  lease?(now: number): Promise<boolean>;
   model(): Promise<ModelCell[]>;
   /** Only the owner's words: the item was made by the owner, and written by the owner or unchanged since its mark. */
   intents(): Promise<Intent[]>;

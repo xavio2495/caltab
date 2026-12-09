@@ -17,6 +17,8 @@ import { watches } from "./watches.ts";
 import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 import { share } from "./share.ts";
+import { TAKEN, UNCHECKED } from "./calendar.ts";
+import { follow } from "./follow.ts";
 import { policyTab } from "./policy.ts";
 import type { HedgeResult, Prefs } from "./surface.ts";
 
@@ -119,7 +121,16 @@ function shares(cell: Cell | undefined, prefs?: Prefs) {
 export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null, hideLinks = false, sheetUrl = "", pages: Notion | null = null, surface = "sheet", prefs?: Prefs) {
   s = oneTick(s);
   const restored = await restore(s);
-  const [walletCell, runCell, rows, from, sharing, chosen] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template]);
+  const [walletCell, runCell, rows, from, sharing, chosen, hidden, leader] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template, L.privateCalendar, L.follow]);
+  // a calendar another setup writes on is left alone, and the sheet says so
+  let calendarNote = "";
+  if (cal) {
+    // a check that fails does not stop the calendar, and the sheet says it was not made
+    const taken = await cal.taken?.().catch(() => undefined);
+    if (taken) [cal, calendarNote] = [null, TAKEN];
+    else if (taken === undefined && cal.taken) calendarNote = UNCHECKED;
+  }
+  if (cal && ["yes", "true"].includes(String(hidden?.[0]?.[0] ?? "").trim().toLowerCase())) cal = { ...cal, private: true };
   if (chosen[0]?.[0]) await loadTemplate(s, String(chosen[0][0]));
   // say which drivers an interrupted run had left changed
   const notes: Write[] = rows.flatMap((r, i) => {
@@ -157,6 +168,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   const writes: Write[] = [
     [L.meta, [[serial(state.asOf)]]],
     [L.network, [[network]]],
+    [L.calendarNote, [[calendarNote]]],
     [L.shareInUse, [[shares(sharing[0]?.[0], prefs) ? "in use: shared" : "in use: not shared"]]],
     [L.markets, block(markets.slice(0, 300), 300, 8)],
     [L.positions, block(positions.slice(0, 100), 100, 10)],
@@ -209,5 +221,11 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   await audit(s, relay, state.markets);
   await odds(s, relay);
   await watches(s, relay, cal, state, positions, sheetUrl, Date.now());
+  const followed = String(leader?.[0]?.[0] ?? "").trim();
+  if (followed) {
+    // a feed that is down or wrong says so beside its address, and holds nothing else up
+    const said = cal ? await follow(cal, followed, Date.now()).then(() => "following", (e) => (e as Error).message) : "following needs a calendar";
+    await s.set([[L.followNote, [[said]]]]);
+  }
   return nextLine;
 }

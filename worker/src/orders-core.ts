@@ -6,7 +6,13 @@ import type { ApiError } from "./google.ts";
 export type Relay = (path: string, method?: string, body?: unknown) => Promise<any>;
 
 /** The order as the relay takes it. Times are Unix milliseconds. */
+/** Markets the relay has a Pyth price feed for. */
+export const GUARDED = ["SOL", "BTC", "ETH"];
+export const NO_GUARD = `the price guard is for presigned or tap orders in ${GUARDED.join(", ")}`;
+
 export type OrderBody = {
+  /** run only while Pyth's price is near the limit */
+  pyth?: boolean;
   wallet: string;
   market: string;
   side: "buy" | "sell";

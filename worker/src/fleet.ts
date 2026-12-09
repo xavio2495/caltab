@@ -2,7 +2,7 @@
 // while it carries its one-time code, and nothing is written to it before the code matches.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, constants, privateDecrypt } from "node:crypto";
-import { calendar, type Calendar } from "./calendar.ts";
+import { calendar, TAKEN, type Calendar } from "./calendar.ts";
 import { api, oneTick, sheets, type Sheets } from "./google.ts";
 import { idScope } from "./intents.ts";
 import { client, type Call } from "./notion.ts";
@@ -43,7 +43,7 @@ export type Deps = {
   relayFor(tenant: string): Relay;
   sheets(ref: string): Sheets;
   /** `owner` is who proved the calendar, the only person whose event titles are read as orders */
-  calendar(ref: string, key: string, owner: string): Calendar;
+  calendar(ref: string, key: string, owner: string, provedAfter: number): Calendar;
   events(calendarId: string, query: string): Promise<any[]>;
   notion(connection: Connection): Call;
   /** runs one proven sheet, or one proven Notion page */
@@ -53,6 +53,9 @@ export type Deps = {
 };
 
 const line = (code: string) => `Caltab code ${code}`;
+
+/** When each calendar's proof event was made: markers of other setups from before it are history. */
+const provedAt = new Map<string, number>();
 
 /** Who proved it ("" for a sheet, where editing it is the proof). Throws NotProven. */
 async function prove(d: Deps, c: Connection): Promise<string> {
@@ -68,6 +71,7 @@ async function prove(d: Deps, c: Connection): Promise<string> {
       (e) => e.summary?.trim() === line(c.code) && e.status !== "cancelled" && e.organizer?.self === true && !e.attendees?.length && e.creator?.email,
     );
     if (!found) throw new NotProven(`create an event titled "${line(c.code)}" in this calendar`);
+    provedAt.set(c.id, Date.parse(found.created ?? "") || 0);
     return found.creator.email;
   }
   const call = d.notion(c);
@@ -131,7 +135,9 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
         console.error(`connection ${c.id}: ${e instanceof NotProven ? "not proven" : ((e as any)?.status ?? "failed")}`);
       }
     };
-    for (const c of list) await attempt(c, async () => void proven.set(c, await prove(d, c)));
+    // the proof's read counts against the minute's allowance too
+    const proving = { ...d, sheets: (ref: string) => counted(d.sheets(ref)) };
+    for (const c of list) await attempt(c, async () => void proven.set(c, await prove(proving, c)));
 
     // the relay refuses a second owner of the same thing, who is then not served
     const claimed: [Connection, string][] = [];
@@ -147,7 +153,12 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
     // one calendar serves one workspace, the first: two would remove each other's events
     for (const [i, [c, owner]] of workspaces.entries())
       await attempt(c, async () => {
-        const events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
+        let events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1], provedAt.get(cal![0].id) ?? 0) : null;
+        // another setup on this calendar: it is not used, and the dashboard says so
+        if (events && (await events.taken?.().catch(() => false))) {
+          errors.set(cal![0], TAKEN);
+          events = null;
+        }
         // each order says which connection it came through
         const through: Relay = (path, method, body) => relay(path, method, method === "PUT" && path.startsWith("/v1/rows/") ? { ...(body as object), connection: c.id } : body);
         if (c.kind === "sheet") await d.runSheet(snapshot(oneTick(counted(d.sheets(c.ref)))), through, events, c.ref);
@@ -244,7 +255,7 @@ export function realDeps(relayUrl: string, token: string, boxKey: string): Deps 
     registry: relayClient(relayUrl, token),
     relayFor: (tenant) => relayClient(relayUrl, token, { "x-tenant": tenant }),
     sheets,
-    calendar: (ref, key, owner) => calendar(ref, key, undefined, owner),
+    calendar: (ref, key, owner, after) => calendar(ref, key, undefined, owner, after),
     events: async (id, q) =>
       (await api("GET", `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(id)}/events?q=${encodeURIComponent(q)}&singleEvents=true&maxResults=20`)).items,
     notion: notionCall,

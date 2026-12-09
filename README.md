@@ -20,18 +20,18 @@ Your model sizes the hedge, a dated row or a plain sentence becomes the order, y
 [![Node 24](https://img.shields.io/badge/Node-24-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white)](#reproduce-locally)
 [![Solana Foundation · Perps and Prediction Markets](https://img.shields.io/badge/Solana_Foundation-Perps_and_Prediction_Markets-9945FF?style=flat-square&logo=solana&logoColor=white)](#built-with)
 
-**[Why](#why-it-matters)** · **[Use it hosted](#use-it-hosted)** · **[Try it](#try-it)** · **[How it works](#how-it-works)** · **[Feature → code → test](#feature--code--test)** · **[Proof](#proof-on-testnet)** · **[Reproduce](#reproduce-locally)** · **[Deployments](#deployments)**
+**[Why](#why-it-matters)** · **[Pitch](https://caltab.xavio.dev/pitch)** · **[Use it hosted](#use-it-hosted)** · **[Try it](#try-it)** · **[How it works](#how-it-works)** · **[Feature → code → test](#feature--code--test)** · **[Proof](#proof-on-testnet)** · **[Reproduce](#reproduce-locally)** · **[Deployments](#deployments)**
 
 </div>
 
-<!-- DEMO VIDEO: the user adds the link or embed here. -->
-**Demo video:** *to be added.*
+**Demo and pitch deck:** https://caltab.xavio.dev/pitch
 
 | | |
 |---|---|
 | **Hackathon** | Solana Foundation · Perps and Prediction Markets |
 | **Network** | Solana devnet; Phoenix public market data |
 | **Live site** | https://caltab.xavio.dev |
+| **Demo and pitch** | https://caltab.xavio.dev/pitch |
 | **Use it hosted** | https://caltab.xavio.dev/app, signed in with your Solana wallet ([Use it hosted](#use-it-hosted)) |
 | **MCP connector** | https://caltab-mcp-msko3cnatq-el.a.run.app/mcp ([for AI agents](#for-ai-agents)) |
 | **Or self-host** | the same containers, no caps ([Self-host](#self-host)) |
@@ -58,6 +58,8 @@ Your model sizes the hedge, a dated row or a plain sentence becomes the order, y
 - **An event is an order:** title it `Sell 2 SOL at 58.6` at the time you want to trade.
 - **The event answers back:** the readback, the status and the sign link appear on the same event, which turns FILLED, MISSED or CANCELLED.
 - **Rolls and rebalances:** a daily or weekly event becomes a recurring order. Accept, Decline and Maybe move nothing.
+- **Private calendar:** turn it on and events show only `Caltab order <code>`, the status and the signing link, with no size or price.
+- **Copy trading:** paste a leader's fill feed and each new fill arrives as a suggestion on your calendar. It orders nothing: you write and sign your own order.
 
 <a name="where-notion"></a>
 
@@ -76,6 +78,12 @@ Your model sizes the hedge, a dated row or a plain sentence becomes the order, y
 
 - **The only key:** sign at the time through Solana Pay, or sign one exact order ahead that runs only in its window.
 - **On time, or you are paid:** a bonded keeper must land a pre-signed order in its window, or its bond pays you.
+- **Pyth price guard:** a pre-signed or tap order on SOL, BTC or ETH can also require the Pyth price to sit near its limit when the window opens.
+
+### Coming soon
+
+- **Telegram notifications** for orders to sign, fills, misses and watches.
+- **Agent mandates:** a Solana program in which a PDA holds an AI agent's capped, expiring and revocable allowance.
 
 ## Why it matters
 
@@ -113,14 +121,15 @@ Around this, Caltab adds:
 - **An MCP server.** Your AI reads risk, quotes the book, keeps watches and drafts orders inside caps. It never holds a key.
 - **Bonded keepers.** A duty program on chain records whether a keeper landed your pre-signed order in its window; if not, you claim a fixed payout from its bond pool.
 - **Treasury limits.** Per-market and per-day notional limits, applied to orders from every source and shown beside today's use.
-- **Proof.** Rows and events turn FILLED, MISSED or CANCELLED, and an Audit tab compares each fill on chain with its row.
+- **Proof.** Rows and events turn FILLED, MISSED or CANCELLED, an Audit tab compares each fill on chain with its row, and receipts in the dashboard carry each fill and any bond claim.
+- **Copy trading.** A leader may publish a feed of recent fills; a follower sees each one as a calendar suggestion and signs their own order.
 
 ## Use it hosted
 
-Hosted Caltab runs the same open-source worker, relay and MCP server for you, on Solana devnet. Nothing to install.
+Hosted Caltab runs the same open-source worker, relay and MCP server for you, on Solana devnet. Nothing to install: one account runs Sheets, Calendar and Notion together, and every link it hands out (calendar feed, quick-trade page, signing pages, fill feeds) is on caltab.xavio.dev. Signed out, the dashboard shows demo data.
 
 1. **Sign in.** Open https://caltab.xavio.dev/app and sign in with a Solana wallet (Phantom, Solflare or any Wallet Standard wallet). You sign a short message, never a transaction.
-2. **Connect your tools** under Connections. Each connection is proven with a one-time code from the dashboard:
+2. **Connect your tools** under Connections. Each tool's card opens a short dialog, and each connection is proven with a one-time code from the dashboard:
 
 | Tool | Share with Caltab | Prove it is yours |
 |---|---|---|
@@ -132,9 +141,9 @@ Hosted Caltab runs the same open-source worker, relay and MCP server for you, on
 
 3. **Wait a minute.** The worker checks the code, then sets up every tab or database and starts refreshing your markets.
 4. **Trade from your tools.** Type an order, title an event, write a Notion line or place a hedge; open its link and sign in your wallet.
-5. **Manage it** in the dashboard: Limits, Quick trades, Watches, Orders and logs, Settings, and revoking your AI's access.
+5. **Manage it** in the dashboard: Overview, Markets, Connections, Orders (with receipts and the bond claim), Quick trades, Limits, Watches and Settings. Export orders, fills and positions as CSV or JSON, revoke your AI's access, or turn on a public fill feed for followers.
 
-Hosted accounts have per-user limits (100 orders a day, 50 open, 20 watches, 5 connections), and bonded-keeper orders are on an allowlist. Google tools refresh every minute while orders are open and every 5 minutes otherwise. [Self-host](#self-host) runs the same containers without these limits.
+Hosted accounts have per-user limits (100 orders a day, 50 open, 20 watches, 5 connections). Bonded orders run on the operator's account today and open to hosted accounts next. Google tools refresh every minute while orders are open and every 5 minutes otherwise. [Self-host](#self-host) runs the same containers without these limits.
 
 ### For AI agents
 
@@ -237,6 +246,20 @@ Share one page with a Notion integration. Caltab creates Settings, Model, Market
 ### Excel
 
 Sideload [`excel/manifest.xml`](excel/manifest.xml), enter the relay address and token in the pane, "Connect this workbook", "Create tabs". Functions: `=CALTAB.PERP_PRICE`, `PERP_QUOTE`, `FUNDING`, `POSITIONS`, `LIQ_DISTANCE`, `HEDGE`, `PM`.
+
+### Copy trading
+
+1. **The leader** turns on the public fill feed in the dashboard's Settings. It is off by default and can be turned off again; followers can find the leader's wallet on chain.
+2. **The follower** pastes the feed address in the sheet's Settings B8 or in Notion's "Follow feed" setting.
+3. **Each new fill** becomes a suggestion event in the follower's calendar. It orders nothing; the follower writes and signs their own order.
+
+### Private calendar
+
+Write `yes` in the sheet's Settings B7 or Notion's "Private calendar" setting. Events then carry only `Caltab order <code>`, the status and the signing link.
+
+### Pyth price guard
+
+Write `yes` in column U of an Orders row, or tick "Guard" on a Notion Recurring line, for a pre-signed or tap order on SOL, BTC or ETH. Lighthouse then checks, in the same transaction, that the Pyth price is within 2% of the limit, that its confidence is at most 1%, and that it is fresh at the window start. The relay sends the order only when it passes a simulation, and the review page and receipt show the guard.
 
 ## How it works
 
@@ -494,7 +517,7 @@ sequenceDiagram
     U->>G: code in the Caltab code tab, an event title or a Notion line
     H->>G: verify the code, then set up tabs or databases
     H->>G: sync every minute while orders are open
-    U->>P: limits, quick trades, watches, orders and logs
+    U->>P: limits, quick trades, watches, orders, receipts and exports
     Note over H: no key here either: every order waits for your wallet
 ```
 
@@ -509,9 +532,11 @@ sequenceDiagram
 | Keeper | its own key for fees and its bond | lands only the order you signed |
 | Your wallet | your only key | yes |
 
+Around the keys, every relay answer carries strict security headers, each address has its own rate limit, and the hosted worker fetches a followed feed only from a public address, up to 100 kB and without redirects.
+
 ## Feature → code → test
 
-Code and test links are pinned to commit [`6c3501d`](https://github.com/xavio2495/caltab/tree/6c3501d7a19449eb17e31c96a7a59f01eba89d0f). Test names are quoted test titles.
+Code and test links are pinned to commit [`6c3501d`](https://github.com/xavio2495/caltab/tree/6c3501d7a19449eb17e31c96a7a59f01eba89d0f), and the rows added since to [`08c3a05`](https://github.com/xavio2495/caltab/tree/08c3a0588a357598ab372f7625148c156df52999). Test names are quoted test titles.
 
 | Feature | Code | Test |
 |---|---|---|
@@ -532,6 +557,10 @@ Code and test links are pinned to commit [`6c3501d`](https://github.com/xavio249
 | Treasury limits | [relay/src/policy.ts](https://github.com/xavio2495/caltab/blob/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/relay/src/policy.ts), [worker/src/policy.ts](https://github.com/xavio2495/caltab/blob/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/worker/src/policy.ts) | [policy.test.ts](https://github.com/xavio2495/caltab/blob/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/worker/test/policy.test.ts): "a refusal over the policy shows the relay's rule and what is left in the order's row", "what is left of a market never exceeds what is left over all markets" |
 | One relay, many owners | [rows.ts](https://github.com/xavio2495/caltab/blob/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/relay/src/rows.ts), [db.ts](https://github.com/xavio2495/caltab/blob/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/relay/src/db.ts) | [tenants.test.ts](https://github.com/xavio2495/caltab/blob/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/relay/test/tenants.test.ts): "one tenant can neither see nor change another's anything, on any route" |
 | Excel add-in | [excel/src/](https://github.com/xavio2495/caltab/tree/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/excel/src) | [excel/test/](https://github.com/xavio2495/caltab/tree/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/excel/test), on a simulated workbook |
+| Copy trading: a fill feed becomes calendar suggestions | [follow.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/src/follow.ts), [public-get.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/src/public-get.ts) | [follow.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/test/follow.test.ts): "a leader's fresh fill becomes one event that orders nothing and is never read as an order", "only a fill feed on a named https host is ever fetched"; [export.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/test/export.test.ts): "the fills feed is off until turned on, says only what traded, and its address can be retired" |
+| Private calendar | [calendar.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/src/calendar.ts) | [private.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/worker/test/private.test.ts): "a private calendar's event has a code, the status and the signing page, and nothing of the trade" |
+| Pyth price guard | [pyth.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/src/pyth.ts), [decode.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/src/decode.ts) | [pyth.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/test/pyth.test.ts): "the guard is read back from the signed bytes, and a transaction without it is not this order" |
+| Security headers and per-address limits | [server.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/src/server.ts) | [headers.test.ts](https://github.com/xavio2495/caltab/blob/08c3a0588a357598ab372f7625148c156df52999/relay/test/headers.test.ts): "every answer refuses framing and loads nothing it did not name", "one address is limited, but not the operator's services or the health check" |
 | No key material in any tracked file | [keyscan.mjs](https://github.com/xavio2495/caltab/blob/6c3501d7a19449eb17e31c96a7a59f01eba89d0f/scripts/keyscan.mjs) | run in CI on every push |
 
 ## Proof on testnet
@@ -548,6 +577,7 @@ Every link goes to the Solana explorer on devnet. Rows say who signed: a test sc
 | **Deposits returned** after the window: sign-at-time 0.001 SOL, pre-signed 0.0005356 SOL | [`5iRUec…CDAq`](https://explorer.solana.com/tx/5iRUeckjqndCJtLYYhJsoijCrSn7XGaW5giVp92QFTX8MUY6BSHiE617GXTfgQ3qDwy3uuHPDDcfcQpT88JyCDAq?cluster=devnet), [`5GpPpS…W927`](https://explorer.solana.com/tx/5GpPpS7KrB8cZJFWYC8CHEvK5aZiLhWVr9ekHMDXsGygWrB3FdrL4s3zv5NLiktyubfgzu55pnypzD6n5kR7W927?cluster=devnet) |
 | **Bonded, keeper on time**: landed about 3 s after the window opened, fee paid by the keeper, filled 0.1 SOL at 60.16 (script-signed) | [`2JRYv2…JAyc`](https://explorer.solana.com/tx/2JRYv2hBY6FwKZkZPBazZRoo6BHA8ScxJJbM6ysHzbDKXfLQk8mniuvQK5tApEQsFCR82kkkHHMaXiytXyNtJAyc?cluster=devnet) |
 | **Bonded, keeper cut off on purpose**: nothing landed in the window; the user's wallet claimed 0.02 SOL from the pool | [`Dkorhr…H48o`](https://explorer.solana.com/tx/Dkorhrv4HMBgyik4UtC8qopt451p4HwVRues1pUQDj3sFL7LPXztiG9RTLzHmadQWUmaHhQZGmm4WrCyKorH48o?cluster=devnet) |
+| **Copy trading: leader fill → follower suggestion, 2026-12-09**: the leader's pre-signed buy 0.1 SOL filled at 59.82 (script-signed); 11 s later the follower's calendar showed "Your leader: Buy 0.1 SOL at 59.82", with no order made | [`SegwGz…DNWX`](https://explorer.solana.com/tx/SegwGzbdxbKFSno5uQuMLLS81TmZ7DgjrK9fmtYJXkfSG1mGbAnJCffhBkeEfC1JwS91wWHhEB7uZqyRKeXDNWX?cluster=devnet) |
 | **Notion**: a typed line was read back ("Sell 2 SOL (about $119.92), at least 59.5", 23:00–23:30 UTC) and became a pending order; a Notion Model sized a hedge (sell 40 SOL, average fill 59.75) | off chain, see [Notion](#where-notion) |
 
 ### Measured
@@ -565,15 +595,16 @@ The replay is history, not a forecast; its script is `node scripts/replay.ts` in
 
 ### Test results
 
-Measured on 2026-12-08. <!-- to be confirmed at the final push -->
+Run on 2026-12-09; the duty and Rise suites on 2026-12-08.
 
 | Suite | Result |
 |---|---|
-| `worker` (`npm test`) | 141 passed |
-| `relay` (`npm test`) | 97 passed |
+| `worker` (`npm test`) | 188 passed |
+| `relay` (`npm test`) | 133 passed |
 | `excel` (`npm test`, simulated workbook) | 28 passed |
-| `mcp` (`npm test`) | 7 passed |
-| `relay` (`npm run test:validator`, local validator) | 15 passed |
+| `mcp` (`npm test`) | 10 passed |
+| `web` (`npm test`) | 3 passed |
+| `relay` (`npm run test:validator`, local validator) | 16 passed |
 | `relay` (`npm run test:duty`, duty program with Phoenix's programs in a local VM) | 9 passed |
 | `relay` (`npm run test:rise`, Phoenix's program in a local VM) | 1 passed |
 | `scripts/keyscan.mjs` | no key material in tracked files |
@@ -588,6 +619,7 @@ Measured on 2026-12-08. <!-- to be confirmed at the final push -->
 (cd relay && npm ci && npm test)
 (cd excel && npm ci && npm test)
 (cd mcp && npm ci && npm test)            # after relay's npm ci
+(cd web && npm ci && npm test)
 
 # On a local validator and in a local VM with Phoenix's programs (Solana CLI)
 (cd relay && npm run test:validator && npm run test:duty && npm run test:rise)
@@ -633,6 +665,8 @@ Bearer token: `RELAY_TOKEN` (owner) or `RELAY_AGENT_TOKEN` (reads, drafts, its o
 | `GET /v1/watches`, `PUT`/`DELETE /v1/watches/{id}`, `POST /v1/watches/{id}/fired`, `GET /v1/watches/fired` | watches |
 | `GET`/`PUT /v1/policy` | treasury limits |
 | `GET /v1/ics`, `GET /v1/quick` | your private calendar feed and button page |
+| `GET /v1/receipts`, `GET /v1/export` | receipts with any bond claim; orders, fills and positions as CSV or JSON |
+| `GET /v1/feed/{wallet}/…` | a leader's public fill feed, when turned on |
 
 ## Deployments
 
@@ -653,7 +687,7 @@ Solana devnet.
 
 External programs used: Lighthouse `L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95`, the System program (durable nonces) and the Memo program. The venue's accounts are in [`relay/venue/testnet.json`](relay/venue/testnet.json).
 
-Off chain: the site at https://caltab.xavio.dev; the worker, relay, MCP server and keeper on Google Cloud Run. The test venue's prices are posted from Phoenix's marks every minute.
+Off chain: the site at https://caltab.xavio.dev. The relay runs on a small VM behind caltab.xavio.dev, with a Litestream backup whose restore drill passed on the VM (integrity ok) on 2026-12-09. The worker, MCP server and keeper run on Google Cloud Run. The test venue's prices are posted from Phoenix's marks every minute.
 
 ## Built with
 

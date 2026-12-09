@@ -1,5 +1,5 @@
 // Relay API. It holds no key; orders are Phoenix's format, odds are read only.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { address, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
@@ -17,6 +17,8 @@ import { agentMay, workerMay, checkAgent, drafts, type Agent } from "./agent.ts"
 import { watchStore } from "./watches.ts";
 import { events, logEvent, openDb } from "./db.ts";
 import { connections, tenants } from "./portal.ts";
+import { telegram, type Order } from "./telegram.ts";
+import { COLUMNS, Csv, csv } from "./export.ts";
 import { accounts as userAccounts } from "./auth.ts";
 import { hedgeStore } from "./hedges.ts";
 import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
@@ -62,6 +64,8 @@ export function relay(
     quickKeyVersion = "1",
     // requests a minute for one row's pages; each can cost the RPC the watcher also needs
     rowLimit = 120,
+    // requests a minute from one address, whatever they ask for
+    ipLimit = 1200,
     // a second, narrower token for an AI agent's tools
     agent = null as Agent | null,
     // the keeper service, when bonded rows are offered
@@ -71,12 +75,16 @@ export function relay(
     // the hosted worker's and MCP server's own tokens; each names the tenant it acts for
     workerToken = "",
     mcpToken = "",
-    // other tenants allowed a keeper's bond, which ties up the keeper's money
+    // other tenants allowed a keeper's bond, which ties up the keeper's money; "*" is all of them
     bondedTenants = [] as string[],
+    // the keeper's own cap, repeated here only so it can be shown
+    maxBondsPerWallet = 0,
     // where people sign in with their wallet; without it there are no sessions or user tokens
     site = "",
     // the address AI apps connect to, for the site to show
     mcpUrl = "",
+    // a Telegram bot for notifications; nothing of it runs without the token
+    bot = { token: "", name: "", request: fetch as typeof fetch },
     // accounts a hosted relay takes
     tenantCap = 200,
     // the site's own proxy proves itself with this, and then its word on the caller's address counts
@@ -84,6 +92,9 @@ export function relay(
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
+  // Every address handed to a person is the site's where there is one: its proxy passes those paths
+  // on, and the relay's own host need not be given out. Addresses handed out before keep working.
+  publicUrl = site.replace(/\/$/, "") || publicUrl;
   const want = sha(`Bearer ${token}`);
   if (agent) checkAgent(agent, token);
   if (agent && home && agent.wallet !== home) throw new Error("AGENT_WALLET must be the HOME_TENANT wallet");
@@ -100,13 +111,52 @@ export function relay(
   if (proxySecret && proxySecret.length < 32) throw new Error("PROXY_SECRET must be at least 32 characters");
   const settings = tenants(store, tenantCap);
   const docs = connections(store);
+  const chats = telegram(store, bot.token, bot.name, bot.request);
   const version = (base: string, raised?: number) => (raised ? `${base}.${raised}` : base);
   // every tenant's rows, for the watcher and for pages that carry a row's own key
   const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null, null, home);
+  // who may bond an order: the home tenant, those named, or everyone once "*" is
+  const mayBond = (own: string) => bonded !== null && (!own || bondedTenants.includes(own) || bondedTenants.includes("*"));
+
+  // What a bonded order costs and pays, for showing before anything is signed. The keeper's pool is
+  // the authority for the fee and for how much it can still promise, so both are read from chain.
+  // the pool is the same for everyone, so it is read at most every few seconds however many ask
+  let pool: { until: number; read: Promise<{ fee: bigint; free: bigint } | null> } | null = null;
+  async function readBondPool() {
+    const account = await rpc!.getAccountInfo(await poolAddress(bonded!.program as Address, bonded!.keeper as Address, bonded!.venue as Address), { encoding: "base64", commitment: "confirmed" }).send();
+    if (!account.value) return null;
+    const data = getBase64Encoder().encode(account.value.data[0]) as Uint8Array;
+    const { fee, maxReserved, reserved } = readPool(data);
+    const rent = await rpc!.getMinimumBalanceForRentExemption(BigInt(data.length)).send();
+    const payable = account.value.lamports - rent < maxReserved ? account.value.lamports - rent : maxReserved;
+    return { fee, free: payable > reserved ? payable - reserved : 0n };
+  }
+  async function bondTerms(tenant: string) {
+    const available = mayBond(tenant === home ? "" : tenant);
+    if (!bonded || !rpc || !available) return { available: false };
+    if (!pool || pool.until < Date.now()) {
+      pool = { until: Date.now() + 5_000, read: readBondPool() };
+      pool.read.catch(() => (pool = null)); // a failed read is not kept
+    }
+    const read = await pool.read;
+    if (!read) return { available: false };
+    const { fee, free } = read;
+    return {
+      available: free >= BigInt(bonded.payout),
+      keeper: bonded.keeper,
+      payoutLamports: bonded.payout,
+      feeLamports: String(fee),
+      // how many more such bonds the pool could promise right now
+      room: Number(free / BigInt(bonded.payout)),
+      maxPerWallet: maxBondsPerWallet || null,
+      minWindowSeconds: 300,
+    };
+  }
+
   // Made for each request and not kept: a URL can name any tenant.
   function of(tenant: string) {
     const own = tenant === home ? "" : tenant;
-    const mine = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null && (!own || bondedTenants.includes(own)), tenant, home, own !== "" && site !== "");
+    const mine = rowStore(store, linkSecret, publicUrl, bandPct, mayBond(own), tenant, home, own !== "" && site !== "");
     // a tenant's AI has the same limits as the owner's, and drafts only for the tenant's own wallet
     const kept = settings.read(tenant);
     const theirs = tenant === home ? agent : { token: "", maxNotionalUsd: agent?.maxNotionalUsd, draftsPerDay: agent?.draftsPerDay, markets: agent?.markets, wallet: tenant };
@@ -394,7 +444,7 @@ export function relay(
         }
       }
     }
-    for (const table of ["watches", "fired", "drafts", "hedges", "policy", "connections", "events", "tokens", "sessions"])
+    for (const table of ["watches", "fired", "drafts", "hedges", "policy", "connections", "events", "tokens", "sessions", "telegram"])
       store.prepare(`DELETE FROM ${table} WHERE tenant = ?`).run(tenant);
     settings.retire(tenant);
     return { removed, kept };
@@ -411,6 +461,69 @@ export function relay(
       : Promise.resolve(null);
     balances.set(wallet, { until: Date.now() + 30_000, value });
     return value;
+  }
+
+  // A tenant's recent fills, public to whoever has the address: what traded and when, nothing else.
+  const feedKey = (tenant: string) => createHmac("sha256", linkSecret).update(`fills-feed:${tenant || "self"}:${settings.read(tenant)?.feed ?? 0}`).digest("base64url");
+  const feedState = (tenant: string) => {
+    const on = settings.read(tenant)?.feedOn === true;
+    return { on, url: on ? `${publicUrl}/v1/feed/${tenant || "self"}/${feedKey(tenant)}.json` : null };
+  };
+  function fillsFeed(segment: string, key: string) {
+    const tenant = segment === "self" ? "" : segment;
+    if (settings.read(tenant)?.feedOn !== true || !timingSafeEqual(sha(key), sha(feedKey(tenant)))) throw new RowError(404, "no such feed");
+    const since = Date.now() - 7 * 86_400_000;
+    const fills = (of(tenant).rows.list() as any[])
+      .filter((r) => r.status === "filled" && r.fill && r.fill.time >= since)
+      .sort((a, b) => b.fill.time - a.fill.time)
+      .slice(0, 50)
+      .map((r) => ({ id: r.id, market: r.market, side: r.side, units: r.fill.units, price: r.fill.price, time: r.fill.time, reduceOnly: r.reduceOnly }));
+    return { asOf: Date.now(), fills };
+  }
+
+  async function exported(tenant: string, url: URL) {
+    const what = url.searchParams.get("what") ?? "rows";
+    const format = url.searchParams.get("format") ?? "json";
+    if (!Object.hasOwn(COLUMNS, what) || (format !== "json" && format !== "csv")) throw new RowError(400, "what is rows, fills or positions; format is json or csv");
+    const { rows: mine } = of(tenant);
+    const all = mine.list() as any[];
+    let records: Record<string, unknown>[];
+    if (what === "rows") records = all;
+    else if (what === "fills") records = all.filter((r) => r.fill).sort((a, b) => b.fill.time - a.fill.time).map((r) => ({ id: r.id, market: r.market, side: r.side, ...r.fill }));
+    else {
+      const stats = (await cached("/v1/markets/stats/latest", 2_000)).markets;
+      const wallets = [...new Set(all.map((r) => r.wallet as string))];
+      records = (await Promise.all(wallets.map((w) => testnetAccount(w, stats, mine)))).flatMap((a) => a.positions);
+    }
+    const columns = COLUMNS[what as keyof typeof COLUMNS];
+    const only = records.map((r) => Object.fromEntries(columns.map((c) => [c, r[c] ?? null])));
+    return format === "csv" ? new Csv(csv(columns, only)) : { [what]: only };
+  }
+
+  // What happened to the orders that traded or were bonded, newest first.
+  async function receipts(tenant: string) {
+    const { rows: mine } = of(tenant);
+    const done = (mine.list() as any[]).filter((r) => r.fill || r.ran || r.duty);
+    done.sort((a, b) => (b.fill?.time ?? b.notAfter) - (a.fill?.time ?? a.notAfter));
+    return {
+      receipts: await Promise.all(
+        done.slice(0, 100).map(async (r) => {
+          const full = mine.get(r.id)!;
+          // only the chain can say whether a bond still pays; if it cannot be read, nothing is offered
+          const unsettled = full.duty && full.signed && !["landed", "claimed", "cancelled", "released", "closed"].includes(full.duty.state ?? "open");
+          const owed = unsettled && rpc ? await claimable(full).catch(() => false) : false;
+          return {
+            id: r.id, market: r.market, side: r.side, units: r.units, status: r.status, surface: r.surface, notAfter: r.notAfter,
+            fill: r.fill,
+            memo: `caltab:${r.id}`,
+            tx: r.fill?.url ?? (r.account ? `https://explorer.solana.com/address/${r.account}?cluster=devnet` : null),
+            duty: r.duty ? { state: r.duty.state ?? "open", payout: r.duty.payout, claimable: owed } : null,
+            link: r.link,
+            claimLink: owed ? r.link.replace("/r/", "/sign/") : null,
+          };
+        }),
+      ),
+    };
   }
 
   // what the dashboard shows first, in one answer
@@ -446,6 +559,12 @@ export function relay(
     const surface = url.pathname.match(/^\/v1\/hedges\/([a-z]{1,16})$/);
     if (surface && method === "PUT") return hedges.put(surface[1], await json(req, 200_000));
     if (url.pathname === "/v1/policy" && method === "PUT") return rows.setPolicy(await json(req, 16_000));
+    if (url.pathname === "/v1/telegram/code" && method === "POST") return chats.code(tenant);
+    if (url.pathname === "/v1/telegram" && method === "DELETE") return chats.unlink(tenant);
+    if (url.pathname === "/v1/feed" && method === "PUT") {
+      settings.setFeed(tenant, await json(req));
+      return feedState(tenant);
+    }
     const watched = url.pathname.match(/^\/v1\/watches\/([0-9a-f]{12})(\/fired)?$/);
     if (watched) {
       const [, id, fired] = watched;
@@ -489,6 +608,11 @@ export function relay(
     if (url.pathname === "/v1/settings") return settings.prefs(tenant);
     if (url.pathname === "/v1/hedges") return { hedges: hedges.list() };
     if (url.pathname === "/v1/overview") return overview(tenant);
+    if (url.pathname === "/v1/bond") return bondTerms(tenant);
+    if (url.pathname === "/v1/receipts") return receipts(tenant);
+    if (url.pathname === "/v1/export") return exported(tenant, url);
+    if (url.pathname === "/v1/feed") return feedState(tenant);
+    if (url.pathname === "/v1/telegram") return chats.state(tenant);
     if (url.pathname === "/v1/markets/history") {
       const several = url.searchParams.get("markets")?.split(",") ?? null;
       const asked = several ?? [url.searchParams.get("market") ?? ""];
@@ -535,13 +659,26 @@ export function relay(
   }
 
   const server = createServer(async (req, res) => {
+    // for every answer, pages included until they set their own: load nothing, be framed by nothing
+    res.setHeader("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    res.setHeader("x-frame-options", "DENY");
     const reply = (status: number, type: string, body: string | Buffer) => {
       res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "strict-transport-security": "max-age=31536000" });
       res.end(body);
     };
-    const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
+    const send = (status: number, body: unknown) =>
+      body instanceof Csv ? reply(status, "text/csv; charset=utf-8", body.text) : reply(status, "application/json", JSON.stringify(body));
     try {
       const url = new URL(req.url ?? "/", "http://relay");
+      // the proxy's word on the address counts only with its secret; otherwise Cloud Run's own entry
+      const caller = () => {
+        const given = String(req.headers["x-caltab-proxy"] ?? "");
+        if (proxySecret && timingSafeEqual(sha(given), sha(proxySecret))) return String(req.headers["x-client-ip"] ?? "");
+        return String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() || (req.socket.remoteAddress ?? "");
+      };
+      // one address cannot take the whole relay; the operator's own services are not counted
+      const bearer = sha(req.headers.authorization ?? "");
+      if (url.pathname !== "/health" && ![want, wantAgent, wantWorker, wantMcp].some((t) => t !== null && timingSafeEqual(bearer, t))) count(`all:${caller()}`, ipLimit);
       if (url.pathname === "/inter.woff2") return reply(200, "font/woff2", FONT);
       const open = url.pathname.match(/^\/(r|pay|signed|sign)\/([0-9a-f]{12})(\/step)?$/);
       if (addinOrigin && url.pathname.startsWith("/v1/")) {
@@ -554,6 +691,11 @@ export function relay(
         }
         // a preflight carries no token
         if (req.method === "OPTIONS") return reply(204, "text/plain", "");
+      }
+      const followed = url.pathname.match(/^\/v1\/feed\/([1-9A-HJ-NP-Za-km-z]{32,44}|self)\/([A-Za-z0-9_-]{43})\.json$/);
+      if (followed && req.method === "GET") {
+        count(`feed:${caller()}`, 60);
+        return send(200, fillsFeed(followed[1], followed[2]));
       }
       if (url.pathname === "/health") return send(200, { ok: true, network: "testnet", signing: Boolean(testVenue && rpc) });
       if (url.pathname === "/sign.js" || url.pathname === "/quick.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL(`../public${url.pathname}`, import.meta.url), "utf8"));
@@ -576,7 +718,7 @@ export function relay(
           const stats = await cached("/v1/markets/stats/latest", 2_000);
           return send(200, { rows: quick.list(k, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price) });
         }
-        res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", quickShell);
       }
@@ -590,7 +732,7 @@ export function relay(
           if (req.method === "POST") return send(200, await submit(id, k, req));
           const row = rows.open(id, k);
           if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
-          res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
+          res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
           res.setHeader("x-frame-options", "DENY");
           return reply(200, "text/html; charset=utf-8", signShell);
         }
@@ -606,19 +748,13 @@ export function relay(
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
         const signUrl = testVenue && rpc && (row.mode !== "sign" || Date.now() / 1000 >= row.notAfter + 60) ? `${publicUrl}/sign/${id}?k=${k}` : null;
-        res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));
       }
       const given = sha(req.headers.authorization ?? "");
       const is = (want: Buffer | null) => want !== null && timingSafeEqual(given, want);
       const method = req.method ?? "GET";
-      // the proxy's word on the address counts only with its secret; otherwise Cloud Run's own entry
-      const caller = () => {
-        const given = String(req.headers["x-caltab-proxy"] ?? "");
-        if (proxySecret && timingSafeEqual(sha(given), sha(proxySecret))) return String(req.headers["x-client-ip"] ?? "");
-        return String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() || (req.socket.remoteAddress ?? "");
-      };
       // a hosted tenant's own allowance, the hosted worker's apart from the rest; the home tenant is the operator's
       const busy = (who: string, by = "tenant") => {
         if (who !== home) count(`${by}:${who}`, 300);
@@ -706,7 +842,8 @@ export function relay(
       send(err.status ?? 502, { error: text, message: text });
     }
   });
-  return Object.assign(server, { rows });
+  const notify = () => chats.notify((tenant) => of(tenant).rows.list() as Order[]);
+  return Object.assign(server, { rows, telegram: { receive: chats.receive, notify } });
 }
 
 async function json(req: IncomingMessage, max = 4096) {
@@ -774,13 +911,26 @@ if (import.meta.main) {
     tenantCap: Number(process.env.TENANT_CAP || 200),
     proxySecret: process.env.PROXY_SECRET || "",
     mcpUrl: process.env.MCP_URL || "",
+    bot: { token: process.env.TELEGRAM_BOT_TOKEN || "", name: process.env.TELEGRAM_BOT_NAME || "", request: fetch },
     workerToken: process.env.WORKER_SERVICE_TOKEN || "",
     mcpToken: process.env.MCP_SERVICE_TOKEN || "",
     bondedTenants: process.env.BONDED_TENANTS?.split(",").filter(Boolean) ?? [],
+    maxBondsPerWallet: Number(process.env.KEEPER_MAX_PER_WALLET || 0),
     publicUrl: process.env.PUBLIC_URL || `http://localhost:${port}`,
     bandPct: Number(process.env.ROW_BAND_PCT || 2),
   });
   server.listen(port, () => console.log(`relay on :${port}`));
+  if (process.env.TELEGRAM_BOT_TOKEN) {
+    const every = async (work: () => Promise<unknown>, wait: number) => {
+      for (;;) {
+        // a failed pass must not end the loop, and a failing request must not spin it
+        const fine = await work().catch((e: Error) => (console.error(`telegram: ${e.name}`), false));
+        await new Promise((done) => setTimeout(done, fine === false ? 30_000 : wait));
+      }
+    };
+    void every(() => server.telegram.receive(), 0);
+    void every(() => server.telegram.notify(), 20_000);
+  }
   // This process, not the sheet, decides when orders go out.
   // WATCH_RPC_URL gives the watcher an RPC of its own, apart from the one the public pages use.
   if (venue) run(server.rows, process.env.WATCH_RPC_URL ? patientRpc(process.env.WATCH_RPC_URL) : rpc, venue, ws, bonded);
