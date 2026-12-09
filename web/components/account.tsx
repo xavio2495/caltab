@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { buttonVariants } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { short } from "@/lib/site";
-import { useAddress } from "@/lib/wallet";
+import { readMe, useAddress } from "@/lib/wallet";
 import { cn } from "@/lib/utils";
 
 export function Account({ className }: { className?: string }) {
@@ -15,7 +15,7 @@ export function Account({ className }: { className?: string }) {
   const [held, setHeld] = useState<{ wallet: string; lamports: number } | null>(null);
   useEffect(() => {
     if (!address || api.sample) return;
-    api.me().then((me) => me.balanceLamports != null && setHeld({ wallet: me.wallet, lamports: me.balanceLamports }), () => {});
+    readMe().then((me) => me.balanceLamports != null && setHeld({ wallet: me.wallet, lamports: me.balanceLamports }), () => {});
   }, [address]);
 
   if (!address) return <Link href="/app" className={cn(buttonVariants({ variant: "outline" }), "bg-white/70", className)}>Open dashboard</Link>;

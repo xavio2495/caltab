@@ -42,6 +42,15 @@ const keep = (address: string) => {
 };
 
 let asked = false;
+// whether the service has said who this is
+let checked = false;
+
+let read: { at: number; me: ReturnType<typeof api.me> } | null = null;
+/** Whom the session signs in, with the balance; asked at most twice a minute. */
+export function readMe() {
+  if (!read || Date.now() - read.at > 30_000) read = { at: Date.now(), me: api.me() };
+  return read.me;
+}
 
 /** The signed-in public address, or "". */
 export function useAddress() {
@@ -50,10 +59,18 @@ export function useAddress() {
     if (asked || api.sample) return;
     asked = true;
     // signed out answers 401, which has already dropped any address kept here
-    api.me().then(({ wallet }) => keep(wallet), () => {});
+    readMe()
+      .then(({ wallet }) => keep(wallet), () => {})
+      .finally(() => {
+        checked = true;
+        window.dispatchEvent(new Event(CHANGED));
+      });
   }, []);
   return useSyncExternalStore(subscribe, () => sessionStorage.getItem(KEY) ?? "", () => "");
 }
+
+/** False until it is known whether anyone is signed in. */
+export const useChecked = () => useSyncExternalStore(subscribe, () => api.sample || checked || !!sessionStorage.getItem(KEY), () => false);
 
 export async function signIn(wallet: Wallet) {
   const [account] = (await wallet.features["standard:connect"]!.connect()).accounts;
@@ -63,11 +80,13 @@ export async function signIn(wallet: Wallet) {
   if (!message.startsWith(`${location.host} wants you to sign in`)) throw new Error("The service sent something that is not a sign-in for this site");
   const [{ signature }] = await wallet.features["solana:signMessage"]!.signMessage({ account, message: new TextEncoder().encode(message) });
   await api.verify(ticket, signature);
+  read = null;
   keep(account.address);
 }
 
 export async function signOut(everywhere = false) {
   await api.logout(everywhere);
+  read = null;
   keep("");
 }
 
