@@ -13,7 +13,8 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AgentLimits, Deleted, Private, Settings } from "@/lib/api";
 import { useAgent, useFeed, useQuickPage, useSettings, useShare, useSource, useTokens } from "@/lib/live";
-import { forget } from "@/lib/wallet";
+import { saveName, useName } from "@/lib/name";
+import { forget, useAddress } from "@/lib/wallet";
 
 const row = "flex flex-wrap items-center justify-between gap-4 text-sm";
 const NETWORKS = { testnet: "testnet", mainnet: "mainnet (read only)" };
@@ -148,8 +149,33 @@ function Share() {
   );
 }
 
+function Name({ wallet }: { wallet: string }) {
+  const saved = useName(wallet);
+  const [typed, setTyped] = useState<string | null>(null);
+  const [said, setSaid] = useState("");
+  function save(e: React.FormEvent) {
+    e.preventDefault();
+    saveName(wallet, typed ?? saved);
+    setTyped(null);
+    setSaid("Saved on this device.");
+  }
+  return (
+    <form onSubmit={save} className="flex flex-col gap-2 text-sm">
+      <label className="flex flex-col gap-1 text-muted-foreground">
+        Profile name
+        <Input className="border-border bg-transparent text-foreground" maxLength={32} disabled={!wallet} placeholder={wallet ? "What to call you" : "Sign in to set one"} value={typed ?? saved} onChange={(e) => (setTyped(e.target.value), setSaid(""))} />
+      </label>
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" disabled={!wallet}>Save</Button>
+        <p role="status">{said}</p>
+      </div>
+    </form>
+  );
+}
+
 function Account() {
   const { source } = useSource();
+  const address = useAddress();
   const [done, setDone] = useState<Deleted | null>(null);
   const [problem, setProblem] = useState("");
   const failed = (e: Error) => setProblem(e.message);
@@ -163,6 +189,8 @@ function Account() {
     );
   return (
     <div className="flex flex-col gap-4">
+      <Name key={address} wallet={address} />
+      <Separator />
       <div className={row}>
         <span>Dashboard tour</span>
         <Button variant="outline" size="sm" onClick={startTour}>Replay</Button>
@@ -175,7 +203,7 @@ function Account() {
       <Separator />
       <div className={row}>
         <span>Your data</span>
-        <Confirm ask="Disconnect everything and delete your data?" yes="Delete" onYes={() => source.deleteData().then(setDone, failed)} variant="destructive" size="sm">Delete</Confirm>
+        <Confirm ask="Disconnect everything and delete your data?" yes="Delete" onYes={() => source.deleteData().then((gone) => (saveName(address, ""), setDone(gone)), failed)} variant="destructive" size="sm">Delete</Confirm>
       </div>
       <Problem of={[problem]} />
     </div>

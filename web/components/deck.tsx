@@ -296,7 +296,7 @@ export function Deck() {
         <div className="flex min-h-0 flex-1 flex-col gap-3">{slide.body}</div>
       </section>
       <nav aria-label="Slides" className="flex items-center justify-between gap-3 px-4 pb-3">
-        <Link href="/" className={cn(link, "text-sm text-muted-foreground")}>Caltab</Link>
+        <Link href="/" className={cn(link, "text-lg font-semibold tracking-tight no-underline")}>caltab</Link>
         <div className="flex items-center gap-3">
           <Button variant="outline" size="icon" aria-label="Previous slide" disabled={at === 0} onClick={() => turn((n) => n - 1)}><ChevronLeft /></Button>
           <p className="min-w-14 text-center text-sm tabular-nums">{at + 1} / {COUNT}</p>
