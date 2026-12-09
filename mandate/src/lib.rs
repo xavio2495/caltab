@@ -12,10 +12,10 @@
 //!
 //! What it cannot do: bound loss or margin use. The agent trades against the owner's WHOLE margin
 //! account; the caps and the band bound order size and price, not how much of the account's margin the
-//! orders use. The price band against an oracle and sub-mandates are not in this version.
+//! orders use.
 
 use solana_program::{
-    account_info::AccountInfo, clock::Clock, entrypoint, entrypoint::ProgramResult, instruction::{AccountMeta, Instruction},
+    account_info::AccountInfo, clock::Clock, entrypoint, hash::hashv, entrypoint::ProgramResult, instruction::{AccountMeta, Instruction},
     msg, program::{get_return_data, invoke_signed, set_return_data}, program_error::ProgramError, pubkey::Pubkey, rent::Rent,
     system_instruction, system_program, sysvar::Sysvar,
 };
@@ -23,7 +23,7 @@ use solana_program::{
 entrypoint!(process);
 
 const RECORD: usize = 88; // market, lowest and highest average price, Pyth feed id, quote lots per base lot per dollar
-const LEN: usize = 232 + MAX_MARKETS * RECORD;
+const LEN: usize = 296 + MAX_MARKETS * RECORD;
 // the Pyth receiver program that owns the push-oracle price accounts
 const PYTH_RECEIVER: Pubkey = solana_program::pubkey!("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
 // the program that keeps each feed's sponsored price account, at an address derived from the feed id
@@ -61,7 +61,11 @@ const REDUCE: usize = 165;
 const TRADER_AT: usize = 166;
 const BAND_BPS: usize = 198;
 const PARENT: usize = 200;
-const MARKETS: usize = 232;
+// a digest of the terms it was made with, and, for a child, the parent's digest at that time: a parent closed and
+// made again with other terms is another parent, and its old children stop
+const TERMS: usize = 232;
+const PARENT_TERMS: usize = 264;
+const MARKETS: usize = 296;
 
 #[repr(u32)]
 enum Refused {
@@ -151,6 +155,7 @@ fn create_mandate<'a>(program: &Pubkey, owner: &AccountInfo<'a>, mandate: &Accou
         return Err(Refused::Terms.into());
     }
     let mut parent_key = [0u8; 32];
+    let mut parent_terms = [0u8; 32];
     if let Some(p) = parent {
         let d = p.try_borrow_data()?;
         // one level only, the same owner, venue and account, still live, and nothing wider
@@ -172,6 +177,7 @@ fn create_mandate<'a>(program: &Pubkey, owner: &AccountInfo<'a>, mandate: &Accou
             return Err(Refused::Parent.into());
         }
         parent_key = p.key.to_bytes();
+        parent_terms = d[TERMS..TERMS + 32].try_into().unwrap();
     }
     let (pda, bump) = Pubkey::find_program_address(&[b"mandate", owner.key.as_ref(), agent, id], program);
     if pda != *mandate.key || mandate.owner != &system_program::ID || mandate.data_len() != 0 {
@@ -199,6 +205,8 @@ fn create_mandate<'a>(program: &Pubkey, owner: &AccountInfo<'a>, mandate: &Accou
     d[REDUCE] = reduce;
     put(&mut d, BAND_BPS, &bps.to_le_bytes());
     put(&mut d, PARENT, &parent_key);
+    put(&mut d, TERMS, &hashv(&[rest]).to_bytes());
+    put(&mut d, PARENT_TERMS, &parent_terms);
     d[COUNT] = n as u8;
     d[BUMP] = bump;
     put(&mut d, MARKETS, markets);
@@ -273,6 +281,10 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
                 }
                 load(program, parent)?;
                 usable(parent, now)?;
+                // the parent as it was when this child was made narrower than it
+                if parent.try_borrow_data()?[TERMS..TERMS + 32] != mandate.try_borrow_data()?[PARENT_TERMS..PARENT_TERMS + 32] {
+                    return Err(Refused::Parent.into());
+                }
             }
             let root = if has_parent { parent } else { mandate };
             let (side, band) = {

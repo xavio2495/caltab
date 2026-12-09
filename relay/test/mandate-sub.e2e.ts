@@ -109,3 +109,18 @@ test("a child's order must be signed as the parent, and the right parent must be
   const stranger = await make({ id: 500 });
   assert.match(await trade(c.address, { lots: 1, parent: stranger.address }), code(Refused.Parent)); // another mandate in the parent's place
 });
+
+test("a child does not outlive its parent being closed and made again with other terms", async () => {
+  const { child, trade, make, send, owner, w, p } = await setup();
+  const closeIx = (m: string) => send(owner, [{ programAddress: w.program, accounts: [{ address: owner.address, role: 3, signer: owner }, { address: m as never, role: 1 }], data: Buffer.from([3]) } as never]);
+  const c = await child();
+  assert.equal(await trade(c.address, { lots: 1, parent: p }), "");
+  assert.equal(await closeIx(p), "");
+  // the same id again, but narrower than before: its old child is not inside it
+  assert.equal((await make({ id: 1, order: 1500, day: 2500, total: 3500, sides: 1, expires: Number(NOW) + 3600 })).err, "");
+  assert.match(await trade(c.address, { lots: 1, parent: p }), code(Refused.Parent));
+  // and made again with exactly the same terms it was before, the old child is inside it still
+  assert.equal(await closeIx(p), "");
+  assert.equal((await make({ id: 1, order: 1500, day: 2500, total: 3500, expires: Number(NOW) + 3600 })).err, "");
+  assert.equal(await trade(c.address, { lots: 1, parent: p }), "");
+});
