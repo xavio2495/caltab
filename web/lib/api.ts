@@ -13,8 +13,8 @@ export type Row = {
   mode: "sign" | "presigned" | "tap" | "bonded";
   /** the order's own page; private to its owner */
   link: string;
-  /** where it came from, as far as the relay records it */
-  source?: string;
+  /** where it came from: sheet, calendar, notion, excel, dashboard, ai, quick or watch */
+  surface?: string | null;
   fill?: { price: number; units: number; fee: number; signature: string; time: number; url?: string } | null;
 };
 export type Market = { status: string; mark: number | null; index: number | null; fundingRatePct: number | null; fundingIntervalSeconds: number; nextFundingTime: number };
@@ -44,6 +44,8 @@ export interface CaltabApi {
   rows(): Promise<Row[]>;
   /** prices and funding of every market, and one wallet's positions */
   state(wallet: string, network: Settings["positions"]): Promise<State>;
+  /** the last two hours of one market's mark, oldest first */
+  history(market: string): Promise<[time: number, price: number][]>;
   events(): Promise<Event[]>;
   connections(): Promise<Connection[]>;
   connect(add: { kind: Kind; ref: string; tokenBox?: string }): Promise<void>;
@@ -87,6 +89,7 @@ const live: CaltabApi = {
   logout: (everywhere = false) => done("/auth/logout", "POST", { everywhere }),
   me: () => call("/me"),
   rows: async () => (await call<{ rows: Row[] }>("/rows")).rows,
+  history: async (market) => (await call<{ points: [number, number][] }>(`/markets/history?market=${encodeURIComponent(market)}&span=2h`)).points,
   state: (wallet, network) => call(`/state?network=${network}${wallet ? `&wallet=${encodeURIComponent(wallet)}` : ""}`),
   events: async () => (await call<{ events: Event[] }>("/events")).events,
   connections: async () => (await call<{ connections: Connection[] }>("/connections")).connections,
@@ -136,11 +139,15 @@ function sample(): CaltabApi {
     logout: async () => {},
     me: async () => ({ wallet: "" }),
     rows: async () => [
-      { ...row("000000000001", "sell", 2, 59.5, 1, "pending"), source: "notion" },
-      { ...row("000000000002", "buy", 0.1, 60.82, -2, "filled"), source: "sheet", fill: { price: 60.71, units: 0.1, fee: 0.002, signature: "sample", time: at(-1.9) } },
-      { ...row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), source: "calendar" },
-      { ...row("000000000004", "sell", 0.5, 58, 0, "signed", "tap"), source: "quick" },
+      { ...row("000000000001", "sell", 2, 59.5, 1, "pending"), surface: "notion" },
+      { ...row("000000000002", "buy", 0.1, 60.82, -2, "filled"), surface: "sheet", fill: { price: 60.71, units: 0.1, fee: 0.002, signature: "sample", time: at(-1.9) } },
+      { ...row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), surface: "calendar" },
+      { ...row("000000000004", "sell", 0.5, 58, 0, "signed", "tap"), surface: "quick" },
     ],
+    history: async (symbol) => {
+      const base = symbol === "BTC" ? 97_250 : symbol === "ETH" ? 3410 : 60.4;
+      return Array.from({ length: 120 }, (_, i) => [Date.now() - (120 - i) * 60_000, base * (1 + (Math.sin(i / 11) + Math.sin(i / 4) / 3) / 150)] as [number, number]);
+    },
     state: async () => {
       const [sol, btc] = [drift(60.4, 1), drift(97_250, 2)];
       return { asOf: Date.now(), markets: { SOL: market(sol, 0.0011), BTC: market(btc, 0.0008), ETH: market(drift(3410, 3), -0.0004) }, account: { positions: [{ market: "SOL", size: 0.1, entry: 60.71, mark: sol, unrealizedPnl: (sol - 60.71) * 0.1, liquidationPrice: null }] } };

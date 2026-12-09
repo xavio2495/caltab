@@ -13,8 +13,8 @@ export const orderLink = (r: Row) => (r.link ? <a href={r.link} className={link}
 export const fillLink = (r: Row) =>
   r.fill && r.fill.signature !== "sample" ? <a href={r.fill.url ?? tx(r.fill.signature)} className={link}>{r.fill.signature.slice(0, 6)}…</a> : "–";
 
-export const SOURCES: Record<string, string> = { sheet: "Sheets", excel: "Excel", calendar: "Calendar", notion: "Notion", agent: "AI", ai: "AI", quick: "Quick trades", watch: "Watches" };
-export const sourceOf = (r: Row) => SOURCES[r.source ?? ""] ?? (r.mode === "tap" ? "Quick trades" : "Other");
+export const SOURCES: Record<string, string> = { sheet: "Sheets", excel: "Excel", calendar: "Calendar", notion: "Notion", dashboard: "Dashboard", ai: "AI", quick: "Quick trades", watch: "Watches" };
+export const sourceOf = (r: Row) => SOURCES[r.surface ?? ""] ?? (r.mode === "tap" ? "Quick trades" : "Other");
 
 const STATUS: Record<string, string> = { filled: "text-green", missed: "text-destructive", pending: "text-foreground font-medium" };
 export const status = (s: string) => <span className={STATUS[s]}>{s}</span>;

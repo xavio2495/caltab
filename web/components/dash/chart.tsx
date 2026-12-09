@@ -1,15 +1,25 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clock, tone, usd } from "@/components/dash/parts";
-import type { Market } from "@/lib/api";
+import { api, type Market } from "@/lib/api";
 import type { Point } from "@/lib/live";
 import { cn } from "@/lib/utils";
 
 /** One market's mark as a small line; pointing at it reads a moment off the line. */
-export function PriceCard({ symbol, market, points }: { symbol: string; market: Market; points: Point[] }) {
+export function PriceCard({ symbol, market, points: seen }: { symbol: string; market: Market; points: Point[] }) {
   const [at, setAt] = useState<number | null>(null);
+  // the relay's two hours, read again each minute, then what has arrived since
+  const [past, setPast] = useState<Point[]>([]);
+  useEffect(() => {
+    const read = () => void api.history(symbol).then(setPast, () => {});
+    read();
+    const timer = setInterval(() => document.visibilityState === "visible" && read(), 60_000);
+    return () => clearInterval(timer);
+  }, [symbol]);
+  const since = past.at(-1)?.[0] ?? 0;
+  const points = [...past, ...seen.filter(([time]) => time > since)];
   const prices = points.map((p) => p[1]);
   const [low, high] = [Math.min(...prices), Math.max(...prices)];
   const x = (i: number) => (points.length > 1 ? (i / (points.length - 1)) * 200 : 200);
