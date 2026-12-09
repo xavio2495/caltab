@@ -1,24 +1,74 @@
 "use client";
 
+import { Activity, ArrowLeft, Bell, CandlestickChart, ChevronsUpDown, Gauge, LayoutDashboard, LogIn, Plug, Settings, Zap } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
-import { Activity, Bell, CandlestickChart, Gauge, LayoutDashboard, Plug, Settings, Zap } from "lucide-react";
-import { Sidebar, SidebarContent, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { useEffect, useState } from "react";
+import { askSignIn } from "@/components/dashboard";
+import { Blob } from "@/components/landing/art";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { api } from "@/lib/api";
+import { href, SECTIONS, type Section } from "@/lib/sections";
+import { short } from "@/lib/site";
+import { readMe, signOut, useAddress } from "@/lib/wallet";
 
-export const SECTIONS = [
-  { id: "overview", name: "Overview", icon: LayoutDashboard },
-  { id: "markets", name: "Markets and positions", icon: CandlestickChart },
-  { id: "connections", name: "Connections", icon: Plug },
-  { id: "orders", name: "Orders and logs", icon: Activity },
-  { id: "quick", name: "Quick trades", icon: Zap },
-  { id: "limits", name: "Limits", icon: Gauge },
-  { id: "watches", name: "Watches", icon: Bell },
-  { id: "settings", name: "Settings", icon: Settings },
-] as const;
-export type Section = (typeof SECTIONS)[number]["id"];
+const ICONS = { overview: LayoutDashboard, markets: CandlestickChart, connections: Plug, orders: Activity, quick: Zap, limits: Gauge, watches: Bell, settings: Settings };
+
+function Item({ id, active }: { id: Section; active: Section }) {
+  const { setOpenMobile } = useSidebar();
+  const Icon = ICONS[id];
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton isActive={active === id} render={<Link href={href(id)} data-tour={`nav-${id}`} aria-current={active === id ? "page" : undefined} />} onClick={() => setOpenMobile(false)}>
+        <Icon aria-hidden />
+        <span>{SECTIONS.find((s) => s.id === id)!.name}</span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+}
+
+function Account() {
+  const address = useAddress();
+  const [held, setHeld] = useState<{ wallet: string; lamports: number } | null>(null);
+  const [problem, setProblem] = useState("");
+  useEffect(() => {
+    if (!address || api.sample) return;
+    readMe().then((me) => me.balanceLamports != null && setHeld({ wallet: me.wallet, lamports: me.balanceLamports }), () => {});
+  }, [address]);
+  const out = (everywhere: boolean) => signOut(everywhere).then(() => setProblem(""), (e: Error) => setProblem(e.message));
+
+  if (!address)
+    return (
+      <SidebarMenuButton size="lg" onClick={askSignIn}>
+        <LogIn aria-hidden />
+        <span>Sign in</span>
+      </SidebarMenuButton>
+    );
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<SidebarMenuButton size="lg" />}>
+          <Blob tone="purple" className="size-8 shadow-none" />
+          <span className="grid flex-1 text-left leading-tight tabular-nums">
+            <span className="truncate font-medium">{short(address)}</span>
+            {held?.wallet === address && <span className="text-xs text-muted-foreground">{(held.lamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 3 })} SOL devnet</span>}
+          </span>
+          <ChevronsUpDown aria-hidden className="ml-auto" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" className="min-w-52">
+          <DropdownMenuItem onClick={() => navigator.clipboard.writeText(address)}>Copy address</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => out(false)}>Sign out</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => out(true)}>Sign out everywhere</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {problem && <p role="alert" className="px-2 text-xs text-destructive">{problem}</p>}
+    </>
+  );
+}
 
 export function AppSidebar({ active }: { active: Section }) {
-  const { setOpenMobile } = useSidebar();
   return (
     <Sidebar variant="floating">
       <SidebarHeader>
@@ -34,17 +84,24 @@ export function AppSidebar({ active }: { active: Section }) {
       <SidebarContent>
         <SidebarGroup>
           <SidebarMenu className="gap-1">
-            {SECTIONS.map(({ id, name, icon: Icon }) => (
-              <SidebarMenuItem key={id}>
-                <SidebarMenuButton isActive={active === id} render={<a href={`#${id}`} data-tour={`nav-${id}`} aria-current={active === id ? "page" : undefined} />} onClick={() => setOpenMobile(false)}>
-                  <Icon aria-hidden />
-                  <span>{name}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            ))}
+            {SECTIONS.filter((s) => s.id !== "settings").map((s) => <Item key={s.id} id={s.id} active={active} />)}
           </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenu className="gap-1">
+          <SidebarMenuItem>
+            <SidebarMenuButton render={<Link href="/" />}>
+              <ArrowLeft aria-hidden />
+              <span>Back to home</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <Item id="settings" active={active} />
+          <SidebarMenuItem>
+            <Account />
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
     </Sidebar>
   );
 }

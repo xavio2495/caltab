@@ -1,75 +1,42 @@
 "use client";
 
-// Everything the dashboard shows, read once for all its sections and again every few seconds. Prices
-// are kept as they arrive, to carry the charts on from the history they start with.
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { api, type Connection, type Event, type Limits, type Row, type State, type Today, type Watch } from "@/lib/api";
-import { useAddress } from "@/lib/wallet";
+// Which data the dashboard shows, the user's own or the demo's, and the reads its pages share.
+import { createContext, useContext } from "react";
+import { api, demo, type CaltabApi } from "@/lib/api";
+import { reload, useData } from "@/lib/store";
 
-const EVERY_MS = 10_000;
-const KEPT = 360; // an hour of marks
+const Context = createContext<{ source: CaltabApi; scope: string }>({ source: demo, scope: "demo" });
 
-export type Point = [time: number, price: number];
-export type Live = {
-  rows?: Row[];
-  events?: Event[];
-  connections?: Connection[];
-  limits?: { policy: Limits; today: Today };
-  watches?: Watch[];
-  state?: State;
-  history: Record<string, Point[]>;
-  /** what could not be read last time */
-  problems: string[];
-  at: number;
-  refresh(): void;
-};
+export function Source({ wallet, children }: { wallet: string; children: React.ReactNode }) {
+  return <Context.Provider value={{ source: wallet ? api : demo, scope: wallet || "demo" }}>{children}</Context.Provider>;
+}
 
-const Context = createContext<Live | null>(null);
-export const useLive = () => useContext(Context)!;
+/** The calls to make changes with, and to read again afterwards. */
+export function useSource() {
+  const { source, scope } = useContext(Context);
+  return { source, reload: (name: string) => reload(`${scope}:${name}`) };
+}
 
-export function LiveProvider({ children }: { children: React.ReactNode }) {
-  const wallet = useAddress();
-  const [data, setData] = useState<Omit<Live, "refresh">>({ history: {}, problems: [], at: 0 });
+function useRead<T>(name: string | null, read: (source: CaltabApi) => Promise<T>, every?: number) {
+  const { source, scope } = useContext(Context);
+  return useData(name && `${scope}:${name}`, () => read(source), every);
+}
 
-  const refresh = useCallback(async () => {
-    const network = await api.settings().then((s) => s.positions, () => "testnet" as const);
-    const reads = {
-      rows: api.rows(),
-      events: api.events(),
-      connections: api.connections(),
-      limits: api.limits(),
-      watches: api.watches(),
-      state: api.state(wallet, network),
-    };
-    const names = Object.keys(reads) as (keyof typeof reads)[];
-    const got = await Promise.allSettled(Object.values(reads));
-    setData((old) => {
-      // a read that failed keeps what was there
-      const next = { ...old, problems: [] as string[], at: Date.now() };
-      got.forEach((g, i) => {
-        if (g.status === "fulfilled") Object.assign(next, { [names[i]]: g.value });
-        else next.problems.push(`${names[i]}: ${(g.reason as Error).message}`);
-      });
-      const state = next.state;
-      if (state && state !== old.state) {
-        next.history = Object.fromEntries(
-          Object.entries(state.markets).map(([symbol, m]) => [symbol, m.mark === null ? (old.history[symbol] ?? []) : [...(old.history[symbol] ?? []), [state.asOf, m.mark] as Point].slice(-KEPT)]),
-        );
-      }
-      return next;
-    });
-  }, [wallet]);
+export const useOverview = () => useRead("overview", (s) => s.overview(), 20_000);
+export const useRows = () => useRead("rows", (s) => s.rows(), 20_000);
+export const useEvents = () => useRead("events", (s) => s.events(), 30_000);
+export const useConnections = (waiting = false) => useRead("connections", (s) => s.connections(), waiting ? 20_000 : undefined);
+export const useLimits = () => useRead("limits", (s) => s.limits());
+export const useWatches = () => useRead("watches", (s) => s.watches());
+export const useSettings = () => useRead("settings", (s) => s.settings());
+export const useAgent = () => useRead("agent", (s) => s.agent());
+export const useTokens = () => useRead("tokens", (s) => s.tokens());
+export const useConnector = () => useRead("connector", (s) => s.connector());
+export const useFeed = () => useRead("ics", (s) => s.calendarFeed());
+export const useQuickPage = () => useRead("quick", (s) => s.quickPage());
+export const useHistory = (market: string) => useRead(`history:${market}`, (s) => s.history(market), 300_000);
 
-  useEffect(() => {
-    // signed out there is nothing to read
-    if (!api.sample && !wallet) return;
-    const first = setTimeout(refresh, 0);
-    const timer = setInterval(() => document.visibilityState === "visible" && refresh(), EVERY_MS);
-    return () => {
-      clearTimeout(first);
-      clearInterval(timer);
-    };
-  }, [refresh, wallet]);
-
-  return <Context.Provider value={{ ...data, refresh }}>{children}</Context.Provider>;
+export function usePrices() {
+  const network = useSettings().data?.positions;
+  return useRead(network ? `state:${network}` : null, (s) => s.state(network!), 30_000);
 }

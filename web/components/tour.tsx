@@ -1,10 +1,11 @@
 "use client";
 
 // A short walk round the dashboard: a drawn pointer glides to each place and says what it is for.
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
-import type { Section } from "@/components/app-sidebar";
+import { href, type Section } from "@/lib/sections";
 
 const DONE = "caltab.tour";
 const START = "caltab:tour";
@@ -24,6 +25,7 @@ const STOPS: { section: Section; target: string; text: string }[] = [
 const WIDTH = 256;
 
 export function Tour() {
+  const router = useRouter();
   const [stops, setStops] = useState<typeof STOPS>([]);
   const [at, setAt] = useState(0);
   const [spot, setSpot] = useState<{ x: number; y: number; at: number } | null>(null);
@@ -39,8 +41,8 @@ export function Tour() {
   const end = useCallback(() => {
     localStorage.setItem(DONE, "done");
     setStops([]);
-    location.hash = "overview";
-  }, []);
+    router.push("/app");
+  }, [router]);
 
   useEffect(() => {
     window.addEventListener(START, start);
@@ -53,10 +55,11 @@ export function Tour() {
 
   useEffect(() => {
     if (!stop) return;
-    location.hash = stop.section;
+    router.push(href(stop.section));
     // the section loads its data first, so look until the target is there
     const place = () => {
-      const el = document.querySelector(`[data-tour="${stop.target}"]`);
+      // pages left behind stay in the document, hidden
+      const el = [...document.querySelectorAll(`[data-tour="${stop.target}"]`)].find((found) => found.getClientRects().length);
       if (!el) return;
       el.scrollIntoView({ block: "nearest" });
       const box = el.getBoundingClientRect();
@@ -71,7 +74,7 @@ export function Tour() {
       clearInterval(timer);
       window.removeEventListener("keydown", escape);
     };
-  }, [stop, at, end]);
+  }, [stop, at, end, router]);
 
   const ready = spot?.at === at;
   useEffect(() => {
