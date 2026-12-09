@@ -14,6 +14,9 @@ export type Settings = {
   ics?: number;
   quick?: number;
   mcp?: number;
+  // the public list of recent fills, for copy trading: off unless turned on
+  feedOn?: boolean;
+  feed?: number;
 };
 
 const NEW_A_DAY = 3;
@@ -43,7 +46,7 @@ export function tenants(db: DatabaseSync, cap: number) {
       write(tenant, { created: Date.now(), ...read(tenant), ...change });
     },
     rotate(tenant: string, which: unknown) {
-      if (which !== "ics" && which !== "quick" && which !== "mcp") throw new RowError(400, "which is ics, quick or mcp");
+      if (which !== "ics" && which !== "quick" && which !== "mcp" && which !== "feed") throw new RowError(400, "which is ics, quick, mcp or feed");
       this.update(tenant, { [which]: (read(tenant)?.[which] ?? 0) + 1 });
       return { rotated: which };
     },
@@ -64,10 +67,16 @@ export function tenants(db: DatabaseSync, cap: number) {
       this.update(tenant, { prefs: { positions, shareModelValues } });
       return this.prefs(tenant);
     },
+    setFeed(tenant: string, body: any) {
+      if (typeof body?.on !== "boolean" || Object.keys(body).length !== 1) throw new RowError(400, "send on: true or false");
+      const was = read(tenant);
+      // turning it off retires the address, so turning it on again does not revive old followers
+      this.update(tenant, { feedOn: body.on, ...(!body.on && was?.feedOn && { feed: (was.feed ?? 0) + 1 }) });
+    },
     // What was retired stays retired: an account made afresh must not bring back an old link or AI sign-in.
     retire(tenant: string) {
-      const { ics = 0, quick = 0, mcp = 0 } = read(tenant) ?? {};
-      write(tenant, { created: Date.now(), ics: ics + 1, quick: quick + 1, mcp: mcp + 1 });
+      const { ics = 0, quick = 0, mcp = 0, feed = 0 } = read(tenant) ?? {};
+      write(tenant, { created: Date.now(), ics: ics + 1, quick: quick + 1, mcp: mcp + 1, feed: feed + 1 });
     },
   };
 }

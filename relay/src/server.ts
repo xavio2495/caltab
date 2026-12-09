@@ -1,5 +1,5 @@
 // Relay API. It holds no key; orders are Phoenix's format, odds are read only.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import { address, getBase64Encoder, getSignatureFromTransaction, getTransactionDecoder, type Address, type Rpc, type Signature, type SolanaRpcApi } from "@solana/kit";
@@ -17,6 +17,7 @@ import { agentMay, workerMay, checkAgent, drafts, type Agent } from "./agent.ts"
 import { watchStore } from "./watches.ts";
 import { events, logEvent, openDb } from "./db.ts";
 import { connections, tenants } from "./portal.ts";
+import { COLUMNS, Csv, csv } from "./export.ts";
 import { accounts as userAccounts } from "./auth.ts";
 import { hedgeStore } from "./hedges.ts";
 import { accounts, carries, landTransaction, openTransaction } from "./bonded.ts";
@@ -415,6 +416,69 @@ export function relay(
     return value;
   }
 
+  // A tenant's recent fills, public to whoever has the address: what traded and when, nothing else.
+  const feedKey = (tenant: string) => createHmac("sha256", linkSecret).update(`fills-feed:${tenant || "self"}:${settings.read(tenant)?.feed ?? 0}`).digest("base64url");
+  const feedState = (tenant: string) => {
+    const on = settings.read(tenant)?.feedOn === true;
+    return { on, url: on ? `${publicUrl}/v1/feed/${tenant || "self"}/${feedKey(tenant)}.json` : null };
+  };
+  function fillsFeed(segment: string, key: string) {
+    const tenant = segment === "self" ? "" : segment;
+    if (settings.read(tenant)?.feedOn !== true || !timingSafeEqual(sha(key), sha(feedKey(tenant)))) throw new RowError(404, "no such feed");
+    const since = Date.now() - 7 * 86_400_000;
+    const fills = (of(tenant).rows.list() as any[])
+      .filter((r) => r.status === "filled" && r.fill && r.fill.time >= since)
+      .sort((a, b) => b.fill.time - a.fill.time)
+      .slice(0, 50)
+      .map((r) => ({ id: r.id, market: r.market, side: r.side, units: r.fill.units, price: r.fill.price, time: r.fill.time, reduceOnly: r.reduceOnly }));
+    return { asOf: Date.now(), fills };
+  }
+
+  async function exported(tenant: string, url: URL) {
+    const what = url.searchParams.get("what") ?? "rows";
+    const format = url.searchParams.get("format") ?? "json";
+    if (!Object.hasOwn(COLUMNS, what) || (format !== "json" && format !== "csv")) throw new RowError(400, "what is rows, fills or positions; format is json or csv");
+    const { rows: mine } = of(tenant);
+    const all = mine.list() as any[];
+    let records: Record<string, unknown>[];
+    if (what === "rows") records = all;
+    else if (what === "fills") records = all.filter((r) => r.fill).sort((a, b) => b.fill.time - a.fill.time).map((r) => ({ id: r.id, market: r.market, side: r.side, ...r.fill }));
+    else {
+      const stats = (await cached("/v1/markets/stats/latest", 2_000)).markets;
+      const wallets = [...new Set(all.map((r) => r.wallet as string))];
+      records = (await Promise.all(wallets.map((w) => testnetAccount(w, stats, mine)))).flatMap((a) => a.positions);
+    }
+    const columns = COLUMNS[what as keyof typeof COLUMNS];
+    const only = records.map((r) => Object.fromEntries(columns.map((c) => [c, r[c] ?? null])));
+    return format === "csv" ? new Csv(csv(columns, only)) : { [what]: only };
+  }
+
+  // What happened to the orders that traded or were bonded, newest first.
+  async function receipts(tenant: string) {
+    const { rows: mine } = of(tenant);
+    const done = (mine.list() as any[]).filter((r) => r.fill || r.ran || r.duty);
+    done.sort((a, b) => (b.fill?.time ?? b.notAfter) - (a.fill?.time ?? a.notAfter));
+    return {
+      receipts: await Promise.all(
+        done.slice(0, 100).map(async (r) => {
+          const full = mine.get(r.id)!;
+          // only the chain can say whether a bond still pays; if it cannot be read, nothing is offered
+          const unsettled = full.duty && full.signed && !["landed", "claimed", "cancelled", "released", "closed"].includes(full.duty.state ?? "open");
+          const owed = unsettled && rpc ? await claimable(full).catch(() => false) : false;
+          return {
+            id: r.id, market: r.market, side: r.side, units: r.units, status: r.status, surface: r.surface, notAfter: r.notAfter,
+            fill: r.fill,
+            memo: `caltab:${r.id}`,
+            tx: r.fill?.url ?? (r.account ? `https://explorer.solana.com/address/${r.account}?cluster=devnet` : null),
+            duty: r.duty ? { state: r.duty.state ?? "open", payout: r.duty.payout, claimable: owed } : null,
+            link: r.link,
+            claimLink: owed ? r.link.replace("/r/", "/sign/") : null,
+          };
+        }),
+      ),
+    };
+  }
+
   // what the dashboard shows first, in one answer
   function overview(tenant: string) {
     const { rows, watches } = of(tenant);
@@ -448,6 +512,10 @@ export function relay(
     const surface = url.pathname.match(/^\/v1\/hedges\/([a-z]{1,16})$/);
     if (surface && method === "PUT") return hedges.put(surface[1], await json(req, 200_000));
     if (url.pathname === "/v1/policy" && method === "PUT") return rows.setPolicy(await json(req, 16_000));
+    if (url.pathname === "/v1/feed" && method === "PUT") {
+      settings.setFeed(tenant, await json(req));
+      return feedState(tenant);
+    }
     const watched = url.pathname.match(/^\/v1\/watches\/([0-9a-f]{12})(\/fired)?$/);
     if (watched) {
       const [, id, fired] = watched;
@@ -491,6 +559,9 @@ export function relay(
     if (url.pathname === "/v1/settings") return settings.prefs(tenant);
     if (url.pathname === "/v1/hedges") return { hedges: hedges.list() };
     if (url.pathname === "/v1/overview") return overview(tenant);
+    if (url.pathname === "/v1/receipts") return receipts(tenant);
+    if (url.pathname === "/v1/export") return exported(tenant, url);
+    if (url.pathname === "/v1/feed") return feedState(tenant);
     if (url.pathname === "/v1/markets/history") {
       const several = url.searchParams.get("markets")?.split(",") ?? null;
       const asked = several ?? [url.searchParams.get("market") ?? ""];
@@ -544,7 +615,8 @@ export function relay(
       res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "strict-transport-security": "max-age=31536000" });
       res.end(body);
     };
-    const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
+    const send = (status: number, body: unknown) =>
+      body instanceof Csv ? reply(status, "text/csv; charset=utf-8", body.text) : reply(status, "application/json", JSON.stringify(body));
     try {
       const url = new URL(req.url ?? "/", "http://relay");
       // the proxy's word on the address counts only with its secret; otherwise Cloud Run's own entry
@@ -568,6 +640,11 @@ export function relay(
         }
         // a preflight carries no token
         if (req.method === "OPTIONS") return reply(204, "text/plain", "");
+      }
+      const followed = url.pathname.match(/^\/v1\/feed\/([1-9A-HJ-NP-Za-km-z]{32,44}|self)\/([A-Za-z0-9_-]{43})\.json$/);
+      if (followed && req.method === "GET") {
+        count(`feed:${caller()}`, 60);
+        return send(200, fillsFeed(followed[1], followed[2]));
       }
       if (url.pathname === "/health") return send(200, { ok: true, network: "testnet", signing: Boolean(testVenue && rpc) });
       if (url.pathname === "/sign.js" || url.pathname === "/quick.js") return reply(200, "text/javascript; charset=utf-8", readFileSync(new URL(`../public${url.pathname}`, import.meta.url), "utf8"));
