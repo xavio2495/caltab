@@ -1,7 +1,7 @@
 "use client";
 
 // Every tool Caltab joins to, as cards. A card opens the way to connect it.
-import { Bot } from "lucide-react";
+import { Bot, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { Copy } from "@/components/copy";
 import { clock, Confirm, Problem } from "@/components/dash/parts";
@@ -238,6 +238,16 @@ export function Connections() {
             </Card>
           </li>
         ))}
+        <li>
+          <Card className="h-full text-muted-foreground opacity-60">
+            <CardContent className={card}>
+              <ShieldCheck aria-hidden className="size-8" />
+              <span className="font-medium">Agent mandates</span>
+              <span className="text-sm">Let your AI trade up to a limit you set, revocable any time.</span>
+              <Badge variant="outline">Coming soon</Badge>
+            </CardContent>
+          </Card>
+        </li>
       </ul>
       <Sheet open={open !== null} onOpenChange={(now) => !now && setOpen(null)}>
         <SheetContent className="overflow-y-auto">
