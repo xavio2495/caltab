@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SetupChooser } from "@/components/setup-chooser";
-import { Page, Tile } from "@/components/site";
+import { Bars, Chips, Feature, Stat, Tile } from "@/components/bento";
+import { Page } from "@/components/site";
 import { buttonVariants } from "@/components/ui/button";
 
 export const metadata: Metadata = { title: "How Caltab works" };
@@ -69,9 +70,20 @@ const SPANS = ["md:col-span-4", "md:col-span-2", "md:col-span-2", "md:col-span-4
 
 export default function HowItWorks() {
   return (
-    <Page title="From your sheet to a filled order" line="Four steps, and you only do the first and the third.">
+    <Page
+      title="From your sheet to a filled order"
+      line="Four steps, and you only do the first and the third."
+      around={
+        <>
+          <Tile wedge="green" join="right" className="md:col-start-1"><Stat value="5" label="places to write an order from" /></Tile>
+          <Tile join="left" className="md:col-start-5"><Chips items={["Sheets", "Excel", "Calendar", "Notion", "Your AI"]} /></Tile>
+          <Tile band="blue" join="right" className="md:col-start-1"><Bars label="Your model sizes the hedge" /></Tile>
+          <Tile className="md:col-start-5"><Feature tone="yellow" title="Your wallet signs" line="Every order waits for you." /></Tile>
+        </>
+      }
+    >
       {STEPS.map(({ title, line, drawing }, i) => (
-        <Tile key={title} className={`justify-between ${SPANS[i]}`}>
+        <Tile key={title} join={i % 2 ? undefined : "right"} className={`justify-between ${SPANS[i]} ${i < 1 ? "md:pt-20" : ""}`}>
           <div>
             <p aria-hidden className="text-sm text-muted-foreground">Step {i + 1}</p>
             <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
@@ -80,7 +92,7 @@ export default function HowItWorks() {
           {drawing}
         </Tile>
       ))}
-      <Tile aria-labelledby="path" className="md:col-span-6">
+      <Tile aria-labelledby="path" join="down" className="md:col-span-6">
         <h2 id="path" className="text-2xl font-semibold tracking-tight">The path of one order</h2>
         <ol className="grid gap-2 md:grid-cols-5">
           {PATH.map(([name, does], i) => (

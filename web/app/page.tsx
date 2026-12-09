@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Chain } from "@/components/landing/chain";
-import { Pointers } from "@/components/landing/pointers";
 import { Stage } from "@/components/landing/stage";
 import { Header, Legal, link } from "@/components/site";
 import { buttonVariants } from "@/components/ui/button";
@@ -27,7 +26,6 @@ export default function Home() {
           <p className="px-5 text-xs text-muted-foreground">Runs on Solana devnet. {WARNING} <Legal /></p>
         </footer>
       </div>
-      <Pointers target="start" />
     </div>
   );
 }

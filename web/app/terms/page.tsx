@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Sections } from "@/components/legal";
+import { Around, Sections } from "@/components/legal";
 import { link, Page } from "@/components/site";
 import { REPO, WARNING } from "@/lib/site";
 
@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Caltab terms" };
 
 export default function Terms() {
   return (
-    <Page title="Terms" line="Caltab's hosted service is a demo on Solana devnet.">
+    <Page title="Terms" line="Caltab's hosted service is a demo on Solana devnet." around={<Around other="/privacy" label="Read Privacy" />}>
       <Sections
         items={[
           ["A devnet demo", <p key="a">Orders go to Solana devnet only. Sign-up is capped at 200 users. The service is offered as is, and may change or stop.</p>],

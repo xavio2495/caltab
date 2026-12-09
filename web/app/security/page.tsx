@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { link, Page, Tile } from "@/components/site";
+import { Stat, Tile } from "@/components/bento";
+import { link, Page } from "@/components/site";
 import { PROOF } from "@/lib/proof";
 import { short, tx } from "@/lib/site";
 
@@ -13,9 +14,20 @@ const HOLDS = [
 
 export default function Security() {
   return (
-    <Page title="Your key stays in your wallet" line="Caltab prepares orders. Only you can sign them.">
+    <Page
+      title="Your key stays in your wallet"
+      line="Caltab prepares orders. Only you can sign them."
+      around={
+        <>
+          <Tile wedge="purple" join="right" className="md:col-start-1"><Stat value="0" label="of your keys held by Caltab" /></Tile>
+          <Tile band="green" join="left" className="md:col-start-5"><Stat value="6" label="fills from a real Google Sheet, signed by a test script" /></Tile>
+          <Tile join="right" className="md:col-start-1"><Stat value="0.02 SOL" label="paid by the bond when we cut the keeper off" /></Tile>
+          <Tile wedge="blue" className="md:col-start-5"><Stat value="100+" label="tests on the relay alone" /></Tile>
+        </>
+      }
+    >
       {HOLDS.map(({ title, line, accent }) => (
-        <Tile key={title} className="md:col-span-2">
+        <Tile key={title} className="md:col-span-2 md:pt-20">
           <span aria-hidden className={`block h-1 w-10 rounded-full ${accent}`} />
           <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
           <p className="text-muted-foreground">{line}</p>

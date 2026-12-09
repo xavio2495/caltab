@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Sections } from "@/components/legal";
+import { Around, Sections } from "@/components/legal";
 import { link, Page } from "@/components/site";
 import { REPO, WARNING } from "@/lib/site";
 
@@ -7,7 +7,7 @@ export const metadata: Metadata = { title: "Caltab privacy" };
 
 export default function Privacy() {
   return (
-    <Page title="Privacy" line="What the hosted devnet demo stores and what it can open.">
+    <Page title="Privacy" line="What the hosted devnet demo stores and what it can open." around={<Around other="/terms" label="Read Terms" />}>
       <Sections
         items={[
           ["Never", <p key="a">Caltab never holds, asks for or stores a private key or seed phrase.</p>],

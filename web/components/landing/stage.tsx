@@ -149,7 +149,7 @@ export function Stage() {
             return (
               <div key={s.id} className="absolute size-0" style={{ left: points[i][0], top: points[i][1] }}>
                 {/* each faces the middle, as on a wall curving round the reader */}
-                <div data-stop={s.id} className="w-max" style={{ transform: `translate(-50%, -50%) scale(${scale}) perspective(700px) rotateY(${(0.5 - x) * 44}deg) rotateX(${(y - 0.5) * 24}deg)` }}>{s.body}</div>
+                <div data-stop={s.id} data-tile className="w-max" style={{ transform: `translate(-50%, -50%) scale(${scale}) perspective(700px) rotateY(${(0.5 - x) * 44}deg) rotateX(${(y - 0.5) * 24}deg)` }}>{s.body}</div>
               </div>
             );
           })}

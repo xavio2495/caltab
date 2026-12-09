@@ -3,6 +3,6 @@ import { Deck } from "@/components/deck";
 
 export const metadata: Metadata = { title: "Caltab: pitch and demo" };
 
-export default function Page() {
+export default function Pitch() {
   return <Deck />;
 }

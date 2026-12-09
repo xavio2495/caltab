@@ -5,6 +5,8 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Chips, Stat, Tile } from "@/components/bento";
+import { Blob } from "@/components/landing/art";
 import { link } from "@/components/site";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { PROOF } from "@/lib/proof";
@@ -29,7 +31,17 @@ const SLIDES: { title: string; line: string; body: React.ReactNode }[] = [
   {
     title: "Perps ask you to watch a desk",
     line: "Your decision lives in a model, a calendar or a note. The order lives on another screen.",
-    body: <Shot name="trading-desk" w={1672} h={941} alt="A cartoon: a trader buried in screens, then resting while a sheet and a phone do the work" />,
+    body: (
+      <div className="grid min-h-0 flex-1 gap-5 md:grid-cols-4 md:grid-rows-[1fr_1fr]">
+        <Tile join="right" className="hidden md:flex"><Chips items={["Sheets", "Excel", "Calendar", "Notion", "Your AI"]} /></Tile>
+        <div data-tile className="flex min-h-0 flex-col md:col-span-2 md:row-span-2">
+          <Shot name="trading-desk" w={1672} h={941} alt="A cartoon: a trader buried in screens, then resting while a sheet and a phone do the work" />
+        </div>
+        <Tile band="green" className="hidden md:flex"><Stat value="1" label="signature, in your own wallet" /></Tile>
+        <Tile wedge="purple" join="right" className="hidden md:flex"><Blob tone="yellow" /><p className="mt-auto text-muted-foreground">Decide where you already are.</p></Tile>
+        <Tile wedge="blue" className="hidden md:flex"><Stat value="6" label="fills from a real sheet on devnet, signed by a test script" /></Tile>
+      </div>
+    ),
   },
   {
     title: "Caltab puts the order where you work",
