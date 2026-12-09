@@ -4,4 +4,5 @@ import { Config } from "@remotion/cli/config";
 Config.setEntryPoint("src/index.ts");
 Config.setConcurrency(2);
 Config.setVideoImageFormat("jpeg");
-Config.setChromiumOpenGlRenderer("angle");
+// the 3D scenes need software GL in headless Chrome here; angle and the default fail
+Config.setChromiumOpenGlRenderer("swangle");
