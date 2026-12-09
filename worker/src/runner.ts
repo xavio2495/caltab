@@ -42,6 +42,12 @@ async function place(relay: Relay, states: States, id: string, wallet: string, o
   return { readback: order.readback, status: problem ? `${status}: ${problem}` : status, ...(state ? { rowId: id, link: state.link, tx: state.receipt } : {}) };
 }
 
+/** Signed or on its way: it can still run, so nothing is offered in its place. */
+const live = (state: any) => state?.status === "signed" || state?.status === "sent";
+
+/** Whether an order this relay does not know may have run or may yet; one only ever offered cannot. */
+const mayHaveRun = (states: States, id: string, shown = "signed") => !states.has(id) && (isLost(states, id, shown) || shown.startsWith("unknown"));
+
 /** Removes an order still waiting to be signed; one the relay holds on to stays. */
 async function drop(relay: Relay, states: States, id: string) {
   if (states.get(id)?.status !== "pending") return false;
@@ -129,7 +135,8 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
         if (change) await cal.change(e.id, change);
         continue;
       }
-      const made = await fromEvent(e, { relay, states, wallet, world, position, markets, now });
+      const held = Object.keys(memory.events).find((id) => memory.events[id] === e.id && live(states.get(id))) ?? "";
+      const made = await fromEvent(e, { relay, states, wallet, world, position, markets, now }, held);
       if (!made) continue;
       if (made.rowId) {
         // a moved event makes a new order: the one it held is not left waiting beside it
@@ -150,7 +157,12 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     if (intent.rowId && !intent.create) {
       const made = states.get(intent.rowId);
       const b = fields(made);
-      await surface.answer(intent.id, made ? { readback: b ? describe(b) : "", status: made.status, rowId: intent.rowId, link: made.link, tx: made.receipt } : { readback: "", status: "unknown to this relay", rowId: intent.rowId });
+      await surface.answer(intent.id, made
+        ? { readback: b ? describe(b) : "", status: made.status, rowId: intent.rowId, link: made.link, tx: made.receipt }
+        : mayHaveRun(states, intent.rowId, intent.status)
+          ? { readback: "", status: "unknown to this relay", rowId: intent.rowId }
+          // named before it was offered, and the offer never arrived
+          : { readback: "", status: "not placed: tick Create again", rowId: "" });
       continue;
     }
     let answer: Answer;
@@ -163,14 +175,18 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
       else if (!wallet) answer = { readback: order.readback, status: "set the wallet first" };
       else {
         const id = intentId(surface.name, intent.id, order.from);
+        // the order the page holds from before, when the new words make a different one
+        const held = intent.rowId && intent.rowId !== id ? intent.rowId : "";
+        const keep = (why: string) => ({ readback: order.readback, status: why, rowId: held, link: states.get(held)?.link });
         // the same words made this order before and the relay no longer knows it: never offer it twice
-        if (intent.rowId === id && isLost(states, id, "signed")) answer = { readback: order.readback, status: "unknown to this relay", rowId: id };
+        if (intent.rowId === id && mayHaveRun(states, id, intent.status)) answer = { readback: order.readback, status: "unknown to this relay", rowId: id };
+        else if (held && live(states.get(held))) answer = keep(`not changed: the order this page holds is ${states.get(held).status}; cancel it from its link first`);
+        // the one waiting to be signed goes first, so the page never has two
+        else if (held && states.get(held)?.status === "pending" && !(await drop(relay, states, held))) answer = keep("not changed: the relay still holds the order this page had");
         else {
           // the tick is cleared and the order named before it is offered, so a failure cannot offer a second one
           await surface.answer(intent.id, { readback: order.readback, status: "placing", rowId: id });
           answer = await place(relay, states, id, wallet, order);
-          // a changed time makes a new order: the one this page held is not left waiting beside it
-          if (answer.rowId && intent.rowId && intent.rowId !== id) await drop(relay, states, intent.rowId);
           // refused: the page names no order, and says why
           answer.rowId ??= "";
         }
@@ -302,7 +318,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
 type World = { relay: Relay; states: States; wallet: string; world: Parameters<typeof understand>[1]; position: (market: string) => Promise<number>; markets: string[]; now: number };
 
 /** The owner's event title as an order: what to write on the event, or null when there is nothing new. */
-async function fromEvent(e: Written, { relay, states, wallet, world, position, markets, now }: World) {
+async function fromEvent(e: Written, { relay, states, wallet, world, position, markets, now }: World, held = "") {
   const hash = intentId(words(e.summary), e.start?.dateTime ?? "", e.end?.dateTime ?? "");
   if (e.extendedProperties?.private?.caltabWords === hash) return null;
   const window = { from: Date.parse(e.start?.dateTime ?? ""), to: Date.parse(e.end?.dateTime ?? "") };
@@ -316,7 +332,9 @@ async function fromEvent(e: Written, { relay, states, wallet, world, position, m
   const order = "fix" in parsed ? parsed : await understand(parsed as Parsed, world, position);
   if ("fix" in order) return answer("NEEDS FIX", order.fix);
   if (!wallet) return answer("NEEDS FIX", "set the wallet first");
-  const placed = await place(relay, states, intentId("calendar", e.id, order.from), wallet, order);
+  const id = intentId("calendar", e.id, order.from);
+  if (held && held !== id) return answer("NEEDS FIX", `not changed: this event's order is ${states.get(held).status}; cancel it from its link first`, held);
+  const placed = await place(relay, states, id, wallet, order);
   return placed.rowId ? answer("PENDING", order.readback, placed.rowId) : answer("NEEDS FIX", placed.status);
 }
 

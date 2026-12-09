@@ -60,6 +60,8 @@ export async function watches(s: Sheets, relay: Relay, cal: Calendar | null, sta
   const grid: Cell[][] = Array.from({ length: 50 }, (_, i) => Array.from({ length: 8 }, (_, j) => rows[i]?.[j] ?? ""));
   const notes: string[] = Array(50).fill("");
   const seen = new Set<string>();
+  // watches whose row changes only if the grid is written: taken from the relay, or removed there
+  const notShown = new Set<string>();
 
   for (const [i, r] of grid.entries()) {
     if (!r[1] && !r[2]) {
@@ -74,6 +76,7 @@ export async function watches(s: Sheets, relay: Relay, cal: Calendar | null, sta
     // gone from the relay: removed elsewhere
     if (!there && agreed) {
       r.fill("");
+      notShown.add(id);
       delete known[id];
       continue;
     }
@@ -81,6 +84,7 @@ export async function watches(s: Sheets, relay: Relay, cal: Calendar | null, sta
     const edited = typeof body === "string" || JSON.stringify(body) !== agreed;
     if (!edited && there && mine(there) !== agreed) {
       grid[i] = rowOf(there);
+      notShown.add(id);
       known[id] = { ...known[id], body: mine(there) };
     } else if (typeof body === "string") notes[i] = body;
     else if (edited || !there) {
@@ -105,6 +109,7 @@ export async function watches(s: Sheets, relay: Relay, cal: Calendar | null, sta
       const free = grid.findIndex((r) => !r[1] && !r[2]);
       if (free < 0) break;
       grid[free] = rowOf(w);
+      notShown.add(id);
       known[id] = { body: mine(w) };
     }
   }
@@ -151,6 +156,11 @@ export async function watches(s: Sheets, relay: Relay, cal: Calendar | null, sta
   const typed = (g: Cell[][]) => JSON.stringify(Array.from({ length: 50 }, (_, i) => Array.from({ length: 8 }, (_, j) => g[i]?.[j] ?? "")));
   const changed = typed(grid) !== typed(rows);
   const moved = changed && typed((await s.get([L.watches]))[0]) !== typed(rows);
+  // rows left unwritten were not shown: forget that they were, or next time they read as removed here
+  if (moved) {
+    const before = JSON.parse(String(stored[0]?.[0] || "{}"));
+    for (const id of notShown) known[id] = { ...known[id], body: before[id]?.body };
+  }
   const writes: Write[] = [
     ...(changed && !moved ? [[L.watches, grid] as Write] : []),
     ...(moved ? [] : [[L.watchStatus, status] as Write]),
