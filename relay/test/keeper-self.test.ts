@@ -77,7 +77,8 @@ test("an order whose duty has finished, or whose window is long over, is forgott
   const done = await world();
   done.chain.duty = "landed";
   done.chain.now = 2100;
-  await done.first.tick(); // asks, finds no open duty, drops it
+  await done.first.tick(); // not seen open once: kept, in case the node was behind
+  await done.first.tick(); // twice: finished, dropped
   const afterDone = done.chain.sent.length;
   done.chain.duty = "open";
   await done.first.tick();
@@ -133,8 +134,20 @@ test("once the order has landed and the nonce has moved, the job is dropped and 
   w.chain.duty = "landed";
   w.chain.spent = true;
   await w.first.tick();
+  await w.first.tick();
   const url = `http://127.0.0.1:${(w.first.address() as { port: number }).port}/status`;
   assert.equal(((await (await fetch(url, { headers: { authorization: `Bearer ${"k".repeat(32)}` } })).json()) as { jobs: number }).jobs, 0);
   assert.equal(errors.mock.callCount(), 0);
+  w.first.close();
+});
+
+test("a duty read as not open once, by a node that was behind, does not cost the keeper the order", async () => {
+  const w = await world();
+  w.chain.now = 2100;
+  w.chain.duty = "landed"; // what the lagging node says
+  await w.first.tick();
+  w.chain.duty = "open"; // the next answer is right
+  await w.first.tick();
+  assert.equal(w.chain.sent.length, 2); // the opening, and the landing the keeper still sends
   w.first.close();
 });
