@@ -14,8 +14,8 @@ function person() {
   return { wallet, sign: (text: string) => sign(null, Buffer.from(text), privateKey).toString("base64") };
 }
 
-function serve() {
-  const server = relay("o".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 60 }] }), { testVenue: venue, site }).listen(0);
+function serve(options: object = {}) {
+  const server = relay("o".repeat(32), async () => ({ markets: [{ symbol: "SOL", mark_price: 60 }] }), { testVenue: venue, site, ...options }).listen(0);
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   const call = async (method: string, path: string, { body, cookie, origin = site, token }: { body?: unknown; cookie?: string; origin?: string; token?: string } = {}) => {
     const headers = { ...(origin && method !== "GET" && { origin }), ...(cookie && { cookie }), ...(token && { authorization: `Bearer ${token}` }) };
@@ -57,7 +57,7 @@ test("a session acts only for its own wallet, only from the site, and ends on si
   const bob = person();
   const a = (await signIn(ann)).set.split(";")[0];
   const b = (await signIn(bob)).set.split(";")[0];
-  assert.deepEqual((await call("GET", "/v1/me", { cookie: a })).body, { wallet: ann.wallet });
+  assert.deepEqual((await call("GET", "/v1/me", { cookie: a })).body, { wallet: ann.wallet, balanceLamports: null });
   assert.equal((await call("PUT", "/v1/rows/aaaaaaaaaaaa", { cookie: a, body: order(ann.wallet) })).status, 200);
   assert.equal((await call("PUT", "/v1/policy", { cookie: a, body: { perDayUsd: 100 } })).status, 200);
   assert.deepEqual((await call("GET", "/v1/rows", { cookie: b })).body, { rows: [] });
@@ -94,5 +94,24 @@ test("a user's own token reaches orders but not limits or tokens, and stops when
   assert.equal((await call("POST", "/v1/tokens", { cookie: a, body: { label: "six" } })).status, 429);
   assert.equal((await call("DELETE", `/v1/tokens/${made.id}`, { cookie: a })).status, 200);
   assert.equal((await call("GET", "/v1/rows", { token })).status, 401);
+  server.close();
+});
+
+test("who is signed in comes with the wallet's balance, read once in a while and never fatal", async () => {
+  let reads = 0;
+  let down = true;
+  const rpc: any = { getBalance: () => ({ send: async () => {
+    reads++;
+    if (down) throw new Error("rpc is down");
+    return { value: 1_500_000_000n };
+  } }) };
+  const { server, call, signIn } = serve({ rpc });
+  const a = (await signIn(person())).set.split(";")[0];
+  const balance = async () => (await call("GET", "/v1/me", { cookie: a })).body.balanceLamports;
+  assert.equal(await balance(), null);
+  down = false; // a failed read is not kept
+  assert.equal(await balance(), 1_500_000_000);
+  assert.equal(await balance(), 1_500_000_000);
+  assert.equal(reads, 2);
   server.close();
 });

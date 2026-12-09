@@ -400,6 +400,19 @@ export function relay(
     return { removed, kept };
   }
 
+  // The signed-in wallet's SOL, for the site's header: read at most every 30 s a wallet, null if unknown.
+  const balances = new Map<string, { until: number; value: Promise<number | null> }>();
+  function balance(wallet: string) {
+    const hit = balances.get(wallet);
+    if (hit && hit.until > Date.now()) return hit.value;
+    for (const [k, v] of balances) if (v.until <= Date.now()) balances.delete(k);
+    const value = rpc
+      ? rpc.getBalance(address(wallet), { commitment: "confirmed" }).send().then((r) => Number(r.value), () => (balances.delete(wallet), null))
+      : Promise.resolve(null);
+    balances.set(wallet, { until: Date.now() + 30_000, value });
+    return value;
+  }
+
   // what the dashboard shows first, in one answer
   function overview(tenant: string) {
     const { rows, watches } = of(tenant);
@@ -633,7 +646,7 @@ export function relay(
         fromSite();
         // what only a person at the site may do: who they are, and the tokens that act for them
         busy(signedIn);
-        if (url.pathname === "/v1/me" && method === "GET") return send(200, { wallet: signedIn });
+        if (url.pathname === "/v1/me" && method === "GET") return send(200, { wallet: signedIn, balanceLamports: await balance(signedIn) });
         if (url.pathname === "/v1/me" && method === "DELETE") {
           const done = await deleteData(signedIn);
           res.setHeader("set-cookie", users!.signOut(req.headers.cookie, true).cookie);
