@@ -47,7 +47,7 @@ export function parse(r: Cell[], wallet: string): OrderBody | string {
   };
 }
 
-export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, wallet: string, markets: any = {}, hideLinks = false) {
+export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, wallet: string, markets: any = {}, hideLinks = false, surface = "sheet") {
   // on a sheet others can view, the signing link stays in the calendar only
   const shown = (i: number, link: string) =>
     !hideLinks || !link ? link : Number(rows[i][6]) - Number(rows[i][5]) < 15 / 1440 ? "hidden (no calendar event under 15 minutes)" : "open from your calendar";
@@ -112,7 +112,10 @@ export async function syncOrders(s: Sheets, relay: Relay, cal: Calendar | null, 
       continue;
     }
     // an order stays with the wallet it was made for, whatever Settings lists first now
-    const { status, problem, state } = await offer(relay, states, known, id, parse(rows[i], known[id]?.wallet ?? wallet));
+    // the line column says when a row came from a calendar title or a Notion page instead
+    const line = String(rows[i][19] ?? "");
+    const from = line.startsWith("calendar:") ? "calendar" : line === "notion" ? "notion" : surface;
+    const { status, problem, state } = await offer(relay, states, known, id, parse(rows[i], known[id]?.wallet ?? wallet), from);
     const f = state?.fill;
     out.push([status, problem, shown(i, state?.link ?? ""), f?.price ?? "", f?.units ?? "", f?.fee ?? "", state?.receipt ?? "", f ? serial(f.time) : ""]);
   }

@@ -203,7 +203,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   if (cal) await titles(s, relay, cal, wallets[0] ?? "", network, state, Date.now());
   // Notion being down must not hold up the orders already in the sheet
   if (pages) await notionIntents(s, relay, pages, wallets[0] ?? "", network, state, Date.now()).catch((e) => console.error(reason(e)));
-  await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks);
+  await syncOrders(s, relay, cal, wallets[0] ?? "", state.markets, hideLinks, surface);
   // after the orders, so what they take is counted
   await policyTab(s, relay).catch((e) => console.error(reason(e)));
   await audit(s, relay, state.markets);

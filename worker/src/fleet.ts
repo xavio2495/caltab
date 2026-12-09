@@ -148,8 +148,10 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
     for (const [i, [c, owner]] of workspaces.entries())
       await attempt(c, async () => {
         const events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
-        if (c.kind === "sheet") await d.runSheet(snapshot(oneTick(counted(d.sheets(c.ref)))), relay, events, c.ref);
-        else await d.runNotion(c, d.notion(c), owner, relay, events);
+        // each order says which connection it came through
+        const through: Relay = (path, method, body) => relay(path, method, method === "PUT" && path.startsWith("/v1/rows/") ? { ...(body as object), connection: c.id } : body);
+        if (c.kind === "sheet") await d.runSheet(snapshot(oneTick(counted(d.sheets(c.ref)))), through, events, c.ref);
+        else await d.runNotion(c, d.notion(c), owner, through, events);
       });
     if (cal && !workspaces.length) errors.set(cal[0], "connected; it needs a sheet or a Notion page to work with");
 
