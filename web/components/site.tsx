@@ -1,6 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
-import { buttonVariants } from "@/components/ui/button";
+import { Account } from "@/components/account";
 import { REPO, WARNING } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
@@ -23,7 +23,7 @@ export function Header() {
         ))}
         <a href={REPO} className={cn(focus, "py-1 hover:text-foreground")}>GitHub</a>
       </nav>
-      <Link href="/app" className={cn(buttonVariants({ variant: "outline" }), "order-2 md:order-3")}>Open dashboard</Link>
+      <Account className="order-2 md:order-3" />
     </header>
   );
 }
@@ -38,22 +38,31 @@ export function Legal() {
 
 export function Footer() {
   return (
-    <footer className="border-t">
+    <footer>
       <p className="mx-auto max-w-6xl px-5 py-6 text-sm text-muted-foreground">{WARNING} <Legal /></p>
     </footer>
   );
 }
 
-/** A text page: header, one centred title and line, then the content. */
+/** One tile of a bento grid. The grid is six wide, so a tile takes 2, 3, 4 or all 6. */
+export function Tile({ className, children, ...props }: React.ComponentProps<"section">) {
+  return (
+    <section data-tile className={cn("flex min-w-0 flex-col gap-3 rounded-3xl border bg-white/80 p-6 shadow-sm backdrop-blur-sm md:p-8", className)} {...props}>
+      {children}
+    </section>
+  );
+}
+
+/** A text page: header, then one grid of tiles that opens with the title. */
 export function Page({ title, line, children }: { title: string; line: string; children: React.ReactNode }) {
   return (
     <>
       <Header />
-      <main className="mx-auto w-full max-w-4xl flex-1 space-y-16 px-5 py-12 md:py-20">
-        <div className="space-y-4 text-center">
-          <h1 className="text-4xl font-semibold tracking-tight text-balance md:text-5xl">{title}</h1>
-          <p className="mx-auto max-w-xl text-lg text-balance text-muted-foreground">{line}</p>
-        </div>
+      <main data-page className="mx-auto grid w-full max-w-6xl flex-1 content-start gap-3 px-5 py-6 md:grid-cols-6">
+        <Tile className="justify-end md:col-span-6 md:min-h-56">
+          <h1 className="text-4xl font-semibold tracking-tight text-balance md:text-6xl">{title}</h1>
+          <p className="max-w-xl text-lg text-balance text-muted-foreground">{line}</p>
+        </Tile>
         {children}
       </main>
       <Footer />

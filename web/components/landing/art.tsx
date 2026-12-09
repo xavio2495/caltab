@@ -25,25 +25,3 @@ export function Blob({ tone, className }: { tone: keyof typeof BLOBS; className?
     </span>
   );
 }
-
-/** The wall of a sphere seen from inside: its lines of latitude and longitude. */
-export function Sphere() {
-  const point = (lon: number, lat: number) => {
-    const [x, y, z] = [Math.sin(lon) * Math.cos(lat), Math.sin(lat), Math.cos(lon) * Math.cos(lat)];
-    // seen from a little behind the centre, which bows every line
-    const k = 760 / (z + 0.55);
-    return `${(720 + x * k).toFixed(1)} ${(450 + y * k).toFixed(1)}`;
-  };
-  const steps = Array.from({ length: 41 }, (_, i) => ((i - 20) / 20) * 1.45);
-  const rings = Array.from({ length: 15 }, (_, i) => ((i - 7) / 7) * 1.3);
-  const paths = [...rings.map((lon) => steps.map((lat) => point(lon, lat))), ...rings.map((lat) => steps.map((lon) => point(lon, lat)))];
-  return (
-    <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
-      <svg viewBox="0 0 1440 900" preserveAspectRatio="none" className="size-full text-foreground/[0.09] [mask-image:radial-gradient(ellipse_at_center,transparent_18%,#000_85%)]">
-        {paths.map((p, i) => <path key={i} d={`M${p.join(" L")}`} fill="none" stroke="currentColor" vectorEffect="non-scaling-stroke" />)}
-      </svg>
-      {/* the wall turns away towards the rim */}
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,#fff_30%,transparent_62%,rgb(94_110_160/0.16)_100%)]" />
-    </div>
-  );
-}
