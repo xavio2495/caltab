@@ -28,6 +28,8 @@ g() { gcloud --project "$PROJECT" --quiet "$@"; }
 have() { g "$@" >/dev/null 2>&1; }
 say() { printf '\n== %s\n' "$*"; }
 on_vm() { g compute ssh "$VM" --zone "$ZONE" --tunnel-through-iap --command "$1"; }
+# asked of Docker itself: the script already on the VM may be older than this one
+vm_image() { on_vm "sudo docker inspect caltab-relay-1 --format '{{.Config.Image}}'"; }
 service_json() { g run services describe "$SERVICE" --region "$REGION" --format=json; }
 run_url() { g run services describe "$SERVICE" --region "$REGION" --format='value(status.url)'; }
 ip() { g compute addresses describe "$VM" --region "$ADDRESS_REGION" --format='value(address)'; }
@@ -172,7 +174,9 @@ vm_off() {
 
 rollback() {
   say "VM: stop, letting Litestream write its last changes"
-  local stopped=yes
+  local stopped=yes image
+  # newer code may have written the database, so Cloud Run gets the image the VM runs
+  image=$(vm_image 2>/dev/null) || image=
   on_vm 'sudo ~/caltab/on-vm.sh stop' || stopped=no
   sleep 20
   if cannot_write "$SA"; then
@@ -186,7 +190,7 @@ rollback() {
   may_write "$OLD_SA"
   echo "waiting 90 s for both changes to take effect"
   sleep 90
-  g run services update "$SERVICE" --region "$REGION" --command= --args= --min-instances=1 --no-cpu-throttling >/dev/null
+  g run services update "$SERVICE" --region "$REGION" --command= --args= --min-instances=1 --no-cpu-throttling ${image:+--image="$image"} >/dev/null
   local url
   url=$(run_url)
   curl -sf -m 60 "$url/health" && echo
@@ -198,16 +202,21 @@ rollback() {
 # A few seconds without the relay, on the same VM and database: still one writer, nothing restored.
 update() {
   redirecting && on_vm 'sudo ~/caltab/on-vm.sh running' 2>/dev/null || { echo "The VM is not the live relay; update only follows a cutover."; exit 1; }
-  local image=${1:-}
+  local image=${1:-} previous public
+  previous=$(vm_image) || true
+  [ -n "$previous" ] || { echo "Cannot read the image the VM runs now; nothing was changed."; exit 1; }
+  local build=
   if [ -z "$image" ]; then
     [ -z "$(git status --porcelain -- ..)" ] || { echo "relay/ has uncommitted changes: commit them, or name an image."; exit 1; }
     image="$REGION-docker.pkg.dev/$PROJECT/caltab/relay:$(git rev-parse --short HEAD)"
+    build=yes
+  fi
+  # building again under the running tag would overwrite the very image to go back to
+  [ "$image" != "$previous" ] || { echo "The VM already runs $image; commit a change, or name another image."; exit 1; }
+  if [ -n "$build" ]; then
     say "Building $image"
     g builds submit .. --tag "$image"
   fi
-  local previous public
-  previous=$(on_vm 'sudo ~/caltab/on-vm.sh image')
-  [ -n "$previous" ] || { echo "Cannot read the image the VM runs now; nothing was changed."; exit 1; }
   # the address the VM already gives out stays, unless PUBLIC_URL says otherwise
   public=$(on_vm "awk -F'\t' '\$1 == \"PUBLIC_URL\" { print \$3 }' caltab/spec")
   PUBLIC_URL=${PUBLIC_URL:-$public}
@@ -226,6 +235,9 @@ update() {
     on_vm 'sudo ~/caltab/on-vm.sh prepare && sudo ~/caltab/on-vm.sh swap' || echo "THE OLD ONE DID NOT COME UP EITHER: ./vm.sh rollback"
     exit 1
   fi
+  # the redirect keeps the image too, so a rollback to Cloud Run runs code as new as the database
+  g run services update "$SERVICE" --region "$REGION" --image "$image" >/dev/null ||
+    echo "WARNING: Cloud Run still names an older image; before any rollback: gcloud run services update $SERVICE --region $REGION --project $PROJECT --image $image"
   say "Running $image. To go back: ./vm.sh update $previous"
 }
 

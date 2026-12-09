@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs on the relay VM, as root, from the directory vm.sh copied it into.
-#   install | prepare | wipe | start | swap | image | stop | running
+#   install | prepare | wipe | start | swap | stop | running
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./vars
@@ -66,8 +66,6 @@ case "$1" in
     compose up -d
     healthy
     ;;
-  # what the running relay was started from
-  image) docker inspect caltab-relay-1 --format '{{.Config.Image}}' ;;
   # a clean stop lets Litestream write its last changes
   stop) env_file && compose stop -t 30 ;;
   running) [ -n "$(docker ps -q -f name=caltab-relay -f status=running)" ] ;;

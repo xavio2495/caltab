@@ -15,7 +15,9 @@ case "$a" in
   "compute addresses describe"*) echo 203.0.113.5 ;;
   "compute instances describe"*) echo "${VM_STATUS:-TERMINATED}" ;;
   "compute scp"*) for f in "$@"; do case "$f" in */spec) cp "$f" "$LOG.spec" ;; */vars) grep ^IMAGE= "$f" >> "$LOG.images" ;; esac; done ;;
-  *"on-vm.sh image"*) echo x/relay:old ;;
+  # the script left on the VM by the cutover has no `image`: it says nothing and succeeds
+  *"on-vm.sh image"*) ;;
+  *"docker inspect"*) echo x/relay:old ;;
   *"awk -F"*) echo https://kept.example ;;
   *"on-vm.sh running"*) exit "${RUNNING:-1}" ;;
   *"on-vm.sh prepare && "*) exit 0 ;;
@@ -73,6 +75,15 @@ run "${live[@]}" SWAP_FAILS=1 ./vm.sh update x/relay:new
 check "update: an unhealthy image is replaced by the previous one" "$code/$(sent)/$(count 'prepare && ')" '1/x/relay:new>x/relay:old/1'
 run RUNNING=0 ./vm.sh update x/relay:new
 check "update: refused while Cloud Run is still the relay" "$code/$(count 'compute scp')" 1/0
+
+run "${live[@]}" ./vm.sh update x/relay:new
+check "update gives Cloud Run the same image, for a later rollback" "$(count 'update caltab-relay .*--image x/relay:new')" 1
+run "${live[@]}" SWAP_FAILS=1 ./vm.sh update x/relay:new
+check "update: a failed one leaves Cloud Run's image alone" "$(count 'update caltab-relay .*--image')" 0
+run "${live[@]}" ./vm.sh update x/relay:old
+check "update: the running image is not replaced by itself" "$code/$(count 'compute scp')/$(count 'builds submit')" 1/0/0
+run ./vm.sh rollback
+check "rollback runs the VM's current image on Cloud Run" "$(count 'update caltab-relay .*--command= .*--image=x/relay:old')" 1
 
 rm -rf "$T"
 exit $failed
