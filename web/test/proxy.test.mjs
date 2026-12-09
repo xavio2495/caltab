@@ -33,3 +33,12 @@ test("/v1 takes a user's own token and never a browser's session", () => {
   assert.equal(got.headers.authorization, "Bearer ct_abc");
   assert.ok(!("cookie" in got.headers));
 });
+
+test("with a relay but no secret, nothing is forwarded", () => {
+  const secret = process.env.PROXY_SECRET;
+  delete process.env.PROXY_SECRET;
+  const res = proxy(new NextRequest("https://site.test/api/rows"));
+  process.env.PROXY_SECRET = secret;
+  assert.equal(res.status, 503);
+  assert.equal(res.headers.get("x-middleware-rewrite"), null);
+});
