@@ -191,6 +191,22 @@ test("cancel and a withdrawn nonce account end a duty without payout", async () 
   w.covered();
 });
 
+test("an emptied wallet cannot make its own order unsendable: the keeper pays the fee", async () => {
+  const w = await world();
+  const b = await w.bond();
+  // everything the user holds is taken away after the duty opens
+  w.vm.expireBlockhash();
+  await w.ok([getTransferSolInstruction({ source: w.user, destination: w.stranger.address, amount: w.lamports(w.user.address) as never })], [w.keeper, w.user]);
+  assert.equal(w.lamports(w.user.address), 0n);
+  const before = await w.position();
+  w.at(b.instant + 1n);
+  const r = w.submit(b.landing);
+  assert.ok(r.ok, r.why);
+  assert.deepEqual([b.state().state, w.reserved()], ["landed", 0n]);
+  assert.equal((await w.position()) - before, 100n);
+  w.covered();
+});
+
 test("neither side can cheat the other", async () => {
   const w = await world();
   const b = await w.bond();

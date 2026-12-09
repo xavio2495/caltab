@@ -510,7 +510,7 @@ test("bonded rows: the keeper accepts and runs the order; a stopped keeper leave
   assert.equal((await send(await signTransactionMessageWithSigners(init))).err, null);
 
   const keeperToken = "k".repeat(32);
-  const service = keeper({ signer: keeperSigner, token: keeperToken, program, payout: 20_000_000n, venue, rpc }).listen(0);
+  const service = keeper({ signer: keeperSigner, token: keeperToken, program, payout: 20_000_000n, venue, rpc, maxPerWallet: 2 }).listen(0);
   const keeperUrl = `http://127.0.0.1:${(service.address() as { port: number }).port}`;
   let stopped = false;
   const bonded = {
@@ -519,7 +519,7 @@ test("bonded rows: the keeper accepts and runs the order; a stopped keeper leave
       if (stopped && path === "/land") throw new Error("keeper is down");
       const res = await fetch(keeperUrl + path, { method: "POST", headers: { authorization: `Bearer ${keeperToken}` }, body: JSON.stringify(body) });
       const data = (await res.json()) as any;
-      if (!res.ok) throw new Error(data.error);
+      if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status }); // as the real client does
       return data;
     },
   };
@@ -571,12 +571,17 @@ test("bonded rows: the keeper accepts and runs the order; a stopped keeper leave
 
   // D1: the user moves the nonce authority away before the window; the watcher releases at once
   const third = await bondRow("b0b0b0b0b003", 120);
+  // two duties of this wallet are now open (the unsent one and this): the keeper takes no third
+  await assert.rejects(bondRow("b0b0b0b0b004", 120), /already has 2 bonded orders open/);
+  assert.equal(row("b0b0b0b0b004").status, "pending");
   const nonceAccount = await nonceAddress(owner.address, "b0b0b0b0b003");
   const other = await generateKeyPairSigner();
   await sendNow([getAuthorizeNonceAccountInstruction({ nonceAccount, nonceAuthority: owner, newNonceAuthority: other.address })]);
   await until("released", async () => (await tick(server.rows, rpc, venue, undefined, false, bonded), row("b0b0b0b0b003").status === "missed"));
   assert.equal(row("b0b0b0b0b003").duty!.state, "released");
   assert.ok(Number(await chainTime()) < third.start, "released before the window even opened");
+  // and with one released there is room again
+  await bondRow("b0b0b0b0b005", 120);
   server.close();
   service.close();
 });

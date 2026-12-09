@@ -21,6 +21,7 @@ import {
   getSignatureFromTransaction,
   getTransactionDecoder,
   partiallySignTransaction,
+  type Address,
   type KeyPairSigner,
   type Rpc,
   type SolanaRpcApi,
@@ -28,7 +29,7 @@ import {
 import { fetchSysvarClock } from "@solana/sysvars";
 import { fetchMaybeNonce } from "@solana-program/system";
 import { accounts, carries, landTransaction, openTransaction, sla, type Bond } from "./bonded.ts";
-import { readDuty, release as releaseDuty } from "./duty.ts";
+import { DUTY_SIZE, poolAddress, readDuty, release as releaseDuty } from "./duty.ts";
 import { orderInstruction, type Row, type Venue } from "./order.ts";
 import { endpoints, patientRpc } from "./rpc.ts";
 import { nonceAddress } from "./steps.ts";
@@ -46,7 +47,7 @@ class Refused extends Error {
 
 const decode = (wire: unknown) => getTransactionDecoder().decode(getBase64Encoder().encode(String(wire)));
 
-export function keeper({ signer, token, program, payout, venue, rpc, chainTime }: {
+export function keeper({ signer, token, program, payout, venue, rpc, chainTime, maxPerWallet = 0 }: {
   signer: KeyPairSigner;
   token: string;
   program: string;
@@ -54,6 +55,9 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime }
   venue: Venue;
   rpc: Rpc<SolanaRpcApi>;
   chainTime?: () => Promise<number>;
+  // open duties one wallet may hold at once; 0 is no limit. Wallets are free, so this shares the pool
+  // out fairly and guards nothing: what bounds the pool's loss is its own balance, on chain.
+  maxPerWallet?: number;
 }) {
   if (token.length < 32) throw new Error("KEEPER_TOKEN must be at least 32 characters");
   const want = createHash("sha256").update(`Bearer ${token}`).digest();
@@ -97,6 +101,37 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime }
     return !value.err;
   }
 
+  // openings sent but perhaps not yet visible on chain, so quick requests cannot slip past the cap
+  const sent = new Map<string, { wallet: string; until: number }>();
+  const turns = new Map<string, Promise<unknown>>();
+  async function underCap(row: Row, duty: string) {
+    const pool = await poolAddress(program as Address, signer.address, venue.exchange.programId as Address);
+    const held = await rpc
+      .getProgramAccounts(program as Address, {
+        encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 0 },
+        // an open duty (state 1) of this pool and this wallet
+        filters: [{ dataSize: DUTY_SIZE }, { memcmp: { offset: 0n, bytes: "2" as never, encoding: "base58" } }, { memcmp: { offset: 1n, bytes: pool as never, encoding: "base58" } }, { memcmp: { offset: 33n, bytes: row.wallet as never, encoding: "base58" } }],
+      })
+      .send();
+    const open = new Set<string>(held.map((a) => a.pubkey));
+    for (const [account, s] of sent) {
+      if (s.until < Date.now()) sent.delete(account);
+      if (s.wallet !== row.wallet || !sent.has(account) || open.has(account)) continue;
+      // once its account exists the chain's own list speaks for it, whatever state it is in
+      const { value } = await rpc.getAccountInfo(account as Address, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 0 } }).send();
+      if (value) sent.delete(account);
+      else open.add(account);
+    }
+    open.delete(duty);
+    if (open.size >= maxPerWallet) throw new Refused(429, `this wallet already has ${maxPerWallet} bonded orders open`);
+  }
+  // one at a time for a wallet, so two requests cannot both see room for the last place
+  function inTurn<T>(wallet: string, work: () => Promise<T>) {
+    const next = (turns.get(wallet) ?? Promise.resolve()).catch(() => {}).then(work);
+    turns.set(wallet, next);
+    return next.finally(() => turns.get(wallet) === next && turns.delete(wallet));
+  }
+
   // Accept a duty: the user's signed opening and signed order, both exactly what these terms give.
   async function accept(body: any) {
     const { row, nonceAccount } = await terms(body);
@@ -108,7 +143,14 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime }
     if (!(await carries(open, expected, row.wallet))) throw new Refused(400, "not this order's opening, signed by its wallet");
     if (!(await carries(decode(body.landing), await landTransaction(row, venue, bond, nonceAccount, nonce), row.wallet))) throw new Refused(400, "not this order, signed by its wallet");
     if (!(await venueTakes(row))) throw new Refused(409, "the venue would refuse this order now");
-    return { signature: await send(open) };
+    if (!maxPerWallet) return { signature: await send(open) };
+    const { duty } = await accounts(row, bond, nonceAccount, nonce);
+    return inTurn(row.wallet, async () => {
+      await underCap(row, duty);
+      const signature = await send(open);
+      sent.set(duty, { wallet: row.wallet, until: Date.now() + 150_000 });
+      return { signature };
+    });
   }
 
   // Run the order, only while its window is open on the chain's clock.
@@ -175,6 +217,7 @@ if (import.meta.main) {
     token: env("KEEPER_TOKEN"),
     program: address(env("DUTY_PROGRAM")),
     payout: BigInt(env("KEEPER_PAYOUT_LAMPORTS") || "20000000"),
+    maxPerWallet: Number(env("KEEPER_MAX_PER_WALLET") || 0),
     venue: JSON.parse(readFileSync(env("VENUE_FILE"), "utf8")),
     rpc: patientRpc(endpoints(process.env).http),
   }).listen(port, () => console.log(`keeper ${signer.address} on :${port}`));
