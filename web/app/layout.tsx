@@ -5,9 +5,14 @@ import { cn } from "@/lib/utils";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 
+const title = "Caltab: Solana perps from the tools you already use";
+const description = "Solana perps from the tools you already use: Sheets, Excel, Calendar, Notion or your AI. Signed in your own wallet. Devnet.";
+
 export const metadata: Metadata = {
-  title: "Caltab: your risk sheet places the order, your wallet signs it",
-  description: "Solana perps from the tools you already use: Sheets, Excel, Calendar, Notion or your AI. Signed in your own wallet. Devnet.",
+  title,
+  description,
+  openGraph: { title, description, siteName: "Caltab", type: "website" },
+  twitter: { card: "summary", title, description },
   icons: { icon: "/caltab-icon.svg" },
 };
 
