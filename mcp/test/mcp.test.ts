@@ -114,7 +114,9 @@ test("a signed-in client gets exactly these tools, and drafts a pending row", as
     return client;
   };
   await assert.rejects(connect(tokens.refresh_token));
-  await assert.rejects(connect(`${tokens.access_token.slice(0, -2)}aa`));
+  // a character well inside the signature: the last ones carry spare bits and may decode the same
+  const at = tokens.access_token.length - 20;
+  await assert.rejects(connect(`${tokens.access_token.slice(0, at)}${tokens.access_token[at] === "A" ? "B" : "A"}${tokens.access_token.slice(at + 1)}`));
   const client = await connect(tokens.access_token);
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(names, ["audit_row", "cancel_row", "draft_hedge", "draft_order", "get_hedges", "get_pm", "get_quote", "get_state", "list_fired", "list_rows", "watch_create", "watch_delete", "watch_list", "watch_pause"]);
@@ -233,26 +235,26 @@ test("hosted: any account's wallet connects its own AI, which the site can revok
 
 test("back in one-owner mode, a stranger's hosted token is worth nothing", async () => {
   const stranger = signer();
-  const at = (port: number) => `http://localhost:${port}`;
-  const same = { ...owner, publicUrl: at(18792) };
+  // both servers call themselves this; each listens wherever it can, so no connection to one is reused for the other
+  const same = { ...owner, publicUrl: "http://localhost:18792" };
+  const listening = (server: ReturnType<ReturnType<typeof app>["listen"]>) => `http://localhost:${(server.address() as { port: number }).port}`;
   // hosted: the stranger connects their own AI
   const of = () => (async () => ({ version: "0" })) as never;
-  const hosted = app({ ...same, wallets: [] }, relayClient(backendUrl, agentToken), of).listen(18792);
-  const clientId = ((await (await fetch(`${at(18792)}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none" }) })).json()) as any).client_id;
-  const page = await (await fetch(`${at(18792)}/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256" })}`)).text();
+  const hosted = app({ ...same, wallets: [] }, relayClient(backendUrl, agentToken), of).listen(0);
+  const url = listening(hosted);
+  const clientId = ((await (await fetch(`${url}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: "none" }) })).json()) as any).client_id;
+  const page = await (await fetch(`${url}/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: redirect, response_type: "code", code_challenge: challenge, code_challenge_method: "S256" })}`)).text();
   const message = unescape(/<pre id="message">([^<]*)<\/pre>/.exec(page)![1]);
-  const back = await fetch(`${at(18792)}/consent`, form({ ticket: /name="ticket" value="([^"]+)"/.exec(page)![1], address: stranger.address, signature: sign(null, Buffer.from(message.replace("{address}", stranger.address)), stranger.key).toString("base64") }));
+  const back = await fetch(`${url}/consent`, form({ ticket: /name="ticket" value="([^"]+)"/.exec(page)![1], address: stranger.address, signature: sign(null, Buffer.from(message.replace("{address}", stranger.address)), stranger.key).toString("base64") }));
   const code = new URL(back.headers.get("location")!).searchParams.get("code")!;
-  const grant = (data: Record<string, string>) => fetch(`${at(18792)}/token`, form({ client_id: clientId, ...data }));
+  const grant = (data: Record<string, string>, to = url) => fetch(`${to}/token`, form({ client_id: clientId, ...data }));
   const tokens = (await (await grant({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: redirect })).json()) as any;
-  hosted.closeAllConnections();
-  await new Promise((done) => hosted.close(done));
+  hosted.close();
 
-  const single = app(same, relayClient(backendUrl, agentToken)).listen(18792);
-  const res = await fetch(`${at(18792)}/mcp`, { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}`, connection: "close" }, body: "{}" });
+  const single = app(same, relayClient(backendUrl, agentToken)).listen(0);
+  const res = await fetch(`${listening(single)}/mcp`, { method: "POST", headers: { authorization: `Bearer ${tokens.access_token}` }, body: "{}" });
   assert.equal(res.status, 401);
-  assert.equal((await grant({ grant_type: "refresh_token", refresh_token: tokens.refresh_token })).status, 400);
-  single.closeAllConnections();
+  assert.equal((await grant({ grant_type: "refresh_token", refresh_token: tokens.refresh_token }, listening(single))).status, 400);
   single.close();
 });
 
