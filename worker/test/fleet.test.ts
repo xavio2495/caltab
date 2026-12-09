@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, publicEncrypt, constants } from "node:crypto";
 import { test } from "node:test";
+import { share } from "../src/share.ts";
 import { intentId } from "../src/intents.ts";
 import { fleet, kept, openBox, shown, type Connection, type Deps } from "../src/fleet.ts";
 import { ApiError, type Sheets } from "../src/google.ts";
@@ -165,4 +166,17 @@ test("an order says which connection it came through; nothing else is added to o
   await w.run();
   assert.deepEqual(sent.find(([p]) => p.startsWith("/v1/rows/"))![1], { surface: "sheet", connection: "a" });
   assert.deepEqual(sent.find(([p]) => p.startsWith("/v1/watches/"))![1], { market: "SOL" });
+});
+
+test("nothing a hosted refresh logs or reports carries what a cell said", async (t) => {
+  const logged: string[] = [];
+  t.mock.method(console, "error", (...a: unknown[]) => void logged.push(a.join(" ")));
+  process.env.WORKER_SERVICE_TOKEN = "x".repeat(32);
+  t.after(() => delete process.env.WORKER_SERVICE_TOKEN);
+  const leak = new ApiError(400, "google 400: Invalid value at 'data': \"my salary is 9000\"");
+  const w = world([conn("a", "t")], { runSheet: async () => Promise.reject(leak) });
+  await w.run();
+  await share(async () => Promise.reject(leak), "sheet", 0, false, []);
+  assert.doesNotMatch(logged.join("\n") + JSON.stringify([...w.status.values()]), /salary/);
+  assert.ok(logged.length >= 2);
 });
