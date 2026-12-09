@@ -225,3 +225,23 @@ test("a mandate with a backlog does not keep another from being read in the same
   assert.equal(by(OTHERS), 2); // all of the small one's, though the big one has thirty waiting
   assert.equal(by(MANDATE), 5); // and its share of the big one's
 });
+
+test("past the room kept for waiting signatures only the newest are read, and it is said", async () => {
+  const { rpc } = fake(12, good);
+  const { watching, store } = watch(rpc, { page: 3, waiting: 4 });
+  await watching.add(AGENT, MANDATE);
+  assert.equal(await watching.scan(), 4);
+  assert.equal(store.list().length, 4);
+  assert.ok(watching.unread(AGENT) >= 1);
+});
+
+test("the chain is asked who owns a mandate only when there is something to record", async () => {
+  const { rpc } = fake(0, good);
+  let asked = 0;
+  const counting = { ...rpc, getAccountInfo: () => (asked++, rpc.getAccountInfo()) };
+  const { watching } = watch(counting);
+  await watching.add(AGENT, MANDATE); // once, to check it is theirs
+  await watching.scan();
+  await watching.scan();
+  assert.equal(asked, 1);
+});

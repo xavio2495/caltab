@@ -94,10 +94,11 @@ const PER_TENANT = 20; // mandates one tenant may have watched
 const IN_ALL = 500; // and all of them together
 const PER_PASS = 200; // transactions read in one pass over every mandate, so one busy mandate cannot starve the rest
 const PAGE = 1000; // signatures the network returns at most in one answer
-const PAGES = 50; // pages read for one mandate at a time: more than that is junk or a flood, and is said so
+const PAGES = 10; // pages read for one mandate at a time: more than that is junk or a flood, and is said so
+const WAITING = 100_000; // signatures kept to read later, over every mandate: the relay is a small machine
 const GIVE_UP = 20; // passes a transaction may come back empty before it is set aside
 
-export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcApi> | null, venue: Venue | null, rowsOf: (tenant: string) => Rows, home = "", limits: { page?: number; perPass?: number } = {}) {
+export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcApi> | null, venue: Venue | null, rowsOf: (tenant: string) => Rows, home = "", limits: { page?: number; perPass?: number; waiting?: number } = {}) {
   const PAGE_SIZE = limits.page ?? PAGE;
   const list = (tenant: string) => db.prepare("SELECT address FROM mandates WHERE tenant = ?").all(tenant) as { address: string }[];
   // what goes out over HTTP, where a whole number too big for a double is a string
@@ -160,8 +161,16 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
               before = page[page.length - 1].signature;
             }
             news = found.reverse() as never;
+            // past the room all mandates share, only the newest are kept
+            const others = [...waiting].reduce((n, [k, v]) => n + (k === slot ? 0 : v.length), 0);
+            const room = Math.max((limits.waiting ?? WAITING) - others, 0);
+            if (news.length > room) {
+              logEvent(db, tenant, "unread", key.slice(0, 12), `too many new transactions waiting to be read: only the newest ${room} of this mandate's were kept`);
+              news = news.slice(news.length - room);
+            }
           }
-          const owner = (await state(key).catch(() => null))?.owner ?? tenant;
+          // the chain is asked who owns the mandate only when there is something to record
+          let owner: string | undefined;
           let done: string | null = null;
           let used = 0;
           for (const s of news as { signature: Signature; err: unknown }[]) {
@@ -174,6 +183,7 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
                 empty.set(s.signature, tries);
                 if (tries < GIVE_UP) break;
                 logEvent(db, tenant, "unread", s.signature.slice(0, 12), "the network never returned a transaction on this mandate");
+                empty.delete(s.signature);
               } else {
                 empty.delete(s.signature);
                 budget--;
@@ -188,9 +198,10 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
                 if (unread) logEvent(db, tenant, "unread", s.signature.slice(0, 12), `${unread} order(s) on this mandate could not be read from the logs`);
                 const at = Number(tx.blockTime);
                 for (const fill of fills.filter((f) => f.mandate === key)) {
+                  owner ??= (await state(key).catch(() => null))?.owner ?? tenant;
                   if (rowsOf(tenant).record({
                     id: createHash("sha256").update(`${s.signature}:${fill.id}`).digest("hex").slice(0, 12),
-                    wallet: owner, market: fill.market, side: fill.side, units: String(fill.units), limit: String(fill.limit),
+                    wallet: owner!, market: fill.market, side: fill.side, units: String(fill.units), limit: String(fill.limit),
                     notBefore: at, notAfter: at, reduceOnly: fill.reduceOnly, mode: "sign", status: "filled", ran: true, account: key, surface: "agent", mandate: key, savedAt: at * 1000,
                     fill: { price: fill.price, units: fill.units, fee: 0, signature: s.signature, time: at * 1000 },
                   })) recorded++;
