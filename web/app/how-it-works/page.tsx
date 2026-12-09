@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { Fragment } from "react";
 import { SetupChooser } from "@/components/setup-chooser";
@@ -123,6 +124,11 @@ export default function HowItWorks() {
           ))}
         </Fragment>
       ))}
+      <Tile wedge="purple" cut="arc" className="items-start md:col-span-4 md:col-start-2">
+        <p className="rounded-full border px-3 py-1 text-xs font-medium">Coming soon</p>
+        <h3 className="flex items-center gap-2 text-xl font-semibold tracking-tight"><ShieldCheck aria-hidden className="size-5" /> Agent mandates</h3>
+        <p className="text-muted-foreground">Let your AI trade up to a limit you set, revocable any time.</p>
+      </Tile>
       <h2 className="pt-8 text-center text-3xl font-semibold tracking-tight md:col-span-6">Four steps</h2>
       {STEPS.map(({ title, line, drawing }, i) => (
         <Tile key={title} join={i % 2 ? "down" : ["right", "down"]} className={`justify-between ${SPANS[i]}`}>
