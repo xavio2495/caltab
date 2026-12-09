@@ -56,26 +56,34 @@ function Panel({ part, verb, line, tone }: { part: number[]; verb: string; line:
 
 function NoKey() {
   const f = useCurrentFrame();
-  const strike = ramp(f, 20, 40);
+  const strike = ramp(f, 30, 48);
   return (
     <>
-      <div style={{ position: "absolute", left: 0, right: 0, top: 150, textAlign: "center" }}>
-        <Words text={"Never holds\na key"} at={4} size={120} />
+      <div style={{ position: "absolute", left: 0, right: 0, top: 120, textAlign: "center" }}>
+        <Words text="Never holds a key" at={2} size={104} />
       </div>
-      <div style={{ position: "absolute", left: 0, right: 0, top: 560, display: "flex", justifyContent: "center", alignItems: "center", gap: 44 }}>
-        <Pop at={14}>
-          <div style={{ position: "relative", ...pane, padding: "26px 44px", fontSize: 54, fontWeight: 600, display: "flex", alignItems: "center", gap: 20 }}>
-            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke={C.ink} strokeWidth="2" strokeLinecap="round"><circle cx="8" cy="15" r="4" /><path d="M11 12l9-9M16 7l3 3M14 9l2 2" /></svg> private key
-            <span style={{ position: "absolute", left: 20, right: 20, top: "50%", height: 8, borderRadius: 4, background: C.red, transform: `scaleX(${strike})`, transformOrigin: "0 50%" }} />
+      <div style={{ position: "absolute", left: 0, right: 0, top: 330, bottom: 200, display: "flex", alignItems: "center", justifyContent: "center", gap: 90 }}>
+        <div style={{ display: "grid", gap: 22 }}>
+          {[["claude.svg", "Claude"], ["", "ChatGPT"], ["", "Grok"]].map(([logo, name], i) => (
+            <Pop key={name} at={10 + i * 8}>
+              <div style={{ ...pane, padding: "16px 36px", display: "flex", alignItems: "center", gap: 18, fontSize: 44, fontWeight: 600, minWidth: 330 }}>
+                {logo ? <Logo file={logo} size={52} /> : <span style={{ width: 52, height: 52, borderRadius: 99, background: C.soft, display: "grid", placeItems: "center", fontSize: 30, color: C.muted }}>{name[0]}</span>}{name}
+              </div>
+            </Pop>
+          ))}
+        </div>
+        <span style={{ fontSize: 100, color: C.muted, opacity: ramp(f, 22, 34) }}>→</span>
+        <Pop at={26}>
+          <div style={{ position: "relative", ...pane, padding: "34px 60px", fontSize: 72, fontWeight: 700, display: "flex", alignItems: "center", gap: 28, letterSpacing: "-0.02em" }}>
+            <svg width="110" height="110" viewBox="0 0 24 24" fill="none" stroke={C.ink} strokeWidth="2" strokeLinecap="round"><circle cx="8" cy="15" r="4" /><path d="M11 12l9-9M16 7l3 3M14 9l2 2" /></svg>
+            private key
+            <span style={{ position: "absolute", left: 24, right: 24, top: "50%", height: 12, borderRadius: 6, background: C.red, transform: `scaleX(${strike})`, transformOrigin: "0 50%" }} />
           </div>
         </Pop>
-        <span style={{ fontSize: 60, color: C.muted }}>→</span>
-        <Pop at={44}>
-          <div style={{ ...pane, padding: "26px 44px", fontSize: 54, fontWeight: 600, borderColor: C.purple, borderWidth: 3 }}>You sign in your wallet</div>
-        </Pop>
       </div>
-      <Sfx name="deny" at={24} volume={0.4} />
-      <Sfx name="chime" at={46} volume={0.5} />
+      <Pop at={54} style={{ position: "absolute", left: 0, right: 0, top: 820, display: "flex", justifyContent: "center" }}><Tag tone="purple" size={52}>drafts only · you sign</Tag></Pop>
+      <Sfx name="deny" at={34} volume={0.5} />
+      <Sfx name="chime" at={56} volume={0.5} />
     </>
   );
 }
