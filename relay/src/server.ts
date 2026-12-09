@@ -490,12 +490,15 @@ export function relay(
     if (url.pathname === "/v1/hedges") return { hedges: hedges.list() };
     if (url.pathname === "/v1/overview") return overview(tenant);
     if (url.pathname === "/v1/markets/history") {
-      const market = url.searchParams.get("market") ?? "";
+      const several = url.searchParams.get("markets")?.split(",") ?? null;
+      const asked = several ?? [url.searchParams.get("market") ?? ""];
       const span = url.searchParams.get("span") ?? "2h";
-      if (!/^[A-Z0-9]{1,16}$/.test(market) || (span !== "2h" && span !== "24h")) throw new RowError(400, "market is a symbol and span is 2h or 24h");
+      if (asked.length > 10 || !asked.every((m) => /^[A-Z0-9]{1,16}$/.test(m)) || (span !== "2h" && span !== "24h"))
+        throw new RowError(400, "market is a symbol, or markets up to 10 of them, and span is 2h or 24h");
       const [timeframe, count] = span === "2h" ? (["1m", 120] as const) : (["5m", 288] as const);
-      const candles: any[] = await cached(`/v1/candles/${market}?timeframe=${timeframe}&limit=${count}`, 30_000);
-      return { market, span, points: candles.map((c) => [c.time, c.markClose]) };
+      const points = async (market: string) => ((await cached(`/v1/candles/${market}?timeframe=${timeframe}&limit=${count}`, 30_000)) as any[]).map((c) => [c.time, c.markClose]);
+      if (!several) return { market: asked[0], span, points: await points(asked[0]) };
+      return { span, series: Object.fromEntries(await Promise.all(asked.map(async (m) => [m, await points(m)]))) };
     }
     if (url.pathname === "/v1/watches") return { watches: watches.list() };
     if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };
@@ -503,7 +506,8 @@ export function relay(
     const audited = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})\/audit$/);
     if (audited) return audit(audited[1], rows);
     if (url.pathname === "/v1/state") {
-      const wallet = url.searchParams.get("wallet");
+      // the site's session already says who: its address need not travel in the URL
+      const wallet = url.searchParams.get("wallet") ?? (as === "dashboard" ? tenant : null);
       if (wallet && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) throw new RowError(400, "bad wallet");
       const network = url.searchParams.get("network") ?? "mainnet";
       if (network !== "mainnet" && network !== "testnet") throw new RowError(400, "network is mainnet or testnet");

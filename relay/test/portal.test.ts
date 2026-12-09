@@ -242,10 +242,14 @@ test("each order says which surface made it, and one call gives the dashboard it
   // positions for the signed-in wallet, from its own filled orders
   const state = (await me("GET", `/v1/state?network=testnet&wallet=${who.wallet}`)).body;
   assert.deepEqual(state.account.positions.map((p: any) => [p.market, p.size]), [["SOL", 1]]);
+  // a session need not name itself; a token client still does
+  assert.deepEqual((await me("GET", "/v1/state?network=testnet")).body.account, state.account);
+  assert.equal((await hosted("GET", "/v1/state?network=testnet")).body.account, null);
 
   assert.deepEqual((await me("GET", "/v1/markets/history?market=SOL&span=24h")).body, { market: "SOL", span: "24h", points: [[1000, 60], [2000, 61]] });
   await me("GET", "/v1/markets/history?market=SOL&span=24h");
   assert.deepEqual(asked.filter((p) => p.startsWith("/v1/candles/")), ["/v1/candles/SOL?timeframe=5m&limit=288"]);
-  for (const query of ["market=sol", "market=SOL&span=7d", ""]) assert.equal((await me("GET", `/v1/markets/history?${query}`)).status, 400, query);
+  assert.deepEqual((await me("GET", "/v1/markets/history?markets=SOL,BTC&span=2h")).body, { span: "2h", series: { SOL: [[1000, 60], [2000, 61]], BTC: [[1000, 60], [2000, 61]] } });
+  for (const query of [`markets=${Array(11).fill("SOL").join()}`, "markets=SOL,btc", "markets=", "market=sol", "market=SOL&span=7d", ""]) assert.equal((await me("GET", `/v1/markets/history?${query}`)).status, 400, query);
   server.close();
 });
