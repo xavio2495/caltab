@@ -36,7 +36,7 @@ const options = (...names: string[]) => ({ select: { options: names.map((name) =
 const ORDERS = "Caltab orders";
 /** How long a setup's claim on a page holds without being renewed (it renews at every full refresh). */
 const LEASE_MS = 20 * 60_000;
-export const PAGE_TAKEN = "this page is already served by another Caltab setup: it is left alone until that one has been quiet for 20 minutes";
+export const PAGE_TAKEN = "this page is already served by another Caltab setup: it is left alone until that one has been quiet for 20 minutes. Two setups under different Notion integrations are told apart only if the integration may read users";
 const SCHEMA: Record<string, Record<string, object>> = {
   Settings: { ...NAME, Value: words, "In use": words, Mark: words },
   Model: { ...NAME, Value: num, Formula: words, Role: options("driver", "line", "target", "hedge"), Market: words, Kind: options("binary", "continuous"), Bump: num, Computed: num, Problem: words, Mark: words },
@@ -171,6 +171,22 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     else if (value) await make("Settings", { Name: title(name), Value: long(value) });
     return value;
   }
+  /**
+   * Whether an editor is an integration: this one, or, where the integration may read users, any. A
+   * setup under another integration (the hosted service beside one's own token) is then still seen.
+   */
+  const kinds = new Map<string, boolean>();
+  async function byIntegration(id?: string) {
+    if (!id) return false;
+    if (id === (await bot())) return true;
+    // an answer is kept, a failure is not: it may be only that users cannot be read yet
+    if (!kinds.has(id)) {
+      const user: any = await call("GET", `/users/${id}`).catch(() => null);
+      if (!user) return false;
+      kinds.set(id, user.type === "bot");
+    }
+    return kinds.get(id)!;
+  }
   // who serves this page: a line each setup renews, which the other reads before it does anything
   const who = createHash("sha256").update(secret).digest("hex").slice(0, 12);
   const ticked = new Map<string, any>(); // hedge pages seen ticked by the last placements()
@@ -221,7 +237,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     async lease(now: number) {
       const line = (await pages("Settings")).find((p) => str(p.properties.Name) === "Caltab served by");
       // only this integration's own write is a claim: a person editing the line, or a time far ahead, is not
-      const [other, at] = line && line.last_edited_by?.id === (await bot()) ? str(line.properties.Value).split(" ") : [];
+      const [other, at] = line && (await byIntegration(line.last_edited_by?.id)) ? str(line.properties.Value).split(" ") : [];
       if (other && other !== who && Number(at) <= now + 60_000 && now - Number(at) < LEASE_MS) {
         await note("Status", PAGE_TAKEN);
         return false;
