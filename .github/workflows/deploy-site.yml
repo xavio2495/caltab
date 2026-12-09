@@ -1,0 +1,42 @@
+name: Deploy site
+
+# The site goes to production only from a release tag (vX.Y.Z); pushes to branches never deploy.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_ORG_ID: team_GJ1oSckESJPTMtPpyCA9zAvM
+      VERCEL_PROJECT_ID: prj_qLxgyC43sDNKx6JM7d6qIyPUwYBa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install
+        run: |
+          (cd excel && npm ci)
+          (cd web && npm ci)
+      - name: Check
+        working-directory: web
+        run: |
+          npx next typegen
+          npx tsc --noEmit
+          npm run lint
+          npm test
+      - name: Build the Excel add-in into the site
+        working-directory: web
+        run: npm run excel
+      - name: Deploy to production
+        working-directory: web
+        run: |
+          npx vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
+          npx vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+          npx vercel deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}"
