@@ -245,3 +245,10 @@ test("the chain is asked who owns a mandate only when there is something to reco
   await watching.scan();
   assert.equal(asked, 1);
 });
+
+test("the portal schema is valid JSON and describes the mandate routes", async () => {
+  const { readFileSync } = await import("node:fs");
+  const schema = JSON.parse(readFileSync(new URL("../schema/portal.schema.json", import.meta.url), "utf8"));
+  assert.match(schema.description, /GET \/v1\/mandates/);
+  assert.match(schema.description, /surface agent/);
+});

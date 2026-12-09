@@ -42,7 +42,7 @@ function account(agent: Uint8Array) {
   return { value: { owner: PROGRAM, data: [d.toString("base64"), "base64"] } };
 }
 
-async function connect(opts: { agentBytes?: Uint8Array; simulate?: () => unknown } = {}) {
+async function connect(opts: { agentBytes?: Uint8Array; simulate?: () => unknown; readOnly?: boolean } = {}) {
   const key = keyFile();
   const signer = await loadAgentKey(key.path);
   const calls = { simulated: 0, sent: 0 };
@@ -52,7 +52,7 @@ async function connect(opts: { agentBytes?: Uint8Array; simulate?: () => unknown
     simulateTransaction: () => ({ send: async () => (calls.simulated++, opts.simulate ? opts.simulate() : { value: { err: null, logs: [`Program log: caltab-mandate agent=${signer.address} mandate=${MANDATE} value=6000 base=10`] } }) }),
     sendTransaction: () => ({ send: async () => (calls.sent++, "5VERv8NMvzbJMEkV8xnXLxewnkgXG8YM9RCm1Dm1wQcnTTCgxmNzvbtPKs8mzLmm6KMs6kd1m77f2VXNGUiYBdZJ") }),
   };
-  const server = agentTools({ rpc, w: where(PROGRAM, venue), signer });
+  const server = agentTools({ rpc, w: where(PROGRAM, venue), signer, readOnly: opts.readOnly });
   const [a, b] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1" });
   await Promise.all([server.connect(a), client.connect(b)]);
@@ -113,4 +113,11 @@ test("no tool, answer or error ever contains the key", async () => {
   const forms = [Buffer.from(key.secret).toString("hex"), Buffer.from(key.secret).toString("base64"), Buffer.from(key.secret).toString("base64url"), key.secret.slice(0, 6).join(","), file.slice(1, 40)];
   for (const text of texts) for (const form of forms) assert.ok(!text.includes(form), `a tool answer holds ${form.slice(0, 8)}…`);
   assert.ok(texts[0].includes(signer.address)); // the public address is fine, and shown
+});
+
+test("a read-only server offers no way to place an order", async () => {
+  const { client, call, calls } = await connect({ readOnly: true });
+  assert.deepEqual((await client.listTools()).tools.map((t) => t.name).sort(), ["mandate_status", "quote_order"]);
+  assert.equal((await call("place_order", order)).isError, true);
+  assert.equal(calls.sent, 0);
 });

@@ -6,7 +6,7 @@ import * as mandate from "./mandate.ts";
 import { REFUSED } from "./mandate.ts";
 
 export type Where = mandate.Where;
-export type OrderInput = mandate.Order & { parent?: string; feedId?: string };
+export type OrderInput = mandate.Order & { feedId?: string };
 
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v, (_, x) => (typeof x === "bigint" ? String(x) : x)));
 const FILLED = /caltab-mandate agent=\w+ mandate=\w+ value=(\d+) base=(\d+)/;
@@ -30,7 +30,8 @@ export async function status(rpc: Rpc<SolanaRpcApi>, w: Where, signer: Transacti
 /** Builds the order, signs it with the agent's key, and asks the network what it would do. Sends nothing. */
 export async function ask(rpc: Rpc<SolanaRpcApi>, w: Where, signer: TransactionSigner, key: string, o: OrderInput) {
   const state = await status(rpc, w, signer, key);
-  const ix = await mandate.order(w, signer, address(key), address(state.traderAccount), o, { parent: o.parent as Address | undefined, feedId: o.feedId });
+  // a sub-mandate trades under the parent it was made with, as the chain says
+  const ix = await mandate.order(w, signer, address(key), address(state.traderAccount), o, { parent: (state.parent ?? undefined) as Address | undefined, feedId: o.feedId });
   const { value } = await rpc.getLatestBlockhash({ commitment: "confirmed" }).send();
   const tx = await signTransactionMessageWithSigners(pipe(createTransactionMessage({ version: 0 }), (m) => setTransactionMessageFeePayerSigner(signer, m), (m) => setTransactionMessageLifetimeUsingBlockhash(value, m), (m) => appendTransactionMessageInstructions([ix], m)));
   const wire = getBase64EncodedWireTransaction(tx);

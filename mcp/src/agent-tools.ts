@@ -15,12 +15,11 @@ const order = {
   units: z.number().positive().finite(),
   limitUsd: z.number().positive().finite().describe("the worst price you accept, in USD"),
   reduceOnly: z.boolean().optional(),
-  parent: mandate.optional().describe("only for a sub-mandate: the top-level mandate it sits under"),
   feedId: z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/).optional().describe("only when the mandate has an oracle band: the Pyth feed id"),
 };
 
-export function agentTools(deps: { rpc: any; w: Where; signer: any }) {
-  const { rpc, w, signer } = deps;
+export function agentTools(deps: { rpc: any; w: Where; signer: any; readOnly?: boolean }) {
+  const { rpc, w, signer, readOnly = false } = deps;
   const server = new McpServer({ name: "caltab-agent", version: "1.0.0" }, {
     instructions:
       "You trade only inside a mandate the user signed on chain: capped, limited to named markets, expiring, revocable at once. " +
@@ -36,10 +35,10 @@ export function agentTools(deps: { rpc: any; w: Where; signer: any }) {
         return { content: [{ type: "text" as const, text: (e as Error).message }], isError: true };
       }
     });
-  const asOrder = (i: any) => ({ symbol: i.market, side: i.side, units: i.units, limitUsd: i.limitUsd, reduceOnly: i.reduceOnly, parent: i.parent, feedId: i.feedId });
+  const asOrder = (i: any) => ({ symbol: i.market, side: i.side, units: i.units, limitUsd: i.limitUsd, reduceOnly: i.reduceOnly, feedId: i.feedId });
 
   tool("mandate_status", "What a mandate allows and has used so far: caps, spent, markets, expiry, whether revoked. Refuses a mandate made for another agent key.", { mandate }, true, async (i) => ({ agentAddress: signer.address, ...(await status(rpc, w, signer, i.mandate)) }));
   tool("quote_order", "Ask the network what an order would do under the mandate, without sending anything: whether the program would take it, what it would fill, or the program's reason for refusing.", order, true, async (i) => (await ask(rpc, w, signer, i.mandate, asOrder(i))).summary);
-  tool("place_order", "Place an order under the mandate. The network is asked first; only an order it would take is sent. Moves money on the devnet venue inside the mandate's caps.", order, false, (i) => place(rpc, w, signer, i.mandate, asOrder(i)));
+  if (!readOnly) tool("place_order", "Place an order under the mandate. The network is asked first; only an order it would take is sent. Moves money on the devnet venue inside the mandate's caps.", order, false, (i) => place(rpc, w, signer, i.mandate, asOrder(i)));
   return server;
 }

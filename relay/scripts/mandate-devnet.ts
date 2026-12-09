@@ -3,7 +3,7 @@
 // refused, the owner closes. The stand-in venue has no delegation to set, so there is no delegate step here.
 // Devnet only, unaudited, and the venue holds no funds.
 //   node scripts/mandate-devnet.ts <mandate program id> <venue file> [owner key file] [agent key file]
-// With RELAY=<url> and SITE=<site origin> it also signs in to that relay as the owner and checks that the relay watches the
+// With RELAY=<url> (PREFIX=/api when it is the site, whose proxy maps /api/x to /v1/x) and SITE=<site origin> it also signs in to that relay as the owner and checks that the relay watches the
 // mandate and records the agent's order: the watch, a filled row with surface agent, a receipt, the audit, and the watch removed.
 import { spawnSync } from "node:child_process";
 import { createPrivateKey, sign } from "node:crypto";
@@ -62,7 +62,7 @@ async function send(payer: TransactionSigner, instructions: Instruction[], what:
 const relay = process.env.RELAY;
 let cookie = "";
 const ask = async (method: string, path: string, body?: unknown) => {
-  const res = await fetch(`${relay}${path}`, { method, headers: { origin: process.env.SITE ?? "", ...(cookie && { cookie }) }, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(`${relay}${path.replace(/^\/v1/, process.env.PREFIX ?? "/v1")}`, { method, headers: { origin: process.env.SITE ?? "", ...(cookie && { cookie }) }, body: body ? JSON.stringify(body) : undefined });
   return { status: res.status, body: (await res.json().catch(() => ({}))) as any, res };
 };
 if (relay) {
