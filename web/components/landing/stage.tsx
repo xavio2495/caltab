@@ -41,7 +41,7 @@ const STOPS: Stop[] = [
   },
   { id: "ai", at: [0.67, 0.13], body: <span className={circle}>{logo("claude.svg", 24)}</span> },
   {
-    id: "sheet", at: [0.86, 0.22], narrow: [0.71, 0.19],
+    id: "sheet", at: [0.86, 0.22], narrow: [0.71, 0.23],
     body: (
       <div className={cn(pane, "flex items-center gap-3 p-4 pr-6 text-left")}>
         <Blob tone="yellow" className="size-14" />
@@ -104,11 +104,22 @@ export function Stage() {
   }, []);
 
   const { w, h } = size;
+  // half the width of each as laid out, to keep it wholly on the page
+  const [halves, setHalves] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const found = [...box.current!.querySelectorAll<HTMLElement>("[data-stop]")].map((el) => [el.dataset.stop!, el.offsetWidth / 2]);
+    const next = requestAnimationFrame(() => setHalves(Object.fromEntries(found)));
+    return () => cancelAnimationFrame(next);
+  }, [w, h]);
   const narrow = w < 900;
   const scale = narrow ? Math.min(0.62, h / 1000) : Math.min(1.1, w / 1440, h / 740);
   const stops = narrow ? STOPS.filter((s) => s.narrow) : STOPS;
   const where = (s: Stop) => (narrow ? s.narrow! : s.at);
-  const points = stops.map((s) => [Math.round(where(s)[0] * w), Math.round(where(s)[1] * h)]);
+  const points = stops.map((s) => {
+    // the turn towards the middle makes the near edge a little larger
+    const edge = (halves[s.id] ?? 0) * scale * 1.12 + 10;
+    return [Math.round(Math.min(Math.max(where(s)[0] * w, edge), w - edge)), Math.round(where(s)[1] * h)];
+  });
 
   const legs = points
     .map((p, i) => [p, points[(i + 1) % points.length]])
@@ -116,7 +127,7 @@ export function Stage() {
     .filter(([p, q]) => !narrow || p[1] < h / 2 === q[1] < h / 2);
 
   return (
-    <div ref={box} className="pointer-events-none absolute inset-0">
+    <div ref={box} className="pointer-events-none absolute inset-0 overflow-hidden">
       {w > 0 && h > 420 && (
         <>
           <svg aria-hidden width={w} height={h} className="absolute inset-0 motion-safe:animate-draw">
@@ -136,9 +147,9 @@ export function Stage() {
           {stops.map((s, i) => {
             const [x, y] = where(s);
             return (
-              <div key={s.id} className="absolute" style={{ left: points[i][0], top: points[i][1] }}>
+              <div key={s.id} className="absolute size-0" style={{ left: points[i][0], top: points[i][1] }}>
                 {/* each faces the middle, as on a wall curving round the reader */}
-                <div style={{ transform: `translate(-50%, -50%) scale(${scale}) perspective(700px) rotateY(${(0.5 - x) * 44}deg) rotateX(${(y - 0.5) * 24}deg)` }}>{s.body}</div>
+                <div data-stop={s.id} className="w-max" style={{ transform: `translate(-50%, -50%) scale(${scale}) perspective(700px) rotateY(${(0.5 - x) * 44}deg) rotateX(${(y - 0.5) * 24}deg)` }}>{s.body}</div>
               </div>
             );
           })}

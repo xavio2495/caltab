@@ -11,10 +11,11 @@ import { cn } from "@/lib/utils";
 export default function Home() {
   return (
     // one screen; it scrolls only where text is zoomed or the window is tiny
-    <div className="flex h-dvh flex-col overflow-y-auto">
+    <div className="relative flex h-dvh flex-col overflow-x-clip overflow-y-auto">
+      {/* the wall runs behind the bar as well */}
+      <Sphere />
       <Header />
       <div className="relative flex flex-1 flex-col">
-        <Sphere />
         <main className="relative flex flex-1 flex-col items-center justify-center px-5 text-center">
           <Stage />
           <h1 className="relative max-w-[11em] text-[clamp(2.25rem,min(6.4vw,11vh),6.5rem)] leading-[1.02] font-medium tracking-[-0.035em] text-balance">Solana perps from the tools you already use.</h1>
