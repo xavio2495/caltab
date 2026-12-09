@@ -158,13 +158,15 @@ function OrderPages({ on }: { on: "orders" | "receipts" }) {
 
 export function Receipts() {
   const { data, error } = useReceipts();
+  // the price guard is one of an order's terms, so the order says whether it has it
+  const guarded = new Set(useRows().data?.filter((r) => r.pyth).map((r) => r.id));
   return (
     <>
       <OrderPages on="receipts" />
       <Problem of={[error]} />
       <Panel title="Receipts" flush>
         <Grid
-          head={["Order", "From", "Status", "Fill", "Memo", "Bond", "On chain", ""]}
+          head={["Order", "From", "Status", "Fill", "Memo", "Bond", "Price guard", "On chain", ""]}
           empty="Nothing has traded yet."
           rows={data?.map((r) => {
             const name = `${r.side === "buy" ? "Buy" : "Sell"} ${r.units} ${r.market}`;
@@ -175,6 +177,7 @@ export function Receipts() {
               r.fill ? usd(r.fill.price) : "–",
               r.memo,
               r.duty ? `${r.duty.state}, ${Number(r.duty.payout) / 1e9} SOL` : "–",
+              guarded.has(r.id) ? "Pyth, 2%" : "–",
               r.tx ? <a key="t" href={r.tx} className={link}>explorer</a> : "–",
               r.claimLink ? <a key="c" href={r.claimLink} className={buttonVariants({ size: "sm" })}>Claim</a> : null,
             ];

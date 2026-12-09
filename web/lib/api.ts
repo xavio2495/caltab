@@ -11,6 +11,8 @@ export type Row = {
   notBefore: number;
   notAfter: number;
   mode: "sign" | "presigned" | "tap" | "bonded";
+  /** runs only while Pyth's price is near the limit */
+  pyth?: boolean;
   /** the order's own page; private to its owner */
   link: string;
   /** where it came from: sheet, calendar, notion, excel, dashboard, ai, quick or watch */
@@ -178,7 +180,7 @@ function sample(): CaltabApi {
     rows: async () => [
       { ...row("000000000001", "sell", 2, 59.5, 1, "pending"), surface: "notion" },
       { ...row("000000000002", "buy", 0.1, 60.82, -2, "filled"), surface: "sheet", fill: { price: 60.71, units: 0.1, fee: 0.002, signature: "sample", time: at(-1.9) } },
-      { ...row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), surface: "calendar" },
+      { ...row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), surface: "calendar", pyth: true },
       { ...row("000000000004", "sell", 0.5, 58, 0, "signed", "tap"), surface: "quick" },
     ],
     history: async (markets) =>
