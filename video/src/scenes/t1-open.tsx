@@ -20,15 +20,17 @@ const PANES = [
 ];
 const RELAY = v(0, 0.1, 0);
 const BLOCK = v(4.6, 0.2, -0.6);
-const PATH = [PANES[0].at, v(-1.7, 0.8, 0.4), RELAY, v(1.2, -0.9, 0.5), PANES[4].at, v(3.4, -0.3, 0.1), v(3.95, 0.15, 0)];
+const PATH = [PANES[0].at, v(-1.7, 0.8, 0.4), RELAY, v(1.2, -0.9, 0.5), PANES[4].at, v(3.4, -0.3, 0.1), v(4.3, 0.2, -0.4)];
 
 function Block({ pulse }: { pulse: number }) {
   const tex = useTexture(logo("solana.svg"));
   const edges = useMemo(() => new THREE.EdgesGeometry(new THREE.BoxGeometry(1.5, 1.5, 1.5)), []);
   return (
     <group position={BLOCK} scale={1 + pulse * 0.18} rotation={[0.3, 0.5, 0]}>
-      <mesh><boxGeometry args={[1.5, 1.5, 1.5]} /><meshBasicMaterial color="#ffffff" /></mesh>
-      <lineSegments geometry={edges}><lineBasicMaterial color={pulse > 0.05 ? "#2fbf6b" : "#252525"} /></lineSegments>
+      {/* it lights up purple when the order lands */}
+      <mesh scale={1.12}><boxGeometry args={[1.5, 1.5, 1.5]} /><meshBasicMaterial color="#9951f5" transparent opacity={pulse * 0.45} side={THREE.BackSide} depthWrite={false} /></mesh>
+      <mesh><boxGeometry args={[1.5, 1.5, 1.5]} /><meshBasicMaterial color={new THREE.Color("#ffffff").lerp(new THREE.Color("#d2b8ff"), Math.min(1, pulse * 1.2))} /></mesh>
+      <lineSegments geometry={edges}><lineBasicMaterial color={pulse > 0.05 ? "#9951f5" : "#252525"} /></lineSegments>
       <mesh position={[0, 0, 0.76]}><planeGeometry args={[0.95, 0.95]} /><meshBasicMaterial map={tex} transparent /></mesh>
     </group>
   );
@@ -36,8 +38,8 @@ function Block({ pulse }: { pulse: number }) {
 
 function World() {
   const frame = useCurrentFrame();
-  const draw = interpolate(frame, [70, 190], [0, 1], { easing: EASE, extrapolateLeft: "clamp", extrapolateRight: "clamp" });
-  const pulse = interpolate(frame, [190, 200, 235], [0, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  const draw = interpolate(frame, [70, 168], [0, 1], { easing: EASE, extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  const pulse = interpolate(frame, [168, 178, 215], [0, 1, 0.35], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
   const packet = along(PATH, draw);
   const orbit = Math.sin(frame / 90) * 0.35;
   const relay = useMemo(() => new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.62, 1)), []);
@@ -74,8 +76,8 @@ export default function Scene() {
       <Sphere strength={0.07} />
       <Sfx name="whoosh" at={6} />
       <Sfx name="rise" at={70} volume={0.4} />
-      <Sfx name="chime" at={190} />
-      <Sfx name="thud" at={191} volume={0.5} />
+      <Sfx name="chime" at={170} />
+      <Sfx name="thud" at={171} volume={0.5} />
       <ThreeCanvas width={W} height={H} camera={{ position: [0.3 + Math.sin(frame / 120) * 0.6, 0.6, 10.5], fov: 38, near: 0.1, far: 60 }} gl={{ alpha: true, antialias: true, toneMapping: THREE.NoToneMapping }} style={{ position: "absolute" }}>
         <World />
       </ThreeCanvas>
