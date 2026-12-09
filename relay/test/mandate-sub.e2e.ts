@@ -49,12 +49,12 @@ test("an oracle band cannot be dropped, loosened or pointed at another feed by a
   x.at(NOW);
   const f = await x.feed(NOW);
   const other = await x.feed(NOW);
-  const p = await x.make({ id: 1, bps: 100, scale: 100, feed: f });
+  const p = await x.make({ id: 1, bps: 100, scale: 100, feed: f.id });
   assert.equal(p.err, "");
   const c = (terms: object) => x.make({ id: Math.floor(Math.random() * 1e9) + 10, ...terms }, x.owner, p.address);
-  assert.equal((await c({ bps: 50, scale: 100, feed: f })).err, "");
-  assert.equal((await c({ bps: 100, scale: 100, feed: f })).err, "");
-  for (const terms of [{}, { bps: 101, scale: 100, feed: f }, { bps: 50, scale: 100, feed: other }, { bps: 50, scale: 200, feed: f }]) assert.match((await c(terms)).err, code(Refused.Parent), JSON.stringify(terms));
+  assert.equal((await c({ bps: 50, scale: 100, feed: f.id })).err, "");
+  assert.equal((await c({ bps: 100, scale: 100, feed: f.id })).err, "");
+  for (const terms of [{}, { bps: 101, scale: 100, feed: f.id }, { bps: 50, scale: 100, feed: other.id }, { bps: 50, scale: 200, feed: f.id }]) assert.match((await c(terms)).err, code(Refused.Parent), JSON.stringify(terms));
 });
 
 test("one level only: a child cannot have a child", async () => {

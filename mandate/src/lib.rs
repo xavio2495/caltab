@@ -22,10 +22,14 @@ use solana_program::{
 
 entrypoint!(process);
 
-const RECORD: usize = 88; // market, lowest and highest average price, price feed, quote lots per base lot per dollar
+const RECORD: usize = 88; // market, lowest and highest average price, Pyth feed id, quote lots per base lot per dollar
 const LEN: usize = 232 + MAX_MARKETS * RECORD;
 // the Pyth receiver program that owns the push-oracle price accounts
 const PYTH_RECEIVER: Pubkey = solana_program::pubkey!("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
+// the program that keeps each feed's sponsored price account, at an address derived from the feed id
+const PYTH_PUSH_ORACLE: Pubkey = solana_program::pubkey!("pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT");
+// an Anchor account tag: sha256("account:PriceUpdateV2")[..8]
+const PRICE_UPDATE_V2: [u8; 8] = [34, 241, 35, 99, 157, 126, 244, 205];
 const PYTH_MAX_AGE: i64 = 60;
 const PYTH_MAX_AHEAD: i64 = 5; // a price stamped later than this is not from the past
 const MAX_MARKETS: usize = 8;
@@ -112,14 +116,15 @@ fn load(program: &Pubkey, mandate: &AccountInfo) -> Result<(), ProgramError> {
     Ok(())
 }
 
-/// A Pyth push-oracle price in dollars times 1e8, only if it is the expected account, fully verified, fresh and tight.
-fn oracle_price(feed: &AccountInfo, expected: &Pubkey, now: i64) -> Result<u64, ProgramError> {
+/// A Pyth price in dollars times 1e8, only from this feed's own sponsored account (derived from the feed id, so
+/// no account the agent can write), holding that feed's id, fully verified, fresh and tight.
+fn oracle_price(feed: &AccountInfo, feed_id: &[u8; 32], now: i64) -> Result<u64, ProgramError> {
     let bad = || ProgramError::from(Refused::Oracle);
-    if feed.key != expected || feed.owner != &PYTH_RECEIVER {
+    if feed.owner != &PYTH_RECEIVER || *feed.key != Pubkey::find_program_address(&[&[0, 0], feed_id], &PYTH_PUSH_ORACLE).0 {
         return Err(bad());
     }
     let d = feed.try_borrow_data()?;
-    if d.len() < 101 || d[40] != 1 || i32::from_le_bytes(d[89..93].try_into().unwrap()) != -8 || !(-PYTH_MAX_AHEAD..=PYTH_MAX_AGE).contains(&now.saturating_sub(i64::from_le_bytes(d[93..101].try_into().unwrap()))) {
+    if d.len() < 134 || d[..8] != PRICE_UPDATE_V2 || d[41..73] != feed_id[..] || d[40] != 1 || i32::from_le_bytes(d[89..93].try_into().unwrap()) != -8 || !(-PYTH_MAX_AHEAD..=PYTH_MAX_AGE).contains(&now.saturating_sub(i64::from_le_bytes(d[93..101].try_into().unwrap()))) {
         return Err(bad());
     }
     let (price, conf) = (i64::from_le_bytes(d[73..81].try_into().unwrap()), u64_at(&d, 81));
@@ -297,9 +302,9 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
                     return Err(Refused::NotAnOrder.into());
                 }
                 let market = order_accounts[MARKET].key;
-                (rest[9], (0..d[COUNT] as usize).find(|&i| key_at(&d, MARKETS + RECORD * i) == *market).map(|i| (u64_at(&d, MARKETS + RECORD * i + 32), u64_at(&d, MARKETS + RECORD * i + 40), key_at(&d, MARKETS + RECORD * i + 48), u64_at(&d, MARKETS + RECORD * i + 80), u16::from_le_bytes([d[BAND_BPS], d[BAND_BPS + 1]]))))
+                (rest[9], (0..d[COUNT] as usize).find(|&i| key_at(&d, MARKETS + RECORD * i) == *market).map(|i| (u64_at(&d, MARKETS + RECORD * i + 32), u64_at(&d, MARKETS + RECORD * i + 40), <[u8; 32]>::try_from(&d[MARKETS + RECORD * i + 48..MARKETS + RECORD * i + 80]).unwrap(), u64_at(&d, MARKETS + RECORD * i + 80), u16::from_le_bytes([d[BAND_BPS], d[BAND_BPS + 1]]))))
             };
-            let Some((lowest, highest, feed_key, scale, bps)) = band else { return Err(Refused::Market.into()) };
+            let Some((lowest, highest, feed_id, scale, bps)) = band else { return Err(Refused::Market.into()) };
             if mandate.try_borrow_data()?[SIDES] & (1 << side) == 0 {
                 return Err(Refused::Side.into());
             }
@@ -338,7 +343,7 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             }
             // against the oracle too, when the owner asked: the average price in dollars, from the venue's lots
             if bps > 0 {
-                let price = oracle_price(feed, &feed_key, now)?;
+                let price = oracle_price(feed, &feed_id, now)?;
                 let average = (value as u128 * 100_000_000) / (base as u128 * scale as u128);
                 if average.abs_diff(price as u128) * 10_000 > price as u128 * bps as u128 {
                     return Err(Refused::OffOracle.into());

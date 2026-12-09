@@ -1,12 +1,13 @@
 // An in-process VM (LiteSVM, whose clock can be moved) with the mandate program and the stand-in venue.
 import { LiteSVM } from "litesvm";
 import {
-  address, appendTransactionMessageInstructions, compileTransaction, createTransactionMessage, generateKeyPairSigner, getAddressEncoder, partiallySignTransaction,
+  address, appendTransactionMessageInstructions, compileTransaction, createTransactionMessage, generateKeyPairSigner, getAddressEncoder, getProgramDerivedAddress, partiallySignTransaction,
   setTransactionMessageFeePayerSigner, setTransactionMessageLifetimeUsingBlockhash, type Address, type Instruction, type KeyPairSigner,
 } from "@solana/kit";
 import { createInstruction, executeInstruction, mandateAddress, type Terms } from "./mandate-ix.ts";
 
 export const PYTH_RECEIVER = address("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
+const PYTH_PUSH_ORACLE = address("pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT");
 
 export async function world() {
   const vm = new LiteSVM();
@@ -40,17 +41,21 @@ export async function world() {
     vm.setClock(clock);
   };
   const now = () => vm.getClock().unixTimestamp;
-  // a Pyth push-oracle account at a fresh address: $1.00, stamped `published`, broken the way `o` says
-  const feed = async (published: bigint, o: { level?: number; expo?: number; conf?: bigint; owner?: Address } = {}) => {
-    const key = (await generateKeyPairSigner()).address;
+  // a Pyth sponsored price account for a fresh feed id, at the address derived from it: $1.00, stamped
+  // `published`, and broken the way `o` says
+  const feed = async (published: bigint, o: { level?: number; expo?: number; conf?: bigint; price?: bigint; owner?: Address; tag?: number[]; inside?: Uint8Array } = {}) => {
+    const id = new Uint8Array(32).map(() => Math.floor(Math.random() * 256));
+    const key = (await getProgramDerivedAddress({ programAddress: PYTH_PUSH_ORACLE, seeds: [new Uint8Array([0, 0]), id] }))[0];
     const d = Buffer.alloc(134);
+    Buffer.from(o.tag ?? [34, 241, 35, 99, 157, 126, 244, 205]).copy(d);
+    Buffer.from(o.inside ?? id).copy(d, 41);
     d[40] = o.level ?? 1;
-    d.writeBigInt64LE(100_000_000n, 73);
+    d.writeBigInt64LE(o.price ?? 100_000_000n, 73);
     d.writeBigUInt64LE(o.conf ?? 1000n, 81);
     d.writeInt32LE(o.expo ?? -8, 89);
     d.writeBigInt64LE(published, 93);
     vm.setAccount({ address: key, executable: false, lamports: 2_000_000n as never, programAddress: o.owner ?? PYTH_RECEIVER, data: d, space: 134n } as never);
-    return key;
+    return { id, key };
   };
   const make = async (t: Partial<Terms> & { id: number }, signer = owner, parent?: Address) => {
     const err = await send(signer, [await createInstruction(w, signer, { agent: agent.address, trader: account, expires: Number(now()) + 3600, markets: [market], ...t }, parent)]);

@@ -8,7 +8,7 @@ const enc = getAddressEncoder();
 export const u64 = (n: bigint | number) => Buffer.from(new BigUint64Array([BigInt(n)]).buffer);
 
 export type Where = { program: Address; venue: Address };
-export type Terms = { id: number; agent: Address; trader: Address; order?: bigint | number; day?: bigint | number; total?: bigint | number; expires: number; sides?: number; reduce?: number; markets: Address[]; band?: [bigint | number, bigint | number]; bps?: number; feed?: Address; scale?: bigint | number };
+export type Terms = { id: number; agent: Address; trader: Address; order?: bigint | number; day?: bigint | number; total?: bigint | number; expires: number; sides?: number; reduce?: number; markets: Address[]; band?: [bigint | number, bigint | number]; bps?: number; feed?: Uint8Array; scale?: bigint | number }; // feed: the Pyth feed id
 
 export async function mandateAddress({ program }: Where, owner: Address, agent: Address, id: number) {
   return (await getProgramDerivedAddress({ programAddress: program, seeds: ["mandate", enc.encode(owner), enc.encode(agent), u64(id)] }))[0];
@@ -21,7 +21,7 @@ export async function createInstruction(w: Where, owner: KeyPairSigner, t: Terms
     Buffer.from([parent ? 4 : 0]), u64(t.id), Buffer.from(enc.encode(t.agent)), Buffer.from(enc.encode(w.venue)), Buffer.from(enc.encode(t.trader)),
     u64(t.order ?? 1500), u64(t.day ?? 2500), u64(t.total ?? 3500), Buffer.from(new BigInt64Array([BigInt(t.expires)]).buffer),
     Buffer.from([t.sides ?? 3, t.reduce ?? 0]), Buffer.from(new Uint16Array([t.bps ?? 0]).buffer),
-    ...t.markets.map((m) => Buffer.concat([Buffer.from(enc.encode(m)), u64(t.band?.[0] ?? 1), u64(t.band?.[1] ?? 1_000_000), Buffer.from(t.feed ? enc.encode(t.feed) : new Uint8Array(32)), u64(t.scale ?? 0)])),
+    ...t.markets.map((m) => Buffer.concat([Buffer.from(enc.encode(m)), u64(t.band?.[0] ?? 1), u64(t.band?.[1] ?? 1_000_000), Buffer.from(t.feed ?? new Uint8Array(32)), u64(t.scale ?? 0)])),
   ]);
   const signing = { address: owner.address, role: AccountRole.WRITABLE_SIGNER, signer: owner };
   const rest = [{ address: mandate, role: AccountRole.WRITABLE }, { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY }];
