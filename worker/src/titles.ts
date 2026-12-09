@@ -47,7 +47,7 @@ export async function titles(s: Sheets, relay: Relay, cal: Calendar, wallet: str
     }
     const answer = (tag: string, line: string, row = "") => {
       const change = annotated(e, tag, [line], cal.private);
-      changes.push([e.id, { ...change, extendedProperties: { private: { caltabWords: hash, caltabSays: line, caltabRow: row } } }]);
+      changes.push([e.id, { ...change, extendedProperties: { private: { caltabWords: hash, caltabSays: cal.private ? "" : line, caltabRow: row } } }]);
     };
     if (e.recurrence) {
       const lineId = intentId("calendar", e.id);
