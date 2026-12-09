@@ -18,13 +18,15 @@ function workspace() {
     const at = Number(from ?? 0);
     return { results: all.slice(at, at + 2), has_more: at + 2 < all.length, next_cursor: String(at + 2) };
   };
+  // what GET /users/<id> answers: a kind of account, or nothing (an integration that may not read users)
+  const accounts: Record<string, string> = {};
   const send = (async (address: string, init: any) => {
     if (limited) return limited--, new Response("", { status: 429, headers: { "retry-after": "7" } });
     const { pathname, searchParams } = new URL(address);
     const [, , kind, id, tail] = pathname.split("/");
     const body = init.body ? JSON.parse(init.body) : {};
     const json = (x: unknown) => Response.json(x);
-    if (kind === "users") return json({ id: "bot" });
+    if (kind === "users") return id === "me" ? json({ id: "bot" }) : accounts[id] ? json({ id, type: accounts[id] }) : new Response("", { status: 403 });
     if (kind === "blocks") return json(batch(databases.map((d) => ({ id: d.id, type: "child_database", child_database: { title: d.title } })), searchParams.get("start_cursor") ?? undefined));
     if (kind === "databases") {
       if (init.method === "GET") return json({ data_sources: [{ id: databases.find((d) => d.id === id)!.source }] });
@@ -66,7 +68,7 @@ function workspace() {
     return page as any;
   };
   const edit = (page: any, properties: object, by = "me") => (Object.assign(page.properties, properties), (page.last_edited_by = { id: by }));
-  return { call, named, rows, type, edit, writes, databases, waits, limit: (times: number) => (limited = times) };
+  return { call, named, rows, type, edit, writes, databases, waits, accounts, limit: (times: number) => (limited = times) };
 }
 
 const words = (s: string) => ({ title: [{ plain_text: s }] });
@@ -387,4 +389,21 @@ test("a claim a person wrote, or one dated far ahead, holds nobody off", async (
   const forged = notionSurface(w.call, w.sources, "me", "yet-another-secret-for-a-third-setup");
   await forged.lease!(5_000_000 + 365 * 86_400_000);
   assert.equal(await w.surface.lease!(5_000_000 + 120_000), true);
+});
+
+test("a claim by another integration is seen where users can be read, and not where they cannot", async () => {
+  const w = await start();
+  const other = notionSurface(w.call, w.sources, "me", "another-secret-of-another-setup");
+  await other.lease!(7_000_000);
+  const line = () => w.rows("Settings").find((p: any) => textOf(p.properties.Name) === "Caltab served by");
+  // written by a second integration, as the hosted service's would be beside one's own token
+  w.edit(line(), {}, "second-bot");
+  assert.equal(await w.surface.lease!(7_000_000 + 60_000), true, "cannot tell: as before");
+  w.accounts["second-bot"] = "bot";
+  assert.equal(await w.surface.lease!(7_000_000 + 61_000), true, "now this setup's own claim stands");
+  w.edit(line(), { Value: { rich_text: [{ plain_text: `abcabcabcabc ${7_000_000 + 61_500}` }] } }, "second-bot");
+  assert.equal(await w.surface.lease!(7_000_000 + 62_000), false);
+  w.accounts["a-person"] = "person";
+  w.edit(line(), { Value: { rich_text: [{ plain_text: `abcabcabcabc ${7_000_000 + 62_500}` }] } }, "a-person");
+  assert.equal(await w.surface.lease!(7_000_000 + 63_000), true, "a person's line is no claim");
 });
