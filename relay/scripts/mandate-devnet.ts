@@ -3,7 +3,10 @@
 // refused, the owner closes. The stand-in venue has no delegation to set, so there is no delegate step here.
 // Devnet only, unaudited, and the venue holds no funds.
 //   node scripts/mandate-devnet.ts <mandate program id> <venue file> [owner key file] [agent key file]
+// With RELAY=<url> and SITE=<site origin> it also signs in to that relay as the owner and checks that the relay watches the
+// mandate and records the agent's order: the watch, a filled row with surface agent, a receipt, the audit, and the watch removed.
 import { spawnSync } from "node:child_process";
+import { createPrivateKey, sign } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { homedir } from "node:os";
@@ -55,6 +58,23 @@ async function send(payer: TransactionSigner, instructions: Instruction[], what:
   throw new Error(`${what}: not confirmed`);
 }
 
+// the relay, when asked for: a session of the owner's own, by signing in with the owner's key
+const relay = process.env.RELAY;
+let cookie = "";
+const ask = async (method: string, path: string, body?: unknown) => {
+  const res = await fetch(`${relay}${path}`, { method, headers: { origin: process.env.SITE ?? "", ...(cookie && { cookie }) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: res.status, body: (await res.json().catch(() => ({}))) as any, res };
+};
+if (relay) {
+  const seed = Uint8Array.from(JSON.parse(readFileSync(ownerFile, "utf8"))).slice(0, 32);
+  const key = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(seed)]), format: "der", type: "pkcs8" });
+  const challenge = (await ask("POST", "/v1/auth/challenge", { wallet: owner.address })).body;
+  const done = await ask("POST", "/v1/auth/verify", { ticket: challenge.ticket, signature: sign(null, Buffer.from(challenge.message), key).toString("base64") });
+  cookie = (done.res.headers.get("set-cookie") ?? "").split(";")[0];
+  console.log(`relay: signed in as ${owner.address}: ${done.status}`);
+  console.log(`relay: GET /v1/mandates before: ${JSON.stringify((await ask("GET", "/v1/mandates")).body)}`);
+}
+
 const cli = (...args: string[]) => {
   const r = spawnSync("node", ["--dns-result-order=ipv4first", "scripts/agent.ts", agentFile, url, venueFile, programId, ...args], { encoding: "utf8" });
   return { out: `${r.stdout}${r.stderr}`.trim(), ok: r.status === 0 };
@@ -76,11 +96,25 @@ const m = await mandate.mandateAddress(w, owner.address, agent.address, id);
 await send(owner, [await mandate.make(w, owner, terms)], "make the mandate");
 console.log(`mandate ${m}`);
 console.log(cli("status", m).out);
+if (relay) console.log(`relay: PUT /v1/mandates/${m}: ${(await ask("PUT", `/v1/mandates/${m}`)).status}`);
 
 const order = (size: string) => cli("order", m, "SOL", "buy", size, String((Number(price) * sol.tickSize * 10 ** sol.baseLotsDecimals) / 1e6 * 1.5));
 const first = order("0.1");
 console.log(`agent order: ${first.out}`);
 if (!first.out.startsWith("sent")) throw new Error("the agent's order was not sent");
+if (relay) {
+  // the relay reads every 15 s: wait for the row, up to a minute
+  let row: any;
+  for (let i = 0; i < 30 && !row; i++) {
+    await sleep(2000);
+    row = (await ask("GET", "/v1/rows")).body.rows?.find((r: any) => r.surface === "agent" && r.fill?.signature === first.out.split(" ")[1]);
+  }
+  console.log(`relay: row ${row?.id ?? "NOT FOUND"} ${row ? JSON.stringify({ market: row.market, side: row.side, units: row.units, status: row.status, surface: row.surface, fill: row.fill }) : ""}`);
+  if (!row) throw new Error("the relay did not record the order within a minute");
+  const receipt = (await ask("GET", "/v1/receipts")).body.receipts.find((r: any) => r.id === row.id);
+  console.log(`relay: receipt ${receipt ? "found" : "MISSING"} surface=${receipt?.surface} tx=${receipt?.tx}`);
+  console.log(`relay: audit ${JSON.stringify((await ask("GET", `/v1/rows/${row.id}/audit`)).body)}`);
+}
 await sleep(3000);
 console.log(`counters after: ${cli("status", m).out.match(/"spentTotal": "(\d+)"/)?.[1]}`);
 
@@ -93,3 +127,4 @@ console.log(`(${REFUSED[5]} is the program's word for it)`);
 await send(owner, await mandate.close(w, owner, m, terms.traderAccount), "close");
 const gone = (await rpc.getAccountInfo(m, { encoding: "base64" }).send()).value;
 console.log(gone ? "mandate still there" : "mandate closed, rent returned");
+if (relay) console.log(`relay: DELETE the watch: ${(await ask("DELETE", `/v1/mandates/${m}`)).status}; list now ${JSON.stringify((await ask("GET", "/v1/mandates")).body)}`);

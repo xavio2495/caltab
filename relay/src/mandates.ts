@@ -203,7 +203,7 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
                     id: createHash("sha256").update(`${s.signature}:${fill.id}`).digest("hex").slice(0, 12),
                     wallet: owner!, market: fill.market, side: fill.side, units: String(fill.units), limit: String(fill.limit),
                     notBefore: at, notAfter: at, reduceOnly: fill.reduceOnly, mode: "sign", status: "filled", ran: true, account: key, surface: "agent", mandate: key, savedAt: at * 1000,
-                    fill: { price: fill.price, units: fill.units, fee: 0, signature: s.signature, time: at * 1000 },
+                    fill: { price: fill.price, units: fill.units, fee: 0, signature: s.signature, time: at * 1000, url: `https://explorer.solana.com/tx/${s.signature}?cluster=devnet` },
                   })) recorded++;
                 }
               }
