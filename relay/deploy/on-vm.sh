@@ -29,10 +29,16 @@ case "$1" in
     ;;
   prepare)
     env_file
+    # the sign-in to the image registry is kept in memory and only for this pull
+    DOCKER_CONFIG=$(mktemp -d "$(dirname "$ENV_FILE")/docker.XXXXXX")
+    export DOCKER_CONFIG
+    trap 'rm -rf "$DOCKER_CONFIG"' EXIT
     curl -sf -H 'metadata-flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
       python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"], end="")' |
-      docker login -u oauth2accesstoken --password-stdin "https://${IMAGE%%/*}" >/dev/null
+      docker login -u oauth2accesstoken --password-stdin "https://${IMAGE%%/*}" >/dev/null 2>&1
     compose pull -q
+    # one left in root's home by an earlier version of this script
+    env -u DOCKER_CONFIG docker logout "https://${IMAGE%%/*}" >/dev/null 2>&1 || true
     ;;
   # a relay and database left from an earlier run must neither come back nor replace the bucket's
   wipe)
