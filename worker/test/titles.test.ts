@@ -40,7 +40,7 @@ function world(...events: any[]) {
     await titles(m.sheets, relay, cal, wallet, "testnet", state, Date.now());
     await syncOrders(m.sheets, relay, cal, wallet);
   };
-  return { store, rows, m, tick };
+  return { store, rows, m, tick, cal };
 }
 
 test("the owner's title becomes one pending order shown on that same event", async () => {
@@ -141,4 +141,14 @@ test("a repeating event in a time zone that moves its clocks needs fixing, one i
   assert.match(at("America/New_York").fix, /moves its clocks/);
   assert.ok(at("Asia/Kolkata").line);
   assert.ok(at("UTC").line);
+});
+
+test("a private calendar keeps no size or price on the person's event, hidden properties included", async () => {
+  const w = world(event("p1", "Sell 2 SOL at 58.6"));
+  (w.cal as { private?: boolean }).private = true;
+  await w.tick();
+  const { extendedProperties, description } = w.store.get("p1");
+  assert.equal(extendedProperties.private.caltabSays, "");
+  assert.doesNotMatch(description ?? "", /58\.6|Sell 2/);
+  assert.equal(w.rows.size, 1);
 });
