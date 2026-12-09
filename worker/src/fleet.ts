@@ -131,7 +131,9 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
         console.error(`connection ${c.id}: ${e instanceof NotProven ? "not proven" : ((e as any)?.status ?? "failed")}`);
       }
     };
-    for (const c of list) await attempt(c, async () => void proven.set(c, await prove(d, c)));
+    // the proof's read counts against the minute's allowance too
+    const proving = { ...d, sheets: (ref: string) => counted(d.sheets(ref)) };
+    for (const c of list) await attempt(c, async () => void proven.set(c, await prove(proving, c)));
 
     // the relay refuses a second owner of the same thing, who is then not served
     const claimed: [Connection, string][] = [];
