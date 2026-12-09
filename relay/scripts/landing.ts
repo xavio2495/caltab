@@ -14,6 +14,7 @@ import {
 } from "@solana/kit";
 import { fetchNonce, getAdvanceNonceAccountInstruction, getCreateAccountInstruction, getInitializeNonceAccountInstruction, getNonceSize, getWithdrawNonceAccountInstruction, SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import { summary } from "./landing-report.ts";
+import { devnetOnly } from "./devnet-only.ts";
 
 const FEES = [0, 10_000]; // micro-lamports a compute unit
 const GIVE_UP_MS = 90_000;
@@ -31,6 +32,8 @@ async function run(keyFile: string, out: string, sends: number, apart: number) {
   const payer = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(keyFile, "utf8"))));
   const endpoints: [string, string][] = [["public", "https://api.devnet.solana.com"]];
   if (process.env.HELIUS_DEVNET_URL) endpoints.push(["helius", process.env.HELIUS_DEVNET_URL]);
+  // before anything is signed: a mainnet address here would spend real SOL from the key file
+  await devnetOnly(endpoints);
   const home = createSolanaRpc(endpoints.at(-1)![1]);
 
   const confirmed = async (signature: any) => {
@@ -99,5 +102,5 @@ async function run(keyFile: string, out: string, sends: number, apart: number) {
 
 const [what, a, b, c, d] = process.argv.slice(2);
 if (what === "report" && a) console.log(summary(readFileSync(a, "utf8")));
-else if (what === "run" && a && b) await run(a, b, Number(c || 300), Number(d || 40)).catch((e) => { console.error(kind(e)); process.exit(1); });
+else if (what === "run" && a && b) await run(a, b, Number(c || 300), Number(d || 40)).catch((e) => { console.error((e as Error).message.startsWith("not devnet") ? (e as Error).message : kind(e)); process.exit(1); });
 else throw new Error("usage: landing.ts run <key file> <out.jsonl> [sends] [seconds apart] | report <out.jsonl>");

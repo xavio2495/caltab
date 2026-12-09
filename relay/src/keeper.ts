@@ -101,7 +101,8 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
     return !value.err;
   }
 
-  // openings sent but perhaps not yet visible on chain, so quick requests cannot slip past the cap
+  // openings sent but perhaps not yet visible on chain, so quick requests cannot slip past the cap.
+  // This memory is one process's: with a cap set, run the keeper as a single instance.
   const sent = new Map<string, { wallet: string; until: number }>();
   const turns = new Map<string, Promise<unknown>>();
   async function underCap(row: Row, duty: string) {
@@ -117,10 +118,11 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
     for (const [account, s] of sent) {
       if (s.until < Date.now()) sent.delete(account);
       if (s.wallet !== row.wallet || !sent.has(account) || open.has(account)) continue;
-      // once its account exists the chain's own list speaks for it, whatever state it is in
-      const { value } = await rpc.getAccountInfo(account as Address, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 0 } }).send();
+      // Once its account exists the chain's own list speaks for it. One that appeared after that list was
+      // read is counted this time too, if it is open, or it would be in neither.
+      const { value } = await rpc.getAccountInfo(account as Address, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 1 } }).send();
+      if (!value || getBase64Encoder().encode(value.data[0])[0] === 1) open.add(account);
       if (value) sent.delete(account);
-      else open.add(account);
     }
     open.delete(duty);
     if (open.size >= maxPerWallet) throw new Refused(429, `this wallet already has ${maxPerWallet} bonded orders open`);
@@ -146,7 +148,12 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
     if (!maxPerWallet) return { signature: await send(open) };
     const { duty } = await accounts(row, bond, nonceAccount, nonce);
     return inTurn(row.wallet, async () => {
-      await underCap(row, duty);
+      // a refusal, so the relay knows nothing was sent: any other failure reads to it as "maybe opening"
+      await underCap(row, duty).catch((e) => {
+        if (e instanceof Refused) throw e;
+        console.error(`cap check: ${(e as Error).name}`);
+        throw new Refused(409, "the keeper could not count this wallet's bonds; try again shortly");
+      });
       const signature = await send(open);
       sent.set(duty, { wallet: row.wallet, until: Date.now() + 150_000 });
       return { signature };
