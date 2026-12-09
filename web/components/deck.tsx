@@ -178,7 +178,7 @@ export function Deck() {
   return (
     <main
       data-page
-      className="flex h-dvh flex-col overflow-hidden bg-[radial-gradient(ellipse_at_center,#fff_45%,#eef0f6_100%)]"
+      className="flex h-dvh flex-col overflow-hidden bg-[radial-gradient(ellipse_at_center,transparent_45%,#eef0f6_100%)]"
       onTouchStart={(e) => (touch.current = e.touches[0].clientX)}
       onTouchEnd={(e) => {
         const moved = e.changedTouches[0].clientX - (touch.current ?? e.changedTouches[0].clientX);

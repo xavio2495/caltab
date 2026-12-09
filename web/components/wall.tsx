@@ -50,7 +50,10 @@ const POINTERS = [
 const RING = [[-130, -34], [-150, 30], [96, -30], [118, 26], [-20, 46]];
 const SCROLLS = ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "End", " "];
 const WORDS = "h1, h2, h3, p, dl, ul, ol, a, button, label, input";
-const LEAVE = 520;
+const LEAVE = 950;
+// one way of a pointer's flight, off the page or back
+const FLIGHT = 600;
+const EASE = "cubic-bezier(.45,.05,.25,1)";
 
 const calm = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 // pages left behind stay in the document, hidden
@@ -109,7 +112,7 @@ export function Wall() {
   const last = useRef(path);
   // what is in motion now, and how to be done with it at once
   const leaving = useRef<{ to: string; end: () => void } | null>(null);
-  const arriving = useRef<(() => void) | null>(null);
+  const arriving = useRef<{ end: () => void; built: number } | null>(null);
   const skip = useRef(false);
   const [called, setCalled] = useState<{ x: number; y: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -130,9 +133,11 @@ export function Wall() {
         return;
       }
       if (arriving.current) {
-        arriving.current();
-        skip.current = !!inside;
-        return;
+        // once the page is built only the pointers are still leaving, and the next change is a full one
+        const building = performance.now() < arriving.current.built;
+        arriving.current.end();
+        skip.current = building && !!inside;
+        if (building) return;
       }
       // the dashboard is a tool: it opens and closes without ceremony
       if (!inside || calm() || a.pathname.startsWith("/app") || location.pathname.startsWith("/app")) return;
@@ -146,7 +151,7 @@ export function Wall() {
       running.push(...tiles.map((el, i) => el.animate([{ opacity: 1, scale: 1 }, { opacity: 0.9, scale: 1.07, offset: 0.6 }, { opacity: 0, scale: 1.16 }], { duration: 230, delay: 220 + Math.min(i, 5) * 20, easing: "ease-in", fill: "forwards" })));
       // what is not a tile goes with them
       running.push(...shown("[data-page]").map((el) => el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, delay: LEAVE - 160, fill: "forwards" })));
-      running.push(...hands.current.flatMap((hand, i) => (hand ? [hand.animate([{ opacity: 1, transform: getComputedStyle(hand).transform }, { opacity: 1, transform: outside(i) }], { duration: 300, delay: 200, easing: "ease-in", fill: "both" })] : [])));
+      running.push(...hands.current.flatMap((hand, i) => (hand ? [hand.animate([{ opacity: 1, transform: getComputedStyle(hand).transform }, { opacity: 1, transform: outside(i) }], { duration: FLIGHT, delay: 80 + i * 60, easing: EASE, fill: "both" })] : [])));
       const to = a.pathname + a.search + a.hash;
       const timer = setTimeout(() => router.push(to), LEAVE);
       leaving.current = {
@@ -185,37 +190,49 @@ export function Wall() {
       return;
     }
     setBusy(true);
-    const running = pages.map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1, delay: 300, fill: "backwards" }));
+    const running = pages.map((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1, delay: 550, fill: "backwards" }));
 
     const grid = lines.current;
     const start = performance.now();
     let frame = requestAnimationFrame(function turn(now) {
-      const t = Math.min(1, (now - start) / 480);
+      const t = Math.min(1, (now - start) / 900);
       const eased = t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
       grid?.setAttribute("d", t < 1 ? draw(eased * STEP * 3, Math.sin(Math.PI * eased) * 0.35) : REST);
       if (t < 1) frame = requestAnimationFrame(turn);
     });
 
+    // the pointers wait where they will end up: off the page, or wandering the home page
+    const rest = POINTERS.map((_, i) => (path === "/" ? anywhere() : outside(i)));
+    hands.current.forEach((hand, i) => {
+      if (!hand) return;
+      hand.style.transitionDuration = "0ms";
+      hand.style.transform = rest[i];
+    });
+
     const tiles = shown("[data-tile]").filter(inView);
-    let built = 400;
+    let built = 700;
     tiles.forEach((tile, i) => {
       const box = tile.getBoundingClientRect();
       const side = box.left + box.width / 2 < innerWidth / 2 ? -1 : 1;
       const [dx, dy] = [side * Math.min(260, innerWidth / 3), i % 2 ? 110 : -70];
-      const timing = { duration: 380, delay: 360 + Math.min(i, 8) * 80, easing: "cubic-bezier(.2,.8,.2,1)" };
+      // a pointer with a second tile fetches it once the first is set down
+      const again = i >= POINTERS.length;
+      const timing = { duration: 550, delay: (again ? 900 : 550) + Math.min(i, 7) * 90, easing: EASE };
       built = Math.max(built, timing.delay + timing.duration);
       running.push(tile.animate([{ opacity: 0, translate: `${dx}px ${dy}px`, scale: 0.9 }, { opacity: 1, translate: "0 0", scale: 1 }], { ...timing, fill: "backwards" }));
-      // the pointer holding it: to where the tile starts, then with it into its slot
       const hand = hands.current[i % POINTERS.length];
-      if (hand && i < 9) {
-        const [x, y] = [box.left + box.width / 2, box.top + Math.min(box.height / 2, 110)];
-        running.push(hand.animate([{ opacity: 1, transform: at(x + dx, y + dy) }, { opacity: 1, transform: at(x, y) }], { ...timing, fill: "forwards" }));
-      }
+      if (!hand || i >= 8) return;
+      const [x, y] = [box.left + box.width / 2, box.top + Math.min(box.height / 2, 110)];
+      // in from outside (or from the last tile) to where this one starts, then with it into its slot
+      const fetch = again ? 350 : 500;
+      const total = fetch + timing.duration;
+      const way = [{ opacity: 1, transform: at(x + dx, y + dy), offset: fetch / total, easing: EASE }, { opacity: 1, transform: at(x, y) }];
+      running.push(hand.animate(again ? way : [{ opacity: 1, transform: outside(i % POINTERS.length), easing: EASE }, ...way], { duration: total, delay: timing.delay - fetch, fill: "forwards" }));
     });
-    running.push(...shown(`[data-page] :is(${WORDS})`).map((el) => el.animate([{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }], { duration: 300, delay: built - 80, fill: "backwards" })));
-    // the pointers let go and leave
+    running.push(...shown(`[data-page] :is(${WORDS})`).map((el) => el.animate([{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }], { duration: 350, delay: built - 80, fill: "backwards" })));
+    // the pointers let go and leave, one after another
     hands.current.forEach((hand, i) => {
-      if (hand && path !== "/") running.push(hand.animate([{ opacity: 1, transform: outside(i) }], { duration: 300, delay: built, fill: "forwards", composite: "replace" }));
+      if (hand) running.push(hand.animate([{ opacity: path === "/" ? 1 : 0, transform: rest[i] }], { duration: FLIGHT, delay: built + i * 60, easing: EASE, fill: "forwards" }));
     });
 
     const done = () => {
@@ -223,11 +240,12 @@ export function Wall() {
       cancelAnimationFrame(frame);
       grid?.setAttribute("d", REST);
       for (const animation of running) animation.cancel();
+      for (const hand of hands.current) if (hand) hand.style.transitionDuration = "2600ms";
       arriving.current = null;
       setBusy(false);
     };
-    const timer = setTimeout(done, built + 320);
-    arriving.current = done;
+    const timer = setTimeout(done, built + FLIGHT + 4 * 60);
+    arriving.current = { end: done, built: start + built + 300 };
     return done;
   }, [path]);
 
@@ -277,11 +295,13 @@ export function Wall() {
     <>
       <div aria-hidden className={cn("pointer-events-none fixed inset-0 -z-10 overflow-hidden", bare && !busy && "hidden")}>
         <div className={cn("absolute inset-0 transition-opacity duration-500", !home && !busy && "opacity-50")}>
-          <svg viewBox="0 0 1440 900" preserveAspectRatio="none" className="size-full text-foreground/[0.09] [mask-image:radial-gradient(ellipse_at_center,transparent_18%,#000_85%)]">
+          <svg viewBox="0 0 1440 900" preserveAspectRatio="none" className="size-full text-foreground/[0.09]">
             <path ref={lines} d={REST} fill="none" stroke="currentColor" vectorEffect="non-scaling-stroke" />
           </svg>
+          {/* white in the middle, where the words are */}
+          <div className={cn("absolute inset-0 bg-[radial-gradient(ellipse_at_center,#fff_30%,rgb(255_255_255/0.6)_55%,transparent_82%)] transition-opacity duration-500", busy && "opacity-0")} />
           {/* the wall turns away towards the rim */}
-          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,#fff_30%,transparent_62%,rgb(94_110_160/0.16)_100%)]" />
+          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_62%,rgb(94_110_160/0.16)_100%)]" />
         </div>
       </div>
       {home && called && (
