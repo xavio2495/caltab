@@ -3,7 +3,7 @@ import { View } from "@/components/dash/view";
 import { SECTIONS } from "@/lib/sections";
 
 export function generateStaticParams() {
-  return SECTIONS.filter((s) => s.id !== "overview").map((s) => ({ section: s.id }));
+  return SECTIONS.filter((s) => s.id !== "overview" && s.id !== "orders").map((s) => ({ section: s.id }));
 }
 
 export default async function Page({ params }: PageProps<"/app/[section]">) {

@@ -34,7 +34,9 @@ export const useTokens = () => useRead("tokens", (s) => s.tokens());
 export const useConnector = () => useRead("connector", (s) => s.connector());
 export const useFeed = () => useRead("ics", (s) => s.calendarFeed());
 export const useQuickPage = () => useRead("quick", (s) => s.quickPage());
-export const useHistory = (market: string) => useRead(`history:${market}`, (s) => s.history(market), 300_000);
+export const useHistory = (markets: string[]) => useRead(markets.length ? `history:${markets.join(",")}` : null, (s) => s.history(markets), 300_000);
+export const useReceipts = () => useRead("receipts", (s) => s.receipts(), 30_000);
+export const useShare = () => useRead("feed", (s) => s.feed());
 
 export function usePrices() {
   const network = useSettings().data?.positions;

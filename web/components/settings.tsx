@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AgentLimits, Deleted, Private, Settings } from "@/lib/api";
-import { useAgent, useFeed, useQuickPage, useSettings, useSource, useTokens } from "@/lib/live";
+import { useAgent, useFeed, useQuickPage, useSettings, useShare, useSource, useTokens } from "@/lib/live";
 import { forget } from "@/lib/wallet";
 
 const row = "flex flex-wrap items-center justify-between gap-4 text-sm";
@@ -111,6 +111,30 @@ function Tokens() {
   );
 }
 
+function Share() {
+  const { source, reload } = useSource();
+  const { data, error } = useShare();
+  const [problem, setProblem] = useState("");
+  const after = (change: Promise<void>) => change.then(() => (setProblem(""), reload("feed")), (e: Error) => setProblem(e.message));
+  if (!data) return error ? <Problem of={[error]} /> : <Skeleton className="h-10" />;
+  return (
+    <div className="flex flex-col gap-4">
+      <label className={row}>
+        Public list of my fills
+        <Switch checked={data.on} onCheckedChange={(on) => after(source.saveFeed(on))} />
+      </label>
+      <p className="text-sm text-muted-foreground">While on, anyone with the address sees your last 7 days of fills.</p>
+      {data.url && (
+        <div className="flex flex-col items-start gap-2">
+          <Copy value={data.url} label="the fills address" />
+          <Confirm ask="Replace it? The old address stops working." yes="Replace" onYes={() => after(source.rotate("feed"))} variant="outline" size="sm">Replace</Confirm>
+        </div>
+      )}
+      <Problem of={[problem]} />
+    </div>
+  );
+}
+
 function Account() {
   const { source } = useSource();
   const [done, setDone] = useState<Deleted | null>(null);
@@ -177,6 +201,9 @@ export function SettingsView() {
         </Panel>
         <Panel title="Account">
           <Account />
+        </Panel>
+        <Panel title="Share my fills">
+          <Share />
         </Panel>
         <Panel title="Tokens">
           <Tokens />

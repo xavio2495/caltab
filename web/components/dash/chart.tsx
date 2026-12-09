@@ -5,16 +5,14 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clock, tone, usd } from "@/components/dash/parts";
 import type { Market } from "@/lib/api";
-import { useHistory } from "@/lib/live";
 import { cn } from "@/lib/utils";
 
 type Point = [time: number, price: number];
 
 /** One market's mark as a small line; pointing at it reads a moment off the line. */
-export function PriceCard({ symbol, market, asOf }: { symbol: string; market: Market; asOf: number }) {
+export function PriceCard({ symbol, market, asOf, past = [] }: { symbol: string; market: Market; asOf: number; past?: Point[] }) {
   const [at, setAt] = useState<number | null>(null);
   // the relay's two hours, then the mark as it is now
-  const past: Point[] = useHistory(symbol).data ?? [];
   const since = past.at(-1)?.[0] ?? 0;
   const points = market.mark !== null && asOf > since ? [...past, [asOf, market.mark] as Point] : past;
   const prices = points.map((p) => p[1]);

@@ -1,21 +1,26 @@
 "use client";
 
 // The console's pages. The overview is one read of its own; each other page reads what it shows.
+import Link from "next/link";
 import { useState } from "react";
 import { PriceCard } from "@/components/dash/chart";
 import { clock, fillLink, Grid, orderLink, Panel, Problem, signed, SOURCES, sourceOf, status, to, tone, usd } from "@/components/dash/parts";
 import { link } from "@/components/site";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { Limits, Row, State, Today } from "@/lib/api";
-import { useEvents, useOverview, usePrices, useQuickPage, useRows, useWatches } from "@/lib/live";
+import { useEvents, useHistory, useOverview, usePrices, useQuickPage, useReceipts, useRows, useSource, useWatches } from "@/lib/live";
 import { cn } from "@/lib/utils";
 
 function Charts({ state, symbols }: { state?: State; symbols: string[] }) {
+  const listed = state ? symbols.filter((s) => state.markets[s]).slice(0, 10) : [];
+  // all of them in one read
+  const history = useHistory(listed).data;
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-4">
-      {state ? symbols.filter((s) => state.markets[s]).map((s) => <PriceCard key={s} symbol={s} market={state.markets[s]} asOf={state.asOf} />) : [0, 1, 2].map((i) => <Skeleton key={i} className="h-36" />)}
+      {state ? listed.map((s) => <PriceCard key={s} symbol={s} market={state.markets[s]} asOf={state.asOf} past={history?.[s]} />) : [0, 1, 2].map((i) => <Skeleton key={i} className="h-36" />)}
     </div>
   );
 }
@@ -122,6 +127,64 @@ export function Overview() {
   );
 }
 
+/** Downloads from the signed-in account; a demo has nothing to download. */
+function Export({ what }: { what: ("orders" | "fills" | "positions")[] }) {
+  const { source } = useSource();
+  const style = buttonVariants({ variant: "outline", size: "sm" });
+  return (
+    <div className="flex flex-wrap gap-2">
+      {what.map((name) =>
+        source.sample ? (
+          <Button key={name} variant="outline" size="sm" disabled title="Sign in to export">Export {name} (CSV)</Button>
+        ) : (
+          <a key={name} href={`/api/export?what=${name === "orders" ? "rows" : name}&format=csv`} download={`caltab-${name}.csv`} className={style}>Export {name} (CSV)</a>
+        ),
+      )}
+    </div>
+  );
+}
+
+/** Orders and their receipts are two pages of one section. */
+function OrderPages({ on }: { on: "orders" | "receipts" }) {
+  return (
+    <Tabs value={on}>
+      <TabsList>
+        <TabsTrigger value="orders" nativeButton={false} render={<Link href="/app/orders" />}>Orders</TabsTrigger>
+        <TabsTrigger value="receipts" nativeButton={false} render={<Link href="/app/orders/receipts" />}>Receipts</TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
+}
+
+export function Receipts() {
+  const { data, error } = useReceipts();
+  return (
+    <>
+      <OrderPages on="receipts" />
+      <Problem of={[error]} />
+      <Panel title="Receipts" flush>
+        <Grid
+          head={["Order", "From", "Status", "Fill", "Memo", "Bond", "On chain", ""]}
+          empty="Nothing has traded yet."
+          rows={data?.map((r) => {
+            const name = `${r.side === "buy" ? "Buy" : "Sell"} ${r.units} ${r.market}`;
+            return [
+              r.link ? <a key="o" href={r.link} className={link}>{name}</a> : name,
+              SOURCES[r.surface ?? ""] ?? "Other",
+              status(r.status),
+              r.fill ? usd(r.fill.price) : "–",
+              r.memo,
+              r.duty ? `${r.duty.state}, ${Number(r.duty.payout) / 1e9} SOL` : "–",
+              r.tx ? <a key="t" href={r.tx} className={link}>explorer</a> : "–",
+              r.claimLink ? <a key="c" href={r.claimLink} className={buttonVariants({ size: "sm" })}>Claim</a> : null,
+            ];
+          })}
+        />
+      </Panel>
+    </>
+  );
+}
+
 export function Markets() {
   const { data: state, error } = usePrices();
   const all = Object.keys(state?.markets ?? {});
@@ -130,6 +193,7 @@ export function Markets() {
     <>
       <Problem of={[error]} />
       <Charts state={state} symbols={[...new Set([...held, ...["SOL", "BTC", "ETH"]])]} />
+      <Export what={["positions"]} />
       <Positions state={state} />
       <Panel title="All markets" flush side={state && `${all.length}`}>
         <Grid
@@ -154,6 +218,10 @@ export function Orders() {
   return (
     <>
       <Problem of={[error, events.error]} />
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <OrderPages on="orders" />
+        <Export what={["orders", "fills"]} />
+      </div>
       <Tabs value={only} onValueChange={setOnly}>
         <TabsList className="h-auto flex-wrap">
           {sources.map((s) => <TabsTrigger key={s} value={s}>{s}</TabsTrigger>)}
