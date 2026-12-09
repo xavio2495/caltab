@@ -6,7 +6,7 @@
 // bonded order go unsent by not asking. Only while this process is running: if it is down at the window the
 // order is not sent, and the bond pays the user, so a down keeper costs the pool and never the user.
 import { createHash, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { createServer, type IncomingMessage } from "node:http";
 import {
@@ -30,6 +30,7 @@ import {
 } from "@solana/kit";
 import { fetchSysvarClock } from "@solana/sysvars";
 import { fetchMaybeNonce } from "@solana-program/system";
+import { parseKeypair } from "./agent-key.ts";
 import { accounts, carries, landTransaction, openTransaction, sla, type Bond } from "./bonded.ts";
 import { DUTY_SIZE, poolAddress, readDuty, release as releaseDuty } from "./duty.ts";
 import { orderInstruction, type Row, type Venue } from "./order.ts";
@@ -145,9 +146,20 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
     jobs.prepare("INSERT OR REPLACE INTO jobs (duty, body, notBefore, deadline) VALUES (?, ?, ?, ?)").run(duty, JSON.stringify({ row: body.row, landing: body.landing }), row.notBefore, row.notBefore + sla(row));
   const tried = new Map<string, number>();
   let lastTickAt: number | null = null;
+  let ticking = false;
   // One pass: every kept order whose window is open on the chain's clock is sent, unless it was a moment ago. Orders
   // whose duty is closed, or whose window is long over, are forgotten.
   async function tick() {
+    // the timer does not wait for a slow pass: two at once would send the same order twice
+    if (ticking) return;
+    ticking = true;
+    try {
+      await pass();
+    } finally {
+      ticking = false;
+    }
+  }
+  async function pass() {
     const now = await clock();
     lastTickAt = Date.now();
     for (const job of jobs.prepare("SELECT duty, body, notBefore, deadline FROM jobs").all() as { duty: string; body: string; notBefore: number; deadline: number }[]) {
@@ -162,7 +174,11 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
       } catch (e) {
         // no open duty or a closed window: it is finished one way or another. Anything else is tried again next pass.
         if (e instanceof Refused && e.status === 409 && /no open duty|window is over/.test(e.message)) jobs.prepare("DELETE FROM jobs WHERE duty = ?").run(job.duty);
-        else console.error(`keeper send: ${e instanceof Refused ? e.message : (e as Error).name}`);
+        else {
+          console.error(`keeper send: ${e instanceof Refused ? e.message : (e as Error).name}`);
+          // a failure that will not mend itself is not tried every two seconds: again in about eight
+          tried.set(job.duty, Date.now() - 22_000);
+        }
       }
     }
   }
@@ -257,7 +273,10 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
 
 if (import.meta.main) {
   const env = (name: string) => process.env[name] ?? "";
-  const signer = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(env("KEEPER_KEY_FILE"), "utf8"))));
+  const keyFile = env("KEEPER_KEY_FILE");
+  // a missing bind-mount source becomes a directory: say what that means rather than failing obscurely
+  if (statSync(keyFile).isDirectory()) throw new Error(`${keyFile} is a directory: the key file is gone (the VM keeps it in memory, and a reboot clears it); run ./vm.sh update`);
+  const signer = await parseKeypair(readFileSync(keyFile, "utf8"));
   const port = Number(process.env.PORT || 8789);
   const server = keeper({
     signer,

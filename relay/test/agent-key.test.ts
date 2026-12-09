@@ -31,7 +31,7 @@ test("a key file others can read, or that is not a keypair, is refused", async (
 
 test("a file that is not JSON is refused without quoting any of it", async () => {
   const text = "[1,2,77,88,99,]";
-  await assert.rejects(loadAgentKey((await keyFile(0o600, undefined, text)).path), (e: Error) => e.message === "the agent key file is not valid JSON" && !/77|88|99/.test(e.message));
+  await assert.rejects(loadAgentKey((await keyFile(0o600, undefined, text)).path), (e: Error) => e.message === "the key file is not valid JSON" && !/77|88|99/.test(e.message));
 });
 
 test("a link to a key file is not followed", async () => {
@@ -39,4 +39,10 @@ test("a link to a key file is not followed", async () => {
   const link = `${path}.link`;
   symlinkSync(path, link);
   await assert.rejects(loadAgentKey(link), /ELOOP|symbolic/i);
+});
+
+test("a keypair that is not one is refused without quoting it, for any user of the loader", async () => {
+  const { parseKeypair } = await import("../src/agent-key.ts");
+  await assert.rejects(parseKeypair("[1,2,77,88,99,]"), (e: Error) => e.message === "the key file is not valid JSON");
+  await assert.rejects(parseKeypair("[1,2,3]"), /64-number keypair/);
 });

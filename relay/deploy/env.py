@@ -32,7 +32,7 @@ def get(url, headers, what="a secret"):
             return json.load(r)
     except urllib.error.HTTPError as e:
         # the address names the secret, never its value
-        sys.exit(f"cannot read {what} ({e.code}): the VM's service account needs the Secret Manager Secret Accessor role on it")
+        sys.exit(f"cannot read {what} ({e.code}, no access or no such secret or version): the VM's service account needs the Secret Manager Secret Accessor role on it, and the version must exist")
 
 def resolve(path, project, files=None):
     metadata = os.environ.get("METADATA", "http://metadata.google.internal")

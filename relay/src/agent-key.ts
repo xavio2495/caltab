@@ -3,6 +3,19 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { createKeyPairSignerFromBytes } from "@solana/kit";
 
+/** A keypair from a file's text, as `solana-keygen` writes it. An error never quotes the text: it is a key. */
+export async function parseKeypair(text: string) {
+  let bytes: unknown;
+  try {
+    bytes = JSON.parse(text);
+  } catch {
+    // the parser's own message quotes the file, and this file is a key
+    throw new Error("the key file is not valid JSON");
+  }
+  if (!Array.isArray(bytes) || bytes.length !== 64 || bytes.some((b) => !Number.isInteger(b) || b < 0 || b > 255)) throw new Error("the key file must hold a 64-number keypair, as `solana-keygen` writes it");
+  return createKeyPairSignerFromBytes(Uint8Array.from(bytes));
+}
+
 export async function loadAgentKey(path: string) {
   // file modes and owners are how this file is kept private, and native Windows has neither
   if (!process.getuid) throw new Error("the agent key cannot be checked for privacy on native Windows: run the agent in WSL or Linux or macOS");
@@ -19,13 +32,5 @@ export async function loadAgentKey(path: string) {
   } finally {
     closeSync(fd);
   }
-  let bytes: unknown;
-  try {
-    bytes = JSON.parse(text);
-  } catch {
-    // the parser's own message quotes the file, and this file is a key
-    throw new Error("the agent key file is not valid JSON");
-  }
-  if (!Array.isArray(bytes) || bytes.length !== 64 || bytes.some((b) => !Number.isInteger(b) || b < 0 || b > 255)) throw new Error("the agent key file must hold a 64-number keypair, as `solana-keygen` writes it");
-  return createKeyPairSignerFromBytes(Uint8Array.from(bytes));
+  return parseKeypair(text);
 }

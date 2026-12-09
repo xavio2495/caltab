@@ -14,9 +14,16 @@ env_file() {
   mv "$ENV_FILE.new" "$ENV_FILE"
   # the keeper's settings and its key, when this VM runs one: a failure here stops the update before anything is swapped
   if [ -f keeper-spec ]; then
-    rm -rf "$KEEPER_FILES"
-    (umask 077 && python3 env.py resolve keeper-spec "$PROJECT" "$KEEPER_FILES" > "$KEEPER_ENV_FILE.new")
-    [ -s "$KEEPER_FILES/keeper.json" ] || { echo "the keeper's key was not read"; exit 1; }
+    # into a new directory first, so a failure leaves the running keeper's key where it is
+    rm -rf "$KEEPER_FILES.new"
+    (umask 077 && python3 env.py resolve keeper-spec "$PROJECT" "$KEEPER_FILES.new" > "$KEEPER_ENV_FILE.new")
+    [ -s "$KEEPER_FILES.new/keeper.json" ] || { echo "the keeper's key was not read"; exit 1; }
+    # the container's user (node, 1000) must read it; the directory stays root's alone, so nobody else can reach it
+    chown 1000:1000 "$KEEPER_FILES.new/keeper.json"
+    rm -rf "$KEEPER_FILES.old"
+    [ ! -e "$KEEPER_FILES" ] || mv "$KEEPER_FILES" "$KEEPER_FILES.old"
+    mv "$KEEPER_FILES.new" "$KEEPER_FILES"
+    rm -rf "$KEEPER_FILES.old"
     mv "$KEEPER_ENV_FILE.new" "$KEEPER_ENV_FILE"
   fi
 }
@@ -32,7 +39,8 @@ healthy() {
 keeper_healthy() {
   [ -f keeper-spec ] || return 0
   for _ in $(seq 30); do
-    compose exec -T keeper node -e 'fetch("http://127.0.0.1:8789/health").then(r=>process.exit(r.ok?0:1),()=>process.exit(1))' 2>/dev/null && { echo "keeper healthy"; return; }
+    compose exec -T keeper node -e 'fetch("http://127.0.0.1:8789/health").then(r=>process.exit(r.ok?0:1),()=>process.exit(1))' 2>/dev/null &&
+      compose exec -T keeper node -e 'require("fs").accessSync("/secrets/keeper.json", require("fs").constants.R_OK)' 2>/dev/null && { echo "keeper healthy, key readable"; return; }
     sleep 2
   done
   compose logs --tail 40 keeper
@@ -88,6 +96,7 @@ case "$1" in
   # how many orders the keeper is holding to send, and when it last looked, with no secret printed
   keeper-check)
     [ -f keeper-spec ] || { echo "this VM runs no keeper"; exit 1; }
+    docker ps -q -f name=caltab-keeper -f status=running | grep -q . || { echo "the keeper is not running. After a reboot its key (kept in memory) is gone: run ./vm.sh update"; exit 1; }
     compose exec -T keeper node -e 'fetch("http://127.0.0.1:8789/status",{headers:{authorization:`Bearer ${process.env.KEEPER_TOKEN}`}}).then(async r=>{console.log(await r.text());process.exit(r.ok?0:1)},()=>process.exit(1))'
     ;;
   # a clean stop lets Litestream write its last changes

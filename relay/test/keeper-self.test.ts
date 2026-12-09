@@ -20,19 +20,19 @@ async function world() {
   const user = await generateKeyPairSigner();
   const program = (await generateKeyPairSigner()).address;
   const bond = { program, keeper: signer.address, payout: "1", venue: venue.exchange.programId };
-  const chain = { now: 1000, duty: "open" as "open" | "landed", sent: [] as string[] };
+  const chain = { now: 1000, duty: "open" as "open" | "landed", sent: [] as string[], attempts: 0, fail: false, delay: 0 };
   const nonce = Buffer.from(getNonceEncoder().encode({ version: NonceVersion.Current, state: NonceState.Initialized, authority: user.address, blockhash: NONCE as never, lamportsPerSignature: 5000n })).toString("base64");
   const row = { ...ROW, wallet: user.address };
   const nonceAccount = await nonceAddress(user.address, row.id);
   const rpc: any = {
-    getAccountInfo: (account: string) => ({ send: async () => ({ value: account === nonceAccount
+    getAccountInfo: (account: string) => ({ send: async () => (await new Promise((done) => setTimeout(done, chain.delay)), { value: account === nonceAccount
       ? { data: [nonce, "base64"], executable: false, lamports: 1n, owner: SYSTEM_PROGRAM_ADDRESS, space: BigInt(getNonceSize()), rentEpoch: 0n }
       // the duty: 209 bytes, state 1 open or 2 landed
       : { owner: program, data: [Buffer.concat([Buffer.from([chain.duty === "open" ? 1 : 2]), Buffer.alloc(208)]).toString("base64"), "base64"] } }) }),
     getProgramAccounts: () => ({ send: async () => [] }),
     getLatestBlockhash: sends(() => ({ value: { blockhash: NONCE, lastValidBlockHeight: 9n } })),
     simulateTransaction: sends(() => ({ value: { err: null } })),
-    sendTransaction: (wire: string) => ({ send: async () => (chain.sent.push(wire), "sig") }),
+    sendTransaction: (wire: string) => ({ send: async () => { chain.attempts++; if (chain.fail) throw new Error("venue refused"); chain.sent.push(wire); return "sig"; } }),
   };
   const jobsFile = join(mkdtempSync(join(tmpdir(), "keeper-")), "jobs.db");
   const start = () => keeper({ signer, token: "k".repeat(32), program, payout: 1n, venue, rpc, chainTime: async () => chain.now, jobsFile }).listen(0);
@@ -99,5 +99,26 @@ test("the keeper says how many orders it holds and when it last looked, to its c
   const after = (await (await ask("k".repeat(32))).json()) as { jobs: number; lastTickAt: string };
   assert.equal(after.jobs, 1);
   assert.ok(Date.now() - Date.parse(after.lastTickAt) < 5000);
+  w.first.close();
+});
+
+test("two passes never run at once, so a slow chain does not make the same order go out twice", async () => {
+  const w = await world();
+  w.chain.now = 2000;
+  w.chain.delay = 150;
+  await Promise.all([w.first.tick(), w.first.tick(), w.first.tick()]);
+  assert.equal(w.chain.sent.length, 2); // the opening and one landing
+  w.first.close();
+});
+
+test("a send that fails is not tried again for a few seconds", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const w = await world();
+  w.chain.now = 2000;
+  w.chain.fail = true;
+  const before = w.chain.attempts;
+  await w.first.tick();
+  await w.first.tick();
+  assert.equal(w.chain.attempts - before, 1);
   w.first.close();
 });
