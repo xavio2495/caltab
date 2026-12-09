@@ -36,6 +36,7 @@ export const useFeed = () => useRead("ics", (s) => s.calendarFeed());
 export const useQuickPage = () => useRead("quick", (s) => s.quickPage());
 export const useHistory = (markets: string[]) => useRead(markets.length ? `history:${markets.join(",")}` : null, (s) => s.history(markets), 300_000);
 export const useReceipts = () => useRead("receipts", (s) => s.receipts(), 30_000);
+export const useTelegram = (waiting = false) => useRead("telegram", (s) => s.telegram(), waiting ? 5_000 : undefined);
 export const useShare = () => useRead("feed", (s) => s.feed());
 
 export function usePrices() {
