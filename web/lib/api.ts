@@ -40,7 +40,7 @@ export interface CaltabApi {
   verify(ticket: string, signature: Uint8Array): Promise<void>;
   logout(everywhere?: boolean): Promise<void>;
   /** whom the session cookie signs in */
-  me(): Promise<{ wallet: string }>;
+  me(): Promise<{ wallet: string; balanceLamports?: number | null }>;
   rows(): Promise<Row[]>;
   /** prices and funding of every market, and one wallet's positions */
   state(wallet: string, network: Settings["positions"]): Promise<State>;

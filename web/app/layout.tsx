@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
+import { Suspense } from "react";
+import { Wall } from "@/components/wall";
 import "./globals.css";
 import { cn } from "@/lib/utils";
 
@@ -19,7 +21,12 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" data-scroll-behavior="smooth" className={cn("h-full antialiased font-sans", inter.variable)}>
-      <body className="min-h-full flex flex-col font-sans">{children}</body>
+      <body className="min-h-full flex flex-col font-sans">
+        <Suspense>
+          <Wall />
+        </Suspense>
+        {children}
+      </body>
     </html>
   );
 }

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SetupChooser } from "@/components/setup-chooser";
-import { Page } from "@/components/site";
+import { Page, Tile } from "@/components/site";
 import { buttonVariants } from "@/components/ui/button";
 
 export const metadata: Metadata = { title: "How Caltab works" };
@@ -64,40 +64,39 @@ const PATH = [
   ["Solana", "Phoenix order, time guard, memo"],
 ];
 
+// wide and narrow take turns, so no two rows break in the same place
+const SPANS = ["md:col-span-4", "md:col-span-2", "md:col-span-2", "md:col-span-4"];
+
 export default function HowItWorks() {
   return (
     <Page title="From your sheet to a filled order" line="Four steps, and you only do the first and the third.">
-      <ol className="space-y-10">
-        {STEPS.map(({ title, line, drawing }, i) => (
-          <li key={title} className="grid items-center gap-4 md:grid-cols-2 md:gap-12">
-            <div>
-              <p aria-hidden className="text-sm text-muted-foreground">Step {i + 1}</p>
-              <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
-              <p className="mt-2 text-muted-foreground">{line}</p>
-            </div>
-            {drawing}
-          </li>
-        ))}
-      </ol>
-      <section aria-labelledby="path" className="space-y-6">
-        <h2 id="path" className="text-center text-2xl font-semibold tracking-tight">The path of one order</h2>
-        <ol className="mx-auto flex max-w-sm flex-col items-center">
+      {STEPS.map(({ title, line, drawing }, i) => (
+        <Tile key={title} className={`justify-between ${SPANS[i]}`}>
+          <div>
+            <p aria-hidden className="text-sm text-muted-foreground">Step {i + 1}</p>
+            <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
+            <p className="mt-2 text-muted-foreground">{line}</p>
+          </div>
+          {drawing}
+        </Tile>
+      ))}
+      <Tile aria-labelledby="path" className="md:col-span-6">
+        <h2 id="path" className="text-2xl font-semibold tracking-tight">The path of one order</h2>
+        <ol className="grid gap-2 md:grid-cols-5">
           {PATH.map(([name, does], i) => (
-            <li key={name} className="flex w-full flex-col items-center">
-              {i > 0 && <span aria-hidden className="h-6 w-px bg-foreground/25" />}
-              <div className={`${box} w-full text-center`}>
-                <p className="font-semibold">{name}</p>
-                <p className="text-muted-foreground">{does}</p>
-              </div>
+            <li key={name} className={`${box} flex flex-col`}>
+              <p aria-hidden className="text-muted-foreground">{i + 1}</p>
+              <p className="font-semibold">{name}</p>
+              <p className="text-muted-foreground">{does}</p>
             </li>
           ))}
         </ol>
-      </section>
-      <section aria-labelledby="setup" className="space-y-6">
-        <h2 id="setup" className="text-center text-2xl font-semibold tracking-tight">Use only what you need</h2>
+      </Tile>
+      <Tile aria-labelledby="setup" className="md:col-span-6">
+        <h2 id="setup" className="text-2xl font-semibold tracking-tight">Use only what you need</h2>
         <SetupChooser />
-      </section>
-      <p className="text-center">
+      </Tile>
+      <p className="py-4 text-center md:col-span-6">
         <Link href="/get-started" className={buttonVariants({ size: "lg" })}>Get started</Link>
       </p>
     </Page>

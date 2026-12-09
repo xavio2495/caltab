@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { Sphere } from "@/components/landing/art";
 import { Chain } from "@/components/landing/chain";
 import { Pointers } from "@/components/landing/pointers";
 import { Stage } from "@/components/landing/stage";
@@ -12,10 +11,8 @@ export default function Home() {
   return (
     // one screen; it scrolls only where text is zoomed or the window is tiny
     <div className="relative flex h-dvh flex-col overflow-x-clip overflow-y-auto">
-      {/* the wall runs behind the bar as well */}
-      <Sphere />
       <Header />
-      <div className="relative flex flex-1 flex-col">
+      <div data-page className="relative flex flex-1 flex-col">
         <main className="relative flex flex-1 flex-col items-center justify-center px-5 text-center">
           <Stage />
           <h1 className="relative max-w-[11em] text-[clamp(2.25rem,min(6.4vw,11vh),6.5rem)] leading-[1.02] font-medium tracking-[-0.035em] text-balance">Solana perps from the tools you already use.</h1>
