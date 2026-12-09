@@ -24,7 +24,7 @@ const unused = (range: string, asked: string[], have: Map<string, Cell[][]>) =>
   (range === L.orders && asked.includes(L.place) && have.has(L.place));
 
 /** Read in the same call only so that writing them again unchanged can be left out. */
-const OUTPUTS = [L.held, L.odds, L.watchStatus, L.hedges, "Policy!A2:E102", "Policy!G1", "Settings!C1", L.shareInUse, L.network];
+const OUTPUTS = [L.held, L.odds, L.watchStatus, L.hedges, "Policy!A2:E102", "Policy!G1", "Settings!C1", L.shareInUse, L.network, L.calendarNote];
 
 const column = (letters: string) => [...letters].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
 function box(range: string) {

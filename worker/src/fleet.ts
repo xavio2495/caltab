@@ -2,7 +2,7 @@
 // while it carries its one-time code, and nothing is written to it before the code matches.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac, constants, privateDecrypt } from "node:crypto";
-import { calendar, type Calendar } from "./calendar.ts";
+import { calendar, TAKEN, type Calendar } from "./calendar.ts";
 import { api, oneTick, sheets, type Sheets } from "./google.ts";
 import { idScope } from "./intents.ts";
 import { client, type Call } from "./notion.ts";
@@ -149,7 +149,12 @@ export function fleet(d: Deps, { concurrency = 4, budgetMs = 50_000 } = {}) {
     // one calendar serves one workspace, the first: two would remove each other's events
     for (const [i, [c, owner]] of workspaces.entries())
       await attempt(c, async () => {
-        const events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
+        let events = i === 0 && cal ? d.calendar(cal[0].ref, c.ref, cal[1]) : null;
+        // another setup on this calendar: it is not used, and the dashboard says so
+        if (events && (await events.taken?.().catch(() => false))) {
+          errors.set(cal![0], TAKEN);
+          events = null;
+        }
         // each order says which connection it came through
         const through: Relay = (path, method, body) => relay(path, method, method === "PUT" && path.startsWith("/v1/rows/") ? { ...(body as object), connection: c.id } : body);
         if (c.kind === "sheet") await d.runSheet(snapshot(oneTick(counted(d.sheets(c.ref)))), through, events, c.ref);

@@ -17,6 +17,7 @@ import { watches } from "./watches.ts";
 import { recurring } from "./recurring.ts";
 import { JOURNAL, restore, sensitivity } from "./sensitivity.ts";
 import { share } from "./share.ts";
+import { TAKEN } from "./calendar.ts";
 import { follow } from "./follow.ts";
 import { policyTab } from "./policy.ts";
 import type { HedgeResult, Prefs } from "./surface.ts";
@@ -121,6 +122,9 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   s = oneTick(s);
   const restored = await restore(s);
   const [walletCell, runCell, rows, from, sharing, chosen, hidden, leader] = await s.get([L.walletCell, L.runCell, L.drivers, L.positionsFrom, L.share, L.template, L.privateCalendar, L.follow]);
+  // a calendar another setup writes on is left alone, and the sheet says so
+  let calendarNote = "";
+  if (cal && (await cal.taken?.().catch(() => false))) [cal, calendarNote] = [null, TAKEN];
   if (cal && ["yes", "true"].includes(String(hidden?.[0]?.[0] ?? "").trim().toLowerCase())) cal = { ...cal, private: true };
   if (chosen[0]?.[0]) await loadTemplate(s, String(chosen[0][0]));
   // say which drivers an interrupted run had left changed
@@ -159,6 +163,7 @@ export async function tick(s: Sheets, relay: Relay, cal: Calendar | null = null,
   const writes: Write[] = [
     [L.meta, [[serial(state.asOf)]]],
     [L.network, [[network]]],
+    [L.calendarNote, [[calendarNote]]],
     [L.shareInUse, [[shares(sharing[0]?.[0], prefs) ? "in use: shared" : "in use: not shared"]]],
     [L.markets, block(markets.slice(0, 300), 300, 8)],
     [L.positions, block(positions.slice(0, 100), 100, 10)],

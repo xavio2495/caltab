@@ -5,6 +5,10 @@ import { api, ApiError } from "./google.ts";
 
 export type Action = { id: string; status: string; link: string; receipt?: string; order?: { side: string; units: number; market: string; limitPrice: number }; notBefore: number; notAfter: number };
 
+/** How recently another setup must have written on a calendar for it to count as serving it. */
+const SERVED_MS = 7 * 86_400_000;
+export const TAKEN = "this calendar is already served by another Caltab setup: remove it there, or delete its Caltab events and wait";
+
 /** Shorter windows are too tight for a calendar reminder. */
 const MIN_WINDOW_MS = 15 * 60_000;
 // a calendar has no subtitle: the line under the title is the location
@@ -22,6 +26,21 @@ export type Calendar = ReturnType<typeof calendar> & { private?: boolean };
 export function calendar(calendarId: string, owner: string, call = api, person = "") {
   const events = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
   return {
+    owner,
+    /**
+     * Whether another Caltab setup has been writing on this calendar lately. Two would each turn the
+     * same event title into an order and rewrite each other's notes, so one is left alone.
+     */
+    async taken(now = Date.now()) {
+      const since = new Date(now - SERVED_MS).toISOString();
+      const res = await call("GET", `${events}?updatedMin=${encodeURIComponent(since)}&maxResults=250`);
+      return (res.items as any[]).some((e) => {
+        if (e.status === "cancelled") return false;
+        const p = e.extendedProperties?.private ?? {};
+        // a sheet's or page's id: the very first versions marked events with a plain 1
+        return [p.caltab, p.caltabAlert, p.caltabBy].some((by) => typeof by === "string" && /^[A-Za-z0-9_-]{20,}$/.test(by) && by !== owner);
+      });
+    },
     async list() {
       const out: any[] = [];
       let page = "";
