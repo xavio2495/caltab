@@ -90,6 +90,9 @@ export function relay(
   } = {},
 ) {
   if (token.length < 32) throw new Error("RELAY_TOKEN must be at least 32 characters");
+  // Every address handed to a person is the site's where there is one: its proxy passes those paths
+  // on, and the relay's own host need not be given out. Addresses handed out before keep working.
+  publicUrl = site.replace(/\/$/, "") || publicUrl;
   const want = sha(`Bearer ${token}`);
   if (agent) checkAgent(agent, token);
   if (agent && home && agent.wallet !== home) throw new Error("AGENT_WALLET must be the HOME_TENANT wallet");

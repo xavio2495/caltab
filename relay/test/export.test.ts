@@ -109,3 +109,14 @@ test("receipts list what traded or was bonded, newest first, each with its memo 
   assert.deepEqual([receipts[0].claimLink, receipts[1].tx], [null, "https://explorer.example/tx/1"]);
   server.close();
 });
+
+test("with a site, every address a person is handed is the site's, not the relay's", async () => {
+  const server = relay(owner, async () => ({ markets: [{ symbol: "SOL", mark_price: 62 }] }), { testVenue: venue, site: `${site}/`, publicUrl: "https://relay.example" }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const call = async (method: string, path: string, body?: unknown) => (await fetch(base + path, { method, headers: { authorization: `Bearer ${owner}` }, body: body ? JSON.stringify(body) : undefined })).json() as Promise<any>;
+  const row = await call("PUT", "/v1/rows/aaaaaaaaaaaa", order("FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN"));
+  await call("PUT", "/v1/feed", { on: true });
+  const handed = [row.link, (await call("GET", "/v1/ics")).url, (await call("GET", "/v1/quick")).url, (await call("GET", "/v1/feed")).url];
+  for (const url of handed) assert.ok(url.startsWith(`${site}/`) && !url.slice(8).includes("//"), url);
+  server.close();
+});
