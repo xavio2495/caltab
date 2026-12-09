@@ -15,11 +15,11 @@ export default function Scene() {
   const press = interpolate(frame - CLICK, [0, 3, 9], [0, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
   const land = (x: number, y: number, from: number, to: number, start: [number, number]): [number, number, number][] => [[0, ...start], [from, ...start], [to, x, y]];
   const flights: Flight[] = [
-    { who: "Sheets", label: true, clicks: [CLICK], keys: land(820, 680, 104, 184, [-200, 300]) },
+    { who: "Sheets", label: true, clicks: [CLICK], keys: land(820, 680, 104, 184, [-320, 300]) },
     { who: "Notion", label: true, keys: land(890, 736, 110, 188, [960, -160]) },
     { who: "Calendar", label: true, keys: land(960, 680, 106, 190, [2100, 300]) },
     { who: "Your AI", label: true, keys: land(1030, 736, 112, 192, [2100, 1200]) },
-    { who: "Wallet", label: true, clicks: [CLICK], keys: land(1100, 680, 108, 196, [-200, 1200]) },
+    { who: "Wallet", label: true, clicks: [CLICK], keys: land(1100, 680, 108, 196, [-320, 1200]) },
   ];
   return (
     <AbsoluteFill>

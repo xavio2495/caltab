@@ -60,11 +60,11 @@ export default function Scene() {
   const frame = useCurrentFrame();
   const bob = (n: number) => Math.sin((frame + n * 17) / 14) * 6;
   const flights: Flight[] = [
-    { who: "Sheets", label: true, clicks: [TYPE_AT - 8], keys: [[0, -200, 520], [36, 240, 640], [TYPE_AT - 22, 700, 690], [TYPE_AT - 8, 700, 690], [250, 1000, 880]] },
+    { who: "Sheets", label: true, clicks: [TYPE_AT - 8], keys: [[0, -320, 520], [36, 240, 640], [TYPE_AT - 22, 700, 690], [TYPE_AT - 8, 700, 690], [250, 1000, 880]] },
     { who: "Calendar", label: true, clicks: [146], keys: [[6, 2100, 500], [60, 1700, 880], [118, 1500, 640], [146, 1200, 560], [250, 1300, 880]] },
     { who: "Notion", label: true, keys: [[10, 960, -160], [70, 1000, 960], [250, 1060, 940 + bob(1)]] },
     { who: "Your AI", label: true, keys: [[14, 2100, 1200], [80, 1840, 960], [250, 1760, 950 + bob(2)]] },
-    { who: "Wallet", label: true, keys: [[18, -200, 1200], [84, 100, 960], [250, 150, 950 + bob(3)]] },
+    { who: "Wallet", label: true, keys: [[18, -320, 1200], [84, 100, 960], [250, 150, 950 + bob(3)]] },
   ];
   const lift = interpolate(frame, [0, 24], [0, 1], { easing: EASE, extrapolateRight: "clamp" });
   return (
