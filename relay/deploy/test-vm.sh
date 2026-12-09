@@ -85,5 +85,8 @@ check "update: the running image is not replaced by itself" "$code/$(count 'comp
 run ./vm.sh rollback
 check "rollback runs the VM's current image on Cloud Run" "$(count 'update caltab-relay .*--command= .*--image=x/relay:old')" 1
 
+run "${live[@]}" ./vm.sh drill
+check "drill only sends the scripts and runs the drill" "$code/$(count 'on-vm.sh drill')/$(count 'swap')/$(count 'wipe')/$(sent)" 0/1/0/0/x/relay:old
+
 rm -rf "$T"
 exit $failed

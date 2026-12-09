@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs on the relay VM, as root, from the directory vm.sh copied it into.
-#   install | prepare | wipe | start | swap | stop | running
+#   install | prepare | wipe | start | swap | stop | running | drill
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./vars
@@ -68,5 +68,22 @@ case "$1" in
     ;;
   # a clean stop lets Litestream write its last changes
   stop) env_file && compose stop -t 30 ;;
+  # Does the backup restore? Into a throwaway container with no volume, so the live database cannot be
+  # touched; only the bucket is read, and only counts are printed.
+  drill)
+    env_file
+    docker run --rm --env-file <(sed -E "s/^([A-Z0-9_]+)='(.*)'$/\1=\2/" "$ENV_FILE") \
+      --add-host metadata.google.internal:169.254.169.254 --entrypoint sh "$IMAGE" -c '
+        set -eu
+        litestream restore -o /tmp/drill.db "gcs://$LITESTREAM_BUCKET/rows" >&2
+        node -e "
+          const { DatabaseSync } = require(\"node:sqlite\");
+          const db = new DatabaseSync(\"/tmp/drill.db\", { readOnly: true });
+          console.log(\"integrity:\", db.prepare(\"PRAGMA integrity_check\").get().integrity_check);
+          for (const t of [\"rows\", \"watches\", \"tenants\", \"connections\", \"events\"]) console.log(t + \":\", db.prepare(\"SELECT count(*) AS n FROM \" + t).get().n);
+          const last = db.prepare(\"SELECT max(at) AS at FROM events\").get().at;
+          console.log(\"newest event:\", last ? new Date(last).toISOString() : \"none\");
+        "'
+    ;;
   running) [ -n "$(docker ps -q -f name=caltab-relay -f status=running)" ] ;;
 esac

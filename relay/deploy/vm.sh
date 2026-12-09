@@ -8,6 +8,7 @@
 #   ./vm.sh update [image]  a new relay on the live VM; without an image, HEAD is built and pushed
 #   ./vm.sh rollback   back to Cloud Run
 #   ./vm.sh status
+#   ./vm.sh drill      on the VM: restore the backup into a throwaway container and count what is in it
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -250,5 +251,7 @@ status() {
 case "${1:-}" in
   create | cutover | point | rollback | status) "$1" ;;
   update) update "${2:-}" ;;
-  *) sed -n '2,12p' "$0"; exit 1 ;;
+  # the VM's copy of the script may be older, so it is sent again; nothing running is changed
+  drill) IMAGE=$(vm_image) PUBLIC_URL=$(on_vm "awk -F'\t' '\$1 == \"PUBLIC_URL\" { print \$3 }' caltab/spec") send_files && on_vm 'sudo ~/caltab/on-vm.sh drill' ;;
+  *) sed -n '2,13p' "$0"; exit 1 ;;
 esac
