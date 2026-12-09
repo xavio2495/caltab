@@ -75,15 +75,15 @@ export default function HowItWorks() {
       line="Four steps, and you only do the first and the third."
       around={
         <>
-          <Tile wedge="green" join="right" className="md:col-start-1"><Stat value="5" label="places to write an order from" /></Tile>
-          <Tile join="left" className="md:col-start-5"><Chips items={["Sheets", "Excel", "Calendar", "Notion", "Your AI"]} /></Tile>
-          <Tile band="blue" join="right" className="md:col-start-1"><Bars label="Your model sizes the hedge" /></Tile>
-          <Tile className="md:col-start-5"><Feature tone="yellow" title="Your wallet signs" line="Every order waits for you." /></Tile>
+          <Tile wedge="green" join={["right", "down"]} className="md:col-start-1"><Stat value="5" label="places to write an order from" /></Tile>
+          <Tile join={["left", "down"]} className="md:col-start-5"><Chips items={["Sheets", "Excel", "Calendar", "Notion", "Your AI"]} /></Tile>
+          <Tile band="blue" join={["right", "down"]} className="md:col-start-1"><Bars label="Your model sizes the hedge" /></Tile>
+          <Tile join={["left", "down"]} className="md:col-start-5"><Feature tone="yellow" title="Your wallet signs" line="Every order waits for you." /></Tile>
         </>
       }
     >
       {STEPS.map(({ title, line, drawing }, i) => (
-        <Tile key={title} join={i % 2 ? undefined : "right"} className={`justify-between ${SPANS[i]} ${i < 1 ? "md:pt-20" : ""}`}>
+        <Tile key={title} join={i % 2 ? "down" : ["right", "down"]} className={`justify-between ${SPANS[i]} ${i < 1 ? "md:pt-20" : ""}`}>
           <div>
             <p aria-hidden className="text-sm text-muted-foreground">Step {i + 1}</p>
             <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>

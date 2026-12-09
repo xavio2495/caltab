@@ -15,15 +15,15 @@ export default function GetStarted() {
       line="Set up only what you use. Sign in with your wallet and keep your key."
       around={
         <>
-          <Tile join="right" className="md:col-start-1"><Chips items={["Sheets", "Excel", "Calendar", "Notion", "Your AI"]} /></Tile>
-          <Tile wedge="green" join="left" className="md:col-start-5"><Stat value="200" label="places in the hosted devnet demo" /></Tile>
-          <Tile join="right" className="items-center justify-center md:col-start-1"><Link href="/app" className={buttonVariants({ size: "lg" })}>Open dashboard</Link></Tile>
-          <Tile band="purple" className="md:col-start-5"><Feature tone="green" title="Your key stays yours" line={<>Signing in is a message your wallet signs. It moves nothing. <Link href="/security" className={link}>How it is kept safe</Link>.</>} /></Tile>
+          <Tile join={["right", "down"]} className="md:col-start-1"><Chips items={["Sheets", "Excel", "Calendar", "Notion", "Your AI"]} /></Tile>
+          <Tile wedge="green" join={["left", "down"]} className="md:col-start-5"><Stat value="200" label="places in the hosted devnet demo" /></Tile>
+          <Tile join={["right", "down"]} className="items-center justify-center md:col-start-1"><Link href="/app" className={buttonVariants({ size: "lg" })}>Open dashboard</Link></Tile>
+          <Tile band="purple" join={["left", "down"]} className="md:col-start-5"><Feature tone="green" title="Your key stays yours" line={<>Signing in is a message your wallet signs. It moves nothing. <Link href="/security" className={link}>How it is kept safe</Link>.</>} /></Tile>
         </>
       }
     >
       {!process.env.NEXT_PUBLIC_SERVICE_ACCOUNT_EMAIL && <p role="status" className="rounded-3xl border bg-white/80 p-4 text-center text-sm md:col-span-6 md:mt-16">Hosted sign-up is not open yet. You can look around, or run Caltab yourself today.</p>}
-      <Tile className={`md:col-span-6 ${process.env.NEXT_PUBLIC_SERVICE_ACCOUNT_EMAIL ? "md:pt-20" : ""}`}>
+      <Tile join="down" className={`md:col-span-6 ${process.env.NEXT_PUBLIC_SERVICE_ACCOUNT_EMAIL ? "md:pt-20" : ""}`}>
         <SetupChooser />
       </Tile>
       <Tile className="md:col-span-6">
