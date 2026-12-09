@@ -103,7 +103,7 @@ export default function Scene() {
     <AbsoluteFill>
       <Sphere strength={0.06} />
       <AbsoluteFill style={{ perspective: 2600, perspectiveOrigin: "50% 36%" }}>
-        <div style={{ position: "absolute", inset: 0, transformStyle: "preserve-3d", transform: `translateY(-14px) rotateX(${tilt}deg) scale(0.93)` }}>
+        <div style={{ position: "absolute", inset: 0, transformStyle: "preserve-3d", transform: `translateY(46px) rotateX(${tilt}deg) scale(0.93)` }}>
           <svg viewBox="0 0 1920 1080" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", overflow: "visible" }}>
             {WIRES.map((w, i) => {
               const p = interpolate(frame, [w.at, w.at + w.len], [0, 1], { easing: EASE, extrapolateLeft: "clamp", extrapolateRight: "clamp" });

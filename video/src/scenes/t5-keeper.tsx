@@ -1,5 +1,5 @@
 // The bonded keeper: sign ahead, open_duty, then either land on time or be claimed against; the T9 landing numbers as a chart.
-import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, interpolate, Sequence, spring, useCurrentFrame, useVideoConfig } from "remotion";
 import { Pointers, type Flight } from "../kit/Pointers";
 import { Sfx } from "../kit/Sfx";
 import { Sphere } from "../kit/Sphere";
@@ -11,17 +11,42 @@ import { Kicker, Logo, Pop } from "../kit/ui";
 const COUNTS: Record<number, number> = { 1: 14, 2: 92, 3: 36, 4: 9, 5: 76, 6: 57, 7: 4, 8: 1, 9: 1, 10: 2, 13: 2, 15: 2, 17: 1, 18: 1, 20: 1, 21: 1 };
 const SLOTS: [number, number][] = Array.from({ length: 21 }, (_, i) => [i + 1, COUNTS[i + 1] ?? 0]);
 const MAX = 92;
+// the keeper keeps what it accepted and sends it by itself: a store of jobs, its own clock, then the send
+const Store = () => (
+  <svg width={92} height={92} viewBox="0 0 32 32" style={{ flexShrink: 0 }}><ellipse cx="16" cy="8" rx="10" ry="4" fill="none" stroke={C.red} strokeWidth="2.4" /><path d="M6 8v16c0 2.2 4.5 4 10 4s10-1.8 10-4V8M6 16c0 2.2 4.5 4 10 4s10-1.8 10-4" fill="none" stroke={C.red} strokeWidth="2.4" strokeLinecap="round" /></svg>
+);
+
+function Clock() {
+  const frame = useCurrentFrame();
+  const t = interpolate(frame, [152, 218], [0, 1], { ...clamp, easing: EASE });
+  const a = (160 + t * 150) * (Math.PI / 180);
+  const win = interpolate(frame, [196, 214], [0, 1], clamp);
+  return (
+    <Pop at={148} style={{ position: "absolute", left: 560, top: 400, width: 200, height: 200 }}>
+      <svg viewBox="0 0 200 200" width={200} height={200}>
+        <circle cx="100" cy="100" r="88" fill="#fff" stroke={C.ink} strokeWidth="6" />
+        {/* the window: the last stretch of the dial */}
+        <path d="M100 100 L100 14 A86 86 0 0 1 181 71 Z" fill={C.green} opacity={0.25 * win} />
+        <line x1="100" y1="100" x2={100 + Math.cos(a) * 66} y2={100 + Math.sin(a) * 66} stroke={C.ink} strokeWidth="8" strokeLinecap="round" />
+        <circle cx="100" cy="100" r="9" fill={C.ink} />
+      </svg>
+      {Array.from({ length: 8 }, (_, i) => <Sfx key={i} name="type" at={156 + i * 8} volume={0.3} />)}
+    </Pop>
+  );
+}
+
 function Diagram() {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const signed = spring({ frame: frame - 36, fps, config: { damping: 12, stiffness: 160 } });
   // the wallet signs once at the start, and comes back to claim
   const flights: Flight[] = [
-    { who: "Wallet", label: true, clicks: [34, 392], keys: [[0, 520, -80], [26, 200, 245], [110, 200, 245], [150, -240, 300], [330, -240, 1250], [388, 550, 800], [440, 550, 800], [470, 1500, 1250]] },
+    { who: "Wallet", label: true, clicks: [34, 467], keys: [[0, 520, -80], [26, 200, 245], [110, 200, 245], [150, -240, 300], [405, -240, 1250], [463, 550, 800], [515, 550, 800], [545, 1500, 1250]] },
   ];
   return (
     <>
       <Kicker>Bonded keeper</Kicker>
+      <div style={{ position: "absolute", left: 96, top: 108, fontSize: 28, fontFamily: mono, color: C.muted }}>open_duty · land · claim</div>
       <Box x={100} y={150} w={830} at={14} title="You sign ahead" sub="a durable nonce keeps it valid" tone={C.purple}>
         <span style={{ position: "relative", display: "grid" }}>
           <Logo file="phantom.png" size={92} />
@@ -33,25 +58,36 @@ function Diagram() {
       <Sfx name="whoosh" at={70} volume={0.3} />
       <Box x={1010} y={150} w={810} at={96} title="Keeper opens a duty" sub="open_duty · the bond is reserved" tone={C.red}><Shield /></Box>
 
+      {/* it keeps the accepted duty, and sends it by itself */}
+      <Fade to={262}>
+        <Line pts={[[1415, 340], [1415, 368], [290, 368], [290, 400]]} at={122} len={30} colour={C.red} />
+        <Box x={100} y={400} w={380} h={200} at={140} title="Jobs" sub="1 duty kept" tone={C.red}><Store /></Box>
+        <Line pts={[[480, 500], [560, 500]]} at={150} len={10} colour={C.red} />
+        <Clock />
+        <Line pts={[[760, 500], [820, 500]]} at={205} len={12} colour={C.green} />
+        <Box x={820} y={400} w={1000} h={200} at={222} title="Keeper sends it by itself" sub="no request needed" tone={C.green}><Tick size={76} /></Box>
+        <Sfx name="chime" at={224} />
+      </Fade>
+
       {/* on time */}
-      <Line pts={[[1415, 340], [1415, 368], [60, 368], [60, 795]]} at={160} len={36} colour={C.line} />
-      <Line pts={[[60, 490], [100, 490]]} at={196} len={8} colour={C.green} />
-      <Sfx name="whoosh" at={170} volume={0.3} />
-      <Chip x={100} y={455} at={205} text="land" colour={C.green} mono />
-      <Line pts={[[290, 490], [500, 490]]} at={225} len={18} colour={C.green} />
-      <Box x={500} y={395} w={1320} at={250} title="The order trades" sub="landed inside its window" tone={C.green} tag={{ at: 268, text: "On time: 2JRYv2…", bg: C.tag.green }}><Tick size={76} /></Box>
-      <Sfx name="chime" at={252} />
+      <Line pts={[[1415, 340], [1415, 368], [60, 368], [60, 795]]} at={260} len={36} colour={C.line} />
+      <Line pts={[[60, 490], [100, 490]]} at={296} len={8} colour={C.green} />
+      <Sfx name="whoosh" at={270} volume={0.3} />
+      <Chip x={100} y={455} at={305} text="land" colour={C.green} mono />
+      <Line pts={[[290, 490], [500, 490]]} at={325} len={18} colour={C.green} />
+      <Box x={500} y={395} w={1320} at={350} title="The order trades" sub="landed inside its window" tone={C.green} tag={{ at: 368, text: "On time: 2JRYv2…", bg: C.tag.green }}><Tick size={76} /></Box>
+      <Sfx name="chime" at={352} />
 
       {/* missed */}
-      <Line pts={[[60, 795], [100, 795]]} at={326} len={8} colour={C.red} />
-      <Chip x={100} y={760} at={335} text="window passes" colour={C.muted} />
-      <Line pts={[[410, 795], [470, 795]]} at={365} len={14} colour={C.red} />
-      <Chip x={470} y={760} at={375} text="claim" colour={C.red} mono />
-      <Line pts={[[630, 795], [700, 795]]} at={398} len={14} colour={C.red} />
-      <Box x={700} y={700} w={1120} at={430} title="You are paid" sub="from the keeper's bond" tone={C.red} tag={{ at: 452, text: "Missed, paid: Dkorhr…", bg: "#ffd9d4" }}><Tick colour={C.red} size={76} /></Box>
-      <Sfx name="deny" at={338} volume={0.35} />
-      <Sfx name="rise" at={405} volume={0.4} />
-      <Sfx name="chime" at={432} />
+      <Line pts={[[60, 795], [100, 795]]} at={401} len={8} colour={C.red} />
+      <Chip x={100} y={760} at={410} text="window passes" colour={C.muted} />
+      <Line pts={[[410, 795], [470, 795]]} at={440} len={14} colour={C.red} />
+      <Chip x={470} y={760} at={450} text="claim" colour={C.red} mono />
+      <Line pts={[[630, 795], [700, 795]]} at={473} len={14} colour={C.red} />
+      <Box x={700} y={700} w={1120} at={505} title="You are paid" sub="from the keeper's bond" tone={C.red} tag={{ at: 527, text: "Missed, paid: Dkorhr…", bg: "#ffd9d4" }}><Tick colour={C.red} size={76} /></Box>
+      <Sfx name="deny" at={413} volume={0.35} />
+      <Sfx name="rise" at={480} volume={0.4} />
+      <Sfx name="chime" at={507} />
       <Pointers flights={flights} />
     </>
   );
@@ -95,8 +131,9 @@ export default function Scene() {
   return (
     <AbsoluteFill>
       <Sphere strength={0.06} />
-      <Fade to={528}><Diagram /></Fade>
-      <Fade from={540}><Chart /></Fade>
+      <Fade to={548}><Diagram /></Fade>
+      {/* the chart keeps its own frame numbers: it starts 20 frames later than they say */}
+      <Sequence from={20} layout="none"><Fade from={540}><Chart /></Fade></Sequence>
     </AbsoluteFill>
   );
 }
