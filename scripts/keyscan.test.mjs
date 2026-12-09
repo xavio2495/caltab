@@ -36,6 +36,15 @@ test("catches a key or seed however it is written down", () => {
   assert.deepEqual(findings(seed.map((w, i) => `${i + 1}. ${w}`).join("\n")), ["BIP39 seed phrase"]);
   assert.deepEqual(findings(seed.map((w, i) => `${i + 1}) ${w}`).join("\n")), ["BIP39 seed phrase"]);
   assert.deepEqual(findings(seed.join(" ").toUpperCase()), ["BIP39 seed phrase"]);
+  for (const written of [
+    seed.map((w) => `- ${w}`).join("\n"),
+    seed.map((w, i) => `${i + 1}: ${w}`).join("\n"),
+    JSON.stringify(Object.fromEntries(seed.map((w, i) => [i + 1, w]))),
+    seed.join("-"),
+    seed.map((w, i) => `| ${i + 1} | ${w} |`).join("\n"),
+  ])
+    assert.deepEqual(findings(written), ["BIP39 seed phrase"]);
+  assert.deepEqual(findings(`KEY=${[...secret].join(",")}`), ["keypair byte array"]);
   assert.deepEqual(findings(`k=${secret.toString("hex")}`), ["hex secret key"]);
   assert.deepEqual(findings(`k=0x${secret.toString("hex").toUpperCase()}`), ["hex secret key"]);
   assert.deepEqual(findings(`k=${secret.toString("base64")}`), ["base64 secret key"]);
