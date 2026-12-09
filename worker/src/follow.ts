@@ -1,6 +1,7 @@
 // Following a leader: their public list of recent fills becomes events in the follower's calendar.
 // Nothing is ordered and nothing signed: the event says what to write to copy the trade.
 import type { Calendar } from "./calendar.ts";
+import { publicGet } from "./public-get.ts";
 
 /** A fill older than this is not worth proposing. */
 const FRESH_MS = 3_600_000;
@@ -27,15 +28,21 @@ const fill = (f: any): f is Fill =>
   /^[0-9a-f]{12}$/.test(f?.id) && /^[A-Z0-9]{1,16}$/.test(f.market) && (f.side === "buy" || f.side === "sell") &&
   Number.isFinite(f.units) && f.units > 0 && Number.isFinite(f.price) && f.price > 0 && Number.isFinite(f.time);
 
-export async function follow(cal: Calendar, typed: string, now: number, request: typeof fetch = fetch) {
+export async function follow(cal: Calendar, typed: string, now: number, request: typeof publicGet = publicGet) {
   const url = feedUrl(typed);
   if (!url) throw new Error("that is not a fill feed address");
-  // a redirect could lead anywhere, so none is followed
-  const res = await request(url, { redirect: "error", signal: AbortSignal.timeout(5_000) });
-  if (!res.ok) throw new Error(res.status === 404 ? "the leader's feed is off or its address was replaced" : `the feed answered ${res.status}`);
-  const text = await res.text();
-  if (text.length > 100_000) throw new Error("the feed is too large");
-  const fills: Fill[] = (JSON.parse(text).fills ?? []).filter(fill).filter((f: Fill) => f.time > now - FRESH_MS && f.time <= now + 60_000).slice(0, 5);
+  // a redirect could lead anywhere: it is not followed, and reads as any other refusal
+  const res = await request(url, 100_000);
+  if (res.status !== 200) throw new Error(res.status === 404 ? "the leader's feed is off or its address was replaced" : `the feed answered ${res.status}`);
+  let listed: unknown[];
+  try {
+    listed = JSON.parse(res.text).fills ?? [];
+    if (!Array.isArray(listed)) throw new Error();
+  } catch {
+    // the parser's own words would quote a stranger's text
+    throw new Error("the feed is not readable");
+  }
+  const fills = listed.filter(fill).filter((f) => f.time > now - FRESH_MS && f.time <= now + 60_000).slice(0, 5);
   for (const f of fills) {
     const trade = `${f.side === "buy" ? "Buy" : "Sell"} ${f.units} ${f.market} at ${f.price}`;
     await cal.propose!(

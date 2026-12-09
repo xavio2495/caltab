@@ -12,7 +12,7 @@ export const options = {
   target: "es2022",
   logLevel: "warning",
   nodePaths: [here("./node_modules")],
-  alias: { "node:crypto": here("./shim/crypto.js"), "node:fs": here("./shim/fs.js"), "node:child_process": here("./shim/child_process.js") },
+  alias: { "node:crypto": here("./shim/crypto.js"), "node:fs": here("./shim/fs.js"), "node:child_process": here("./shim/child_process.js"), "node:dns": here("./shim/net.js"), "node:https": here("./shim/net.js"), "node:net": here("./shim/net.js") },
   // only used to name the bundled fill-rate file
   define: { "import.meta.url": '"file:///caltab/src/worker.js"' },
 };
