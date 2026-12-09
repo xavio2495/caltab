@@ -14,8 +14,14 @@ case "$a" in
   *"value(status.url)"*) echo https://old.run.app ;;
   "compute addresses describe"*) echo 203.0.113.5 ;;
   "compute instances describe"*) echo "${VM_STATUS:-TERMINATED}" ;;
-  "compute scp"*) for f in "$@"; do case "$f" in */spec) cp "$f" "$LOG.spec" ;; esac; done ;;
-  *"on-vm.sh running"*) exit 1 ;;
+  "compute scp"*) for f in "$@"; do case "$f" in */spec) cp "$f" "$LOG.spec" ;; */vars) grep ^IMAGE= "$f" >> "$LOG.images" ;; esac; done ;;
+  *"on-vm.sh image"*) echo x/relay:old ;;
+  *"awk -F"*) echo https://kept.example ;;
+  *"on-vm.sh running"*) exit "${RUNNING:-1}" ;;
+  *"on-vm.sh prepare && "*) exit 0 ;;
+  *"on-vm.sh prepare"*) exit "${PULL_FAILS:-0}" ;;
+  *"on-vm.sh swap"*) exit "${SWAP_FAILS:-0}" ;;
+  "builds submit"*) exit 0 ;;
   *"on-vm.sh stop"*) exit "${UNREACHABLE:-0}" ;;
   *"on-vm.sh wipe"*) exit "${WIPE_FAILS:-0}" ;;
   *"--command true") exit "${UNREACHABLE:-0}" ;;
@@ -26,7 +32,7 @@ printf '#!/bin/bash\n' > "$T/bin/sleep"
 printf '#!/bin/bash\necho "{}"\n' > "$T/bin/curl"
 chmod +x "$T"/bin/*
 failed=0
-run() { : > "$T/log"; env PATH="$T/bin:$PATH" LOG="$T/log" "$@" > "$T/out" 2>&1; code=$?; }
+run() { : > "$T/log"; : > "$T/log.images"; env PATH="$T/bin:$PATH" LOG="$T/log" "$@" > "$T/out" 2>&1; code=$?; }
 count() { grep -c -- "$1" "$T/log"; }
 check() { if [ "$2" = "$3" ]; then echo "ok  $1"; else echo "FAIL $1: $2, wanted $3"; failed=1; fi; }
 
@@ -56,5 +62,17 @@ run STILL=caltab-relay-vm ./vm.sh rollback
 check "rollback: write not removed, but the machine is off" "$code/$(cloud_writes)" 0/1
 run LISTING_FAILS=1 UNREACHABLE=1 VM_STATUS=RUNNING ./vm.sh rollback
 check "rollback: neither possible changes nothing" "$code/$(cloud_writes)/$(count 'run services update')" 1/0/0
+sent() { sed 's/IMAGE=//' "$T/log.images" | paste -sd'>'; }
+live=(REDIRECT=node RUNNING=0)
+run "${live[@]}" ./vm.sh update x/relay:new
+check "update swaps in the new image without wiping or rebuilding" "$code/$(sent)/$(count 'on-vm.sh swap')/$(count 'wipe')/$(count 'on-vm.sh start')/$(count 'builds submit')" 0/x/relay:new/1/0/0/0
+check "update keeps the VM's public address and says how to go back" "$(grep -c 'PUBLIC_URL.*https://kept.example' "$T/log.spec")/$(grep -c 'vm.sh update x/relay:old' "$T/out")" 1/1
+run "${live[@]}" PULL_FAILS=1 ./vm.sh update x/relay:new
+check "update: an image that cannot be fetched touches nothing" "$code/$(sent)/$(count 'on-vm.sh swap')" '1/x/relay:new>x/relay:old/0'
+run "${live[@]}" SWAP_FAILS=1 ./vm.sh update x/relay:new
+check "update: an unhealthy image is replaced by the previous one" "$code/$(sent)/$(count 'prepare && ')" '1/x/relay:new>x/relay:old/1'
+run RUNNING=0 ./vm.sh update x/relay:new
+check "update: refused while Cloud Run is still the relay" "$code/$(count 'compute scp')" 1/0
+
 rm -rf "$T"
 exit $failed

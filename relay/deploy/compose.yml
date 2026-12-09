@@ -4,6 +4,8 @@ services:
   relay:
     image: ${IMAGE:?}
     restart: unless-stopped
+    # time for Litestream to write its last changes
+    stop_grace_period: 30s
     env_file: ${ENV_FILE:-/run/caltab/env}
     # Litestream and the keeper's ID token both come from the VM's metadata server
     extra_hosts:

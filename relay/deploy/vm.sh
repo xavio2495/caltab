@@ -5,6 +5,7 @@
 #   ./vm.sh create     the VM, its identity and firewall; nothing live changes. Then set DNS.
 #   ./vm.sh cutover    stop Cloud Run's relay, start the VM's from the same bucket, then `point`
 #   ./vm.sh point      send the workers and MCP to the new address (cutover does this itself)
+#   ./vm.sh update [image]  a new relay on the live VM; without an image, HEAD is built and pushed
 #   ./vm.sh rollback   back to Cloud Run
 #   ./vm.sh status
 set -euo pipefail
@@ -194,6 +195,40 @@ rollback() {
   say "Last, the site's proxy: set Vercel's RELAY_URL back to $url and redeploy"
 }
 
+# A few seconds without the relay, on the same VM and database: still one writer, nothing restored.
+update() {
+  redirecting && on_vm 'sudo ~/caltab/on-vm.sh running' 2>/dev/null || { echo "The VM is not the live relay; update only follows a cutover."; exit 1; }
+  local image=${1:-}
+  if [ -z "$image" ]; then
+    [ -z "$(git status --porcelain -- ..)" ] || { echo "relay/ has uncommitted changes: commit them, or name an image."; exit 1; }
+    image="$REGION-docker.pkg.dev/$PROJECT/caltab/relay:$(git rev-parse --short HEAD)"
+    say "Building $image"
+    g builds submit .. --tag "$image"
+  fi
+  local previous public
+  previous=$(on_vm 'sudo ~/caltab/on-vm.sh image')
+  [ -n "$previous" ] || { echo "Cannot read the image the VM runs now; nothing was changed."; exit 1; }
+  # the address the VM already gives out stays, unless PUBLIC_URL says otherwise
+  public=$(on_vm "awk -F'\t' '\$1 == \"PUBLIC_URL\" { print \$3 }' caltab/spec")
+  PUBLIC_URL=${PUBLIC_URL:-$public}
+
+  say "Fetching $image on the VM while the old relay keeps running"
+  IMAGE=$image send_files
+  if ! on_vm 'sudo ~/caltab/on-vm.sh prepare'; then
+    IMAGE=$previous send_files
+    echo "Could not fetch it; the relay was not touched."
+    exit 1
+  fi
+  say "Swapping"
+  if ! on_vm 'sudo ~/caltab/on-vm.sh swap'; then
+    say "The new relay did not come up healthy: putting $previous back"
+    IMAGE=$previous send_files
+    on_vm 'sudo ~/caltab/on-vm.sh prepare && sudo ~/caltab/on-vm.sh swap' || echo "THE OLD ONE DID NOT COME UP EITHER: ./vm.sh rollback"
+    exit 1
+  fi
+  say "Running $image. To go back: ./vm.sh update $previous"
+}
+
 status() {
   echo "VM relay:        $(on_vm 'sudo ~/caltab/on-vm.sh running' >/dev/null 2>&1 && echo running || echo 'not running')"
   echo "Cloud Run relay: $(redirecting && echo 'redirect only' || echo 'the relay')"
@@ -202,5 +237,6 @@ status() {
 
 case "${1:-}" in
   create | cutover | point | rollback | status) "$1" ;;
-  *) sed -n '2,11p' "$0"; exit 1 ;;
+  update) update "${2:-}" ;;
+  *) sed -n '2,12p' "$0"; exit 1 ;;
 esac
