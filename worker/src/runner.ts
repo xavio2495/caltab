@@ -11,6 +11,7 @@ import { intentId } from "./intents.ts";
 import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States, GUARDED, NO_GUARD } from "./orders-core.ts";
 import { limitPast, line, nextRun, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
 import { share } from "./share.ts";
+import { TAKEN } from "./calendar.ts";
 import { follow } from "./follow.ts";
 import { MemoryRejected, type Answer, type AuditLine, type ModelCell, type ModelValue, type OrderView, type Published, type RecurringLine, type Settings, type Surface, type WatchSpec } from "./surface.ts";
 import { repeating } from "./titles.ts";
@@ -73,6 +74,11 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   const settings = await attempt<Settings | null>(() => surface.settings(), null);
   // unreadable settings may have asked for privacy, so it is kept
   if (cal && (!settings || settings.privateCalendar)) cal = { ...cal, private: true };
+  // a calendar another setup writes on is left alone
+  if (cal && (await cal.taken?.().catch(() => false))) {
+    problems.push(TAKEN);
+    cal = null;
+  }
   const { wallets, positions: network } = settings ?? { wallets: [], positions: "testnet" as const };
   const wallet = wallets[0] ?? "";
   const url = (w: string) => `/v1/state?network=${network}${w ? `&wallet=${encodeURIComponent(w)}` : ""}`;
@@ -147,7 +153,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
           if (event === e.id && old !== made.rowId && (await drop(relay, states, old))) delete memory.events[old];
         memory.events[made.rowId] = e.id;
       }
-      await cal.change(e.id, made.change);
+      await cal.change(e.id, { ...made.change, extendedProperties: { private: { ...made.change.extendedProperties.private, caltabBy: cal.owner } } });
     }
   }
 

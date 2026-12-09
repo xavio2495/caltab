@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { calendar } from "../src/calendar.ts";
+import { TAKEN } from "../src/calendar.ts";
+import { tick } from "../src/sync.ts";
+import { fake } from "./fake.ts";
+
+const MINE = "1LuR5ZI_ldydekFBjIrLVjLTSpBEg5wz43RFGX7Gu4bw";
+const OTHER = "1dAa9L1RbgtHYJkGhPKuqAFnXF3FE_3ggRgcEl8ATFeo";
+const now = Date.parse("2026-12-09T03:00:00Z");
+const at = (days: number) => new Date(now - days * 86_400_000).toISOString();
+
+const on = (events: object[]) => calendar("c@example.com", MINE, async () => ({ items: events }));
+const event = (marker: object, updated = at(1), status = "confirmed") => ({ id: "x", status, updated, extendedProperties: { private: marker } });
+
+test("a calendar another setup has written on lately is taken; one's own, old, legacy or cancelled marks are not", async () => {
+  assert.equal(await on([event({ caltab: OTHER })]).taken(now), true);
+  assert.equal(await on([event({ caltabAlert: OTHER })]).taken(now), true);
+  assert.equal(await on([event({ caltabBy: OTHER })]).taken(now), true);
+  assert.equal(await on([event({ caltab: MINE, caltabBy: MINE })]).taken(now), false);
+  assert.equal(await on([event({ caltab: "1" })]).taken(now), false, "the first versions' plain 1");
+  assert.equal(await on([event({ caltab: OTHER }, at(1), "cancelled")]).taken(now), false);
+  assert.equal(await on([]).taken(now), false);
+  // the question asks only for what changed in the last week
+  let asked = "";
+  await calendar("c@example.com", MINE, async (_m, url) => (asked = url, { items: [] })).taken(now);
+  assert.match(asked, new RegExp(`updatedMin=${encodeURIComponent(at(7))}`));
+});
+
+test("a sheet whose calendar is taken uses none of it and says why", async () => {
+  const m = fake({ "Settings!B1": "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN" });
+  await m.sheets.set([["Orders!A2:J2", [["", "SOL", "sell", 1, 58.6, 47_000, 47_000.05, "sign", false, ""]]]]);
+  const touched: string[] = [];
+  const cal = { ...on([event({ caltab: OTHER })]), put: async () => void touched.push("put"), written: async () => (touched.push("written"), []), list: async () => [], remove: async () => {} } as never;
+  await tick(m.sheets, async (path, method) => (path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : method === "PUT" ? { id: "a", status: "pending", link: "https://relay.example/r/a", fill: null } : { asOf: 1, markets: {}, account: null }), cal);
+  assert.deepEqual(touched, []);
+  assert.equal(m.cells.get("Settings!C4"), TAKEN);
+});

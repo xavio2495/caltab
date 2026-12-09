@@ -9,6 +9,7 @@ export const LAYOUT = {
   shareInUse: "Settings!C5",
   template: "Settings!B6",
   privateCalendar: "Settings!B7",
+  calendarNote: "Settings!C4",
   follow: "Settings!B8",
   followNote: "Settings!C8",
   templateNote: "Settings!C6",
