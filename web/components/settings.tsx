@@ -1,8 +1,7 @@
 "use client";
 
-import { Info } from "lucide-react";
+import { Check, Copy as CopyIcon, Info, RefreshCw } from "lucide-react";
 import { useState } from "react";
-import { Copy } from "@/components/copy";
 import { clock, Confirm, Panel, Problem } from "@/components/dash/parts";
 import { startTour } from "@/components/tour";
 import { Button } from "@/components/ui/button";
@@ -43,7 +42,7 @@ function Display({ value }: { value: Settings }) {
   );
 }
 
-function Agent({ value }: { value: AgentLimits }) {
+function Agent({ value = {}, loading }: { value?: AgentLimits; loading?: boolean }) {
   const { source } = useSource();
   const [max, setMax] = useState(value.maxNotionalUsd?.toString() ?? "");
   const [drafts, setDrafts] = useState(value.draftsPerDay?.toString() ?? "");
@@ -57,18 +56,40 @@ function Agent({ value }: { value: AgentLimits }) {
       .then(() => setSaid(source.sample ? "Saved in this demo only." : "Saved."), (error: Error) => setSaid(error.message));
   }
   const field = (label: string, v: string, set: (v: string) => void, props: React.ComponentProps<"input">) => (
-    <label className="flex flex-col gap-1 text-sm text-muted-foreground">{label}<Input value={v} onChange={(e) => set(e.target.value)} {...props} /></label>
+    <label className="flex flex-col gap-1 text-sm text-muted-foreground">{label}<Input className="border-border bg-transparent text-foreground" disabled={loading} value={v} onChange={(e) => set(e.target.value)} {...props} /></label>
   );
   return (
     <form onSubmit={save} className="flex flex-col gap-4">
-      {field("Largest order, USD", max, setMax, { type: "number", min: 0, step: "any" })}
-      {field("Drafts per day (max 100)", drafts, setDrafts, { type: "number", min: 0, max: 100 })}
-      {field("Markets (empty: any)", markets, setMarkets, { type: "text" })}
+      {field("Largest order, USD", max, setMax, { type: "number", min: 0, step: "any", placeholder: "No cap of its own" })}
+      {field("Drafts per day (max 100)", drafts, setDrafts, { type: "number", min: 0, max: 100, placeholder: "Up to 100" })}
+      {field("Markets (empty: any)", markets, setMarkets, { type: "text", placeholder: "SOL, BTC" })}
       <div className="flex items-center gap-2">
-        <Button type="submit">Save</Button>
+        <Button type="submit" disabled={loading}>Save</Button>
         <p role="status" className="text-sm">{said}</p>
       </div>
     </form>
+  );
+}
+
+/** A private address on one line, with what can be done to it beside it. */
+function Line({ value, label, onReplace }: { value: string; label: string; onReplace: () => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-center gap-2">
+      <code className="min-w-0 flex-1 truncate rounded-lg bg-muted px-3 py-1.5 font-sans text-sm">{value}</code>
+      <Tooltip>
+        <TooltipTrigger render={<Button variant="outline" size="icon-sm" aria-label={`Copy ${label}`} onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true))} />}>
+          {copied ? <Check /> : <CopyIcon />}
+        </TooltipTrigger>
+        <TooltipContent>{copied ? "Copied" : "Copy"}</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger render={<span />}>
+          <Confirm ask="Replace it? The old address stops working." yes="Replace" onYes={onReplace} variant="outline" size="icon-sm" aria-label={`Replace ${label}`}><RefreshCw /></Confirm>
+        </TooltipTrigger>
+        <TooltipContent>Replace</TooltipContent>
+      </Tooltip>
+    </div>
   );
 }
 
@@ -80,10 +101,7 @@ function Address({ title, link, which }: { title: string; link: { data?: Private
     <div className="flex flex-col gap-2 text-sm">
       <p className="font-medium">{title}</p>
       {link.data?.url ? (
-        <>
-          <Copy value={link.data.url} label={title} />
-          <Confirm ask="Replace it? The old address stops working." yes="Replace" onYes={replace} variant="outline" size="sm" className="self-start">Replace</Confirm>
-        </>
+        <Line value={link.data.url} label={title} onReplace={replace} />
       ) : (
         <p className="text-muted-foreground">{source.sample ? "Sign in to see yours." : (link.data?.note ?? "Loading…")}</p>
       )}
@@ -124,12 +142,7 @@ function Share() {
         <Switch checked={data.on} onCheckedChange={(on) => after(source.saveFeed(on))} />
       </label>
       <p className="text-sm text-muted-foreground">While on, anyone with the address sees your last 7 days of fills. <strong className="font-medium text-foreground">Followers can find your wallet on chain.</strong></p>
-      {data.url && (
-        <div className="flex flex-col items-start gap-2">
-          <Copy value={data.url} label="the fills address" />
-          <Confirm ask="Replace it? The old address stops working." yes="Replace" onYes={() => after(source.rotate("feed"))} variant="outline" size="sm">Replace</Confirm>
-        </div>
-      )}
+      {data.url && <Line value={data.url} label="the fills address" onReplace={() => after(source.rotate("feed"))} />}
       <Problem of={[problem]} />
     </div>
   );
@@ -178,36 +191,40 @@ export function SettingsView() {
     <>
       <Problem of={[settings.error, agent.error]} />
       <div className="grid items-start gap-4 xl:grid-cols-2">
-        <Panel
-          title="Sheet and Notion"
-          side={
-            <Tooltip>
-              <TooltipTrigger aria-label="About these settings"><Info className="size-4" /></TooltipTrigger>
-              <TooltipContent className="max-w-64">A value typed in your sheet&apos;s or Notion&apos;s Settings wins. Existing sheets: clear Settings B5 to let the switch apply.</TooltipContent>
-            </Tooltip>
-          }
-        >
-          {settings.data ? <Display value={settings.data} /> : <Skeleton className="h-20" />}
-        </Panel>
-        <Panel title="What your AI may draft">
-          {agent.data ? <Agent key={JSON.stringify(agent.data)} value={agent.data} /> : <Skeleton className="h-40" />}
-        </Panel>
-        <Panel title="Private addresses">
-          <div className="flex flex-col gap-4">
-            <Address title="Calendar feed" link={feed} which="ics" />
-            <Separator />
-            <Address title="Quick-trade page" link={quick} which="quick" />
-          </div>
-        </Panel>
-        <Panel title="Account">
-          <Account />
-        </Panel>
-        <Panel title="Share my fills">
-          <Share />
-        </Panel>
-        <Panel title="Tokens">
-          <Tokens />
-        </Panel>
+        <div className="flex min-w-0 flex-col gap-4">
+          <Panel
+            title="Sheet and Notion"
+            side={
+              <Tooltip>
+                <TooltipTrigger aria-label="About these settings"><Info className="size-4" /></TooltipTrigger>
+                <TooltipContent className="max-w-64">A value typed in your sheet&apos;s or Notion&apos;s Settings wins. Existing sheets: clear Settings B5 to let the switch apply.</TooltipContent>
+              </Tooltip>
+            }
+          >
+            {settings.data ? <Display value={settings.data} /> : <Skeleton className="h-20" />}
+          </Panel>
+          <Panel title="Private addresses">
+            <div className="flex flex-col gap-4">
+              <Address title="Calendar feed" link={feed} which="ics" />
+              <Separator />
+              <Address title="Quick-trade page" link={quick} which="quick" />
+            </div>
+          </Panel>
+          <Panel title="Share my fills">
+            <Share />
+          </Panel>
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <Panel title="What your AI may draft">
+            <Agent key={JSON.stringify(agent.data)} value={agent.data} loading={!agent.data} />
+          </Panel>
+          <Panel title="Account">
+            <Account />
+          </Panel>
+          <Panel title="Tokens">
+            <Tokens />
+          </Panel>
+        </div>
       </div>
     </>
   );
