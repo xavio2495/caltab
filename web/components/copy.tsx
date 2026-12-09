@@ -13,7 +13,7 @@ export function Copy({ value, label, children }: { value: string; label: string;
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-center gap-2">
-      <code title={value} className="min-w-0 flex-1 truncate rounded-lg bg-muted px-3 py-1.5 font-sans text-sm">{middle(value)}</code>
+      <code title={value} className="w-0 min-w-0 flex-1 truncate rounded-lg bg-muted px-3 py-1.5 font-sans text-sm">{middle(value)}</code>
       <Tooltip>
         <TooltipTrigger render={<Button variant="outline" size="icon-sm" aria-label={`Copy ${label}`} onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true))} />}>
           {copied ? <Check /> : <CopyIcon />}
