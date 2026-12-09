@@ -65,6 +65,7 @@ function Sheet({ value, reload }: { value: Settings; reload: () => void }) {
 }
 
 function Address({ title, read, which }: { title: string; read: () => Promise<Private>; which: "ics" | "quick" }) {
+  const [problem, setProblem] = useState("");
   return (
     <Load read={read}>
       {(link, reload) => (
@@ -72,7 +73,8 @@ function Address({ title, read, which }: { title: string; read: () => Promise<Pr
           <p className="font-medium">{title}</p>
           {link.url && <Copy value={link.url} label={title} />}
           <p className="text-muted-foreground">{link.note}</p>
-          {link.url && <Button variant="outline" size="sm" onClick={() => confirm("Replace it? The old address stops working.") && api.rotate(which).then(reload)}>Replace</Button>}
+          {link.url && <Button variant="outline" size="sm" onClick={() => confirm("Replace it? The old address stops working.") && api.rotate(which).then(() => (setProblem(""), reload()), (e: Error) => setProblem(`Not replaced, the old address still works: ${e.message}`))}>Replace</Button>}
+          <p role="alert" className="text-destructive">{problem}</p>
         </div>
       )}
     </Load>
@@ -80,6 +82,7 @@ function Address({ title, read, which }: { title: string; read: () => Promise<Pr
 }
 
 function Tokens() {
+  const [problem, setProblem] = useState("");
   return (
     <Load read={api.tokens}>
       {(tokens, reload) => (
@@ -89,9 +92,10 @@ function Tokens() {
           {tokens.map((t) => (
             <p key={t.id} className="flex items-center justify-between gap-2">
               <span>{t.label} <span className="text-muted-foreground">made {time(t.created)}</span></span>
-              <Button variant="ghost" size="sm" onClick={() => api.removeToken(t.id).then(reload)}>Remove</Button>
+              <Button variant="ghost" size="sm" onClick={() => api.removeToken(t.id).then(() => (setProblem(""), reload()), (e: Error) => setProblem(`Not removed, it still works: ${e.message}`))}>Remove</Button>
             </p>
           ))}
+          <p role="alert" className="text-destructive">{problem}</p>
         </div>
       )}
     </Load>
