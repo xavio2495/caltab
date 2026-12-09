@@ -5,7 +5,7 @@
 // carry the new tiles into place, and then the words arrive. On the home page the pointers wander,
 // and a try at scrolling calls them to the button that leads on.
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
 const STEP = Math.PI / 12;
@@ -54,6 +54,16 @@ const LEAVE = 950;
 // one way of a pointer's flight, off the page or back
 const FLIGHT = 600;
 const EASE = "cubic-bezier(.45,.05,.25,1)";
+
+const CHANGE = "caltab:change";
+const QUIET = "caltab:quiet";
+const HOME = "caltab:home";
+/** Change what the page shows with the same five steps as a change of page. */
+export const changeScene = (swap: () => void) => void window.dispatchEvent(new CustomEvent(CHANGE, { detail: swap }));
+/** The next change of page is not to be performed: what is on screen already matches it. */
+export const quietly = () => void window.dispatchEvent(new Event(QUIET));
+/** The home page's scene is on screen under another address. */
+export const stageHome = (on: boolean) => void window.dispatchEvent(new CustomEvent(HOME, { detail: on }));
 
 const calm = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 // pages left behind stay in the document, hidden
@@ -109,70 +119,110 @@ export function Wall() {
   const lines = useRef<SVGPathElement>(null);
   const hands = useRef<(HTMLDivElement | null)[]>([]);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const last = useRef(path);
+  const last = useRef(`${path} 0`);
+  const [scene, setScene] = useState(0);
+  const [staged, setStaged] = useState(false);
   // what is in motion now, and how to be done with it at once
-  const leaving = useRef<{ to: string; end: () => void } | null>(null);
+  const leaving = useRef<{ now: () => void; end: () => void } | null>(null);
   const arriving = useRef<{ end: () => void; built: number } | null>(null);
   const skip = useRef(false);
   const [called, setCalled] = useState<{ x: number; y: number } | null>(null);
   const [busy, setBusy] = useState(false);
-  const home = path === "/";
+  const home = path === "/" || staged;
+
+  /** The words turn to dust, the tiles pop and the pointers leave; then `after` brings what is next. */
+  const leave = useCallback((after: () => void) => {
+    setBusy(true);
+    setCalled(null);
+    const words = shown(`[data-page] :is(${WORDS})`).filter(inView);
+    const tiles = shown("[data-tile]").filter(inView);
+    const running = words.map((el) => el.animate([{ opacity: 1, filter: "blur(0)", translate: "0 0" }, { opacity: 0, filter: "blur(6px)", translate: "0 -8px" }], { duration: 280, fill: "forwards" }));
+    const clear = dust(canvas.current!, words);
+    running.push(...tiles.map((el, i) => el.animate([{ opacity: 1, scale: 1 }, { opacity: 0.9, scale: 1.07, offset: 0.6 }, { opacity: 0, scale: 1.16 }], { duration: 230, delay: 220 + Math.min(i, 5) * 20, easing: "ease-in", fill: "forwards" })));
+    // what is not a tile goes with them
+    running.push(...shown("[data-page]").map((el) => el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, delay: LEAVE - 160, fill: "forwards" })));
+    running.push(...hands.current.flatMap((hand, i) => (hand ? [hand.animate([{ opacity: 1, transform: getComputedStyle(hand).transform }, { opacity: 1, transform: outside(i) }], { duration: FLIGHT, delay: 80 + i * 60, easing: EASE, fill: "both" })] : [])));
+    const timer = setTimeout(after, LEAVE);
+    leaving.current = {
+      now: after,
+      end: () => {
+        clearTimeout(timer);
+        clear();
+        for (const animation of running) animation.cancel();
+        leaving.current = null;
+        setBusy(false);
+      },
+    };
+  }, []);
+
+  /** A second press does not wait: finishes what is in motion, and says whether the press is used up. */
+  const hurry = useCallback((instead?: () => void) => {
+    if (leaving.current) {
+      skip.current = true;
+      const next = instead ?? leaving.current.now;
+      leaving.current.end();
+      next();
+      return true;
+    }
+    if (!arriving.current) return false;
+    // once the page is built only the pointers are still leaving, and the next change is a full one
+    const building = performance.now() < arriving.current.built;
+    arriving.current.end();
+    return building;
+  }, []);
 
   useEffect(() => {
     const click = (e: MouseEvent) => {
       const a = (e.target as Element).closest?.("a[href]") as HTMLAnchorElement | null;
       const plain = !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
       const inside = a && plain && !a.target && !a.hasAttribute("download") && a.origin === location.origin && a.pathname !== location.pathname && !/\.\w+$/.test(a.pathname);
-      // a second click does not wait: whatever is in motion is finished
+      const go = inside ? () => router.push(a.pathname + a.search + a.hash) : undefined;
       if (leaving.current) {
         e.preventDefault();
-        skip.current = true;
-        const to = inside ? a.pathname + a.search + a.hash : leaving.current.to;
-        leaving.current.end();
-        router.push(to);
+        hurry(go);
         return;
       }
       if (arriving.current) {
-        // once the page is built only the pointers are still leaving, and the next change is a full one
-        const building = performance.now() < arriving.current.built;
-        arriving.current.end();
-        skip.current = building && !!inside;
-        if (building) return;
+        const used = hurry();
+        skip.current = used && !!inside;
+        if (used) return;
       }
       // the dashboard is a tool: it opens and closes without ceremony
-      if (!inside || calm() || a.pathname.startsWith("/app") || location.pathname.startsWith("/app")) return;
+      if (!go || !a || calm() || a.pathname.startsWith("/app") || location.pathname.startsWith("/app")) return;
       e.preventDefault();
-      setBusy(true);
-      setCalled(null);
-      const words = shown(`[data-page] :is(${WORDS})`).filter(inView);
-      const tiles = shown("[data-tile]").filter(inView);
-      const running = words.map((el) => el.animate([{ opacity: 1, filter: "blur(0)", translate: "0 0" }, { opacity: 0, filter: "blur(6px)", translate: "0 -8px" }], { duration: 280, fill: "forwards" }));
-      const clear = dust(canvas.current!, words);
-      running.push(...tiles.map((el, i) => el.animate([{ opacity: 1, scale: 1 }, { opacity: 0.9, scale: 1.07, offset: 0.6 }, { opacity: 0, scale: 1.16 }], { duration: 230, delay: 220 + Math.min(i, 5) * 20, easing: "ease-in", fill: "forwards" })));
-      // what is not a tile goes with them
-      running.push(...shown("[data-page]").map((el) => el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, delay: LEAVE - 160, fill: "forwards" })));
-      running.push(...hands.current.flatMap((hand, i) => (hand ? [hand.animate([{ opacity: 1, transform: getComputedStyle(hand).transform }, { opacity: 1, transform: outside(i) }], { duration: FLIGHT, delay: 80 + i * 60, easing: EASE, fill: "both" })] : [])));
-      const to = a.pathname + a.search + a.hash;
-      const timer = setTimeout(() => router.push(to), LEAVE);
-      leaving.current = {
-        to,
-        end: () => {
-          clearTimeout(timer);
-          clear();
-          for (const animation of running) animation.cancel();
-          leaving.current = null;
-          setBusy(false);
-        },
-      };
+      leave(go);
     };
+    // the slides change the same way, without changing the page's address
+    const change = (e: Event) => {
+      const swap = (e as CustomEvent<() => void>).detail;
+      if (hurry()) return;
+      if (calm()) return swap();
+      leave(() => {
+        swap();
+        setScene((n) => n + 1);
+      });
+    };
+    const quiet = () => (skip.current = true);
+    const asHome = (e: Event) => setStaged((e as CustomEvent<boolean>).detail);
     // ahead of the links' own handling, which then sees the click as taken
     document.addEventListener("click", click, true);
-    return () => document.removeEventListener("click", click, true);
-  }, [router]);
+    window.addEventListener(CHANGE, change);
+    window.addEventListener(QUIET, quiet);
+    window.addEventListener(HOME, asHome);
+    return () => {
+      document.removeEventListener("click", click, true);
+      window.removeEventListener(CHANGE, change);
+      window.removeEventListener(QUIET, quiet);
+      window.removeEventListener(HOME, asHome);
+    };
+  }, [router, leave, hurry]);
 
   useLayoutEffect(() => {
-    if (last.current === path) return;
-    last.current = path;
+    const key = `${path} ${scene}`;
+    if (last.current === key) return;
+    last.current = key;
+    // the scene on screen says whether this is the home page's
+    const landing = shown("[data-home]").length > 0;
     leaving.current?.end();
     const hurried = skip.current;
     skip.current = false;
@@ -202,7 +252,7 @@ export function Wall() {
     });
 
     // the pointers wait where they will end up: off the page, or wandering the home page
-    const rest = POINTERS.map((_, i) => (path === "/" ? anywhere() : outside(i)));
+    const rest = POINTERS.map((_, i) => (landing ? anywhere() : outside(i)));
     hands.current.forEach((hand, i) => {
       if (!hand) return;
       hand.style.transitionDuration = "0ms";
@@ -232,7 +282,7 @@ export function Wall() {
     running.push(...shown(`[data-page] :is(${WORDS})`).map((el) => el.animate([{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }], { duration: 350, delay: built - 80, fill: "backwards" })));
     // the pointers let go and leave, one after another
     hands.current.forEach((hand, i) => {
-      if (hand) running.push(hand.animate([{ opacity: path === "/" ? 1 : 0, transform: rest[i] }], { duration: FLIGHT, delay: built + i * 60, easing: EASE, fill: "forwards" }));
+      if (hand) running.push(hand.animate([{ opacity: landing ? 1 : 0, transform: rest[i] }], { duration: FLIGHT, delay: built + i * 60, easing: EASE, fill: "forwards" }));
     });
 
     const done = () => {
@@ -247,7 +297,7 @@ export function Wall() {
     const timer = setTimeout(done, built + FLIGHT + 4 * 60);
     arriving.current = { end: done, built: start + built + 300 };
     return done;
-  }, [path]);
+  }, [path, scene]);
 
   // at rest the pointers wander the home page, and are away on the others
   useEffect(() => {
@@ -290,7 +340,7 @@ export function Wall() {
   }, [home]);
 
   // the dashboard and the slides have their own ground
-  const bare = path.startsWith("/app") || path.startsWith("/pitch");
+  const bare = path.startsWith("/app") || (path.startsWith("/pitch") && !staged);
   return (
     <>
       <div aria-hidden className={cn("pointer-events-none fixed inset-0 -z-10 overflow-hidden", bare && !busy && "hidden")}>
