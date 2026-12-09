@@ -43,7 +43,7 @@ const SCHEMA: Record<string, Record<string, object>> = {
   Audit: { ...NAME, Verdict: words, Tx: { url: {} }, Memo: words },
   Recurring: {
     ...NAME, Market: words, Action: options("reduce", "buy", "sell", "target"), Amount: words, Every: options("daily", "mon", "tue", "wed", "thu", "fri", "sat", "sun"), "Time UTC": words,
-    "Window minutes": num, "Create minutes before": num, "Limit %": num, Mode: options("sign", "presigned"), "Cap units": num, On: { checkbox: {} }, Status: words, Mark: words,
+    "Window minutes": num, "Create minutes before": num, "Limit %": num, Mode: options("sign", "presigned"), "Cap units": num, On: { checkbox: {} }, Guard: { checkbox: {} }, Status: words, Mark: words,
   },
   Watches: {
     ...NAME, Market: words, Condition: options("price_above", "price_below", "funding_above", "funding_below", "liq_below", "pm_yes_above", "pm_yes_below", "time"),
@@ -171,11 +171,14 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
   const items = new Map<string, { page: any; mark: string; theirs: string[] }>(); // lines and watches last read
 
   /** The owner's pages of one database, each checked like a model cell. */
-  async function owned(database: string, properties: string[], skipped?: { id: string; skipped: string }[]) {
+  async function owned(database: string, properties: string[], skipped?: { id: string; skipped: string }[], whenSet: string[] = []) {
     const out: { id: string; get: (name: string) => unknown }[] = [];
     for (const page of await pages(database)) {
       const values = properties.map((k) => plain(page.properties[k]) as string | number | null);
       if (values.every((v) => v === null || v === "" || (v as unknown) === false)) continue;
+      // a later column is part of the mark only when set, so marks made before it existed still match,
+      // and taking it off again is as much a change as putting it on
+      values.push(...whenSet.map((k) => plain(page.properties[k]) as string | number | null).filter((v) => (v as unknown) === true));
       let mark: string;
       try {
         mark = await typed(database.toLowerCase(), page, values);
@@ -184,7 +187,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         skipped.push({ id: page.id, skipped: (e as Error).message });
         continue;
       }
-      items.set(page.id, { page, mark, theirs: properties });
+      items.set(page.id, { page, mark, theirs: [...properties, ...whenSet] });
       out.push({ id: page.id, get: (name) => plain(page.properties[name]) });
     }
     return out;
@@ -255,13 +258,14 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
 
     async lines() {
       const fields = ["Market", "Action", "Amount", "Every", "Time UTC", "Window minutes", "Create minutes before", "Limit %", "Mode", "Cap units", "On"];
-      return (await owned("Recurring", fields)).map(({ id, get }): RecurringLine => {
+      return (await owned("Recurring", fields, undefined, ["Guard"])).map(({ id, get }): RecurringLine => {
         const amount = String(get("Amount") ?? "").trim();
         const cap = get("Cap units");
         return {
           id, market: String(get("Market") ?? ""), action: String(get("Action") ?? ""), amount: amount.startsWith("$") || !amount ? amount : Number(amount), every: String(get("Every") ?? ""),
           time: String(get("Time UTC") ?? ""), window: get("Window minutes") as number, before: get("Create minutes before") as number, limitPct: get("Limit %") as number,
           mode: String(get("Mode") ?? ""), ...(typeof cap === "number" && { cap }), on: get("On") === true,
+          ...(get("Guard") === true && { guard: true }),
         };
       });
     },

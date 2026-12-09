@@ -132,6 +132,8 @@ export type RecurringLine = {
   mode: string;
   cap?: number;
   on: boolean;
+  /** pre-signed orders run only while Pyth's price is near the limit */
+  guard?: boolean;
 };
 
 /** A condition to be told about. For "time", value is Unix milliseconds. */

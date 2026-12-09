@@ -322,3 +322,18 @@ test("a time watch with no date is no time, so the relay refuses it instead of f
   w.type("Watches", { Name: words("t"), Condition: { select: { name: "time" } }, "Cooldown minutes": { number: 5 } });
   assert.ok(Number.isNaN(((await w.surface.watches())[0] as any).value));
 });
+
+test("someone else taking the Guard tick off is not taken as the owner's line", async () => {
+  const w = await start();
+  w.type("Recurring", { Name: words("L"), Market: words("SOL"), Mode: { select: { name: "presigned" } }, On: { checkbox: true }, Guard: { checkbox: true } });
+  const [line] = await w.surface.lines();
+  assert.equal(line.guard, true);
+  // the worker writes its status, which carries the owner's mark
+  await w.surface.note(line.id, "added");
+  assert.equal((await w.surface.lines())[0].guard, true);
+  w.edit(w.rows("Recurring")[0], { Guard: { checkbox: false } }, "someone");
+  await assert.rejects(w.surface.lines(), /last edited by someone else/);
+  // a bot write since cannot launder it either: the mark no longer matches without the tick
+  w.rows("Recurring")[0].last_edited_by = { id: "bot" };
+  await assert.rejects(w.surface.lines(), /last edited by someone else/);
+});

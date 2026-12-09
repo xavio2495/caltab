@@ -8,7 +8,7 @@ import { model, run } from "./engine.ts";
 import { key } from "./formula.ts";
 import { parseIntent, understand, type Hedge, type Order, type Parsed } from "./intent.ts";
 import { intentId } from "./intents.ts";
-import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States } from "./orders-core.ts";
+import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States, GUARDED, NO_GUARD } from "./orders-core.ts";
 import { limitPast, line, nextRun, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
 import { share } from "./share.ts";
 import { follow } from "./follow.ts";
@@ -225,6 +225,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
       const id = orderId(spec.id, at);
       const m = state.markets[l.market];
       if (!wallet) throw new Error("set the wallet first");
+      if (spec.guard && (l.mode !== "presigned" || !GUARDED.includes(l.market))) throw new Error(NO_GUARD);
       if (!m?.mark) throw new Error(`no market or price for ${l.market}`);
       const held = l.action === "reduce" || l.action === "target" ? await position(l.market) : 0;
       const order = sizeOrder(l.action, l.usd ? l.amount / m.mark : l.amount, held, m.lotSize);
@@ -234,6 +235,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
         const made = await offer(relay, states, {}, id, {
           wallet, market: l.market, side, units: order.units, limitPrice: limit, notBefore: at, notAfter: at + l.window * 60_000, mode: l.mode, reduceOnly: l.action === "reduce",
           ...(typeof l.cap === "number" ? { maxUnits: l.cap } : {}),
+          ...(spec.guard ? { pyth: true } : {}),
         }, fromEvents.some((x) => x.id === spec.id) ? "calendar" : surface.name);
         if (made.problem) throw new Error(made.problem);
       }
