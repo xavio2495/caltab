@@ -4,7 +4,8 @@
 import { Bot, Check, ShieldCheck } from "lucide-react";
 import { useRef, useState } from "react";
 import { Copy, middle } from "@/components/copy";
-import { clock, Confirm, Problem } from "@/components/dash/parts";
+import { clock, Confirm, Problem, to } from "@/components/dash/parts";
+import { DEVNET } from "@/lib/more";
 import { link } from "@/components/site";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -304,12 +305,13 @@ export function Connections() {
           </li>
         ))}
         <li>
-          <Card className="h-full text-muted-foreground opacity-60">
+          <Card className="h-full">
             <CardContent className={card}>
               <ShieldCheck aria-hidden className="size-8" />
-              <span className="font-medium">Agent mandates</span>
-              <span className="text-sm">Let your AI trade up to a limit you set, revocable any time.</span>
-              <Badge variant="outline">Coming soon</Badge>
+              <span className="font-medium">{DEVNET[0]}</span>
+              <span className="text-sm">{DEVNET[1]}</span>
+              <Badge variant="outline">On devnet</Badge>
+              {to("mandates", "Open")}
             </CardContent>
           </Card>
         </li>

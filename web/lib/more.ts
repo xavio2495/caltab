@@ -8,8 +8,9 @@ export const MORE: [title: string, line: string][] = [
 
 export const SOON: [title: string, line: string][] = [
   ["Telegram", "Hear of orders to sign, fills and misses in a chat."],
-  ["Agent mandates", "Let your AI trade up to a limit you set, revocable any time."],
 ];
+
+export const DEVNET: [title: string, line: string] = ["Agent mandates", "Devnet only, unaudited, no loss bound. The agent key stays on your machine."];
 
 // how the service is kept safe beyond holding no key
 export const PROTECTED: [title: string, line: string][] = [
