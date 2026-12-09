@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Connection, Kind } from "@/lib/api";
 import { useConnections, useConnector, useSource, useTelegram } from "@/lib/live";
+import { ASSISTANTS, MCP_URL, openIn } from "@/lib/agent-prompt";
 import { MARKS } from "@/lib/marks";
 import { canSeal, seal } from "@/lib/seal";
 import { TEMPLATE_URL } from "@/lib/site";
@@ -179,8 +180,23 @@ function AiSetup() {
     <>
       <Steps
         items={[
-          { body: data?.url ? <><p>Copy the connector address.</p><Copy value={data.url} label="the connector address" /></> : <p className="text-muted-foreground">{source.sample ? "Sign in to see your address." : data ? "No address on this deployment." : "Loading…"}</p> },
-          { body: <p>Add it as a connector in Claude or another assistant that takes MCP connectors.</p> },
+          { body: <><p>Add the connector in your assistant&apos;s connector settings.</p><Copy value={data?.url ?? MCP_URL} label="the connector address" /></> },
+          {
+            body: (
+              <>
+                <p>Open it in your assistant.</p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {ASSISTANTS.map((assistant) => (
+                    <a key={assistant.name} href={openIn(assistant)} target="_blank" rel="noopener noreferrer" className={cn(buttonVariants({ variant: "outline" }), "justify-start")}>
+                      {assistant.mark && <svg aria-hidden viewBox="0 0 24 24" className="size-4 fill-current"><path d={MARKS[assistant.mark]} /></svg>}
+                      {assistant.name}
+                    </a>
+                  ))}
+                </div>
+                <p className="text-muted-foreground">Opens your assistant with Caltab&apos;s instructions. It still needs the connector added to read or draft.</p>
+              </>
+            ),
+          },
           { body: <p>Sign in with your wallet there. It drafts and watches; you sign.</p> },
         ]}
       />
