@@ -61,6 +61,14 @@ send_files() {
   rm -rf "$tmp"
 }
 
+# the VM reads each of the relay's secrets itself, so one added since it was made must be granted too
+grant_secrets() {
+  local s
+  for s in $(python3 env.py spec <<<"$(service_json)" | awk -F'\t' '$2=="secret"{split($3,a,":"); print a[1]}' | sort -u); do
+    g secrets add-iam-policy-binding "$s" --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor >/dev/null
+  done
+}
+
 create() {
   say "APIs and the VM's own identity"
   g services enable compute.googleapis.com iap.googleapis.com
@@ -68,11 +76,7 @@ create() {
   for _ in $(seq 30); do have iam service-accounts describe "$SA" && break; sleep 2; done
 
   say "What it may reach: the relay's secrets, the row bucket, the keeper, the images"
-  local secrets
-  secrets=$(python3 env.py spec <<<"$(service_json)" | awk -F'\t' '$2=="secret"{split($3,a,":"); print a[1]}' | sort -u)
-  for s in $secrets; do
-    g secrets add-iam-policy-binding "$s" --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor >/dev/null
-  done
+  grant_secrets
   g storage buckets add-iam-policy-binding "gs://$BUCKET" --member "serviceAccount:$SA" --role roles/storage.objectAdmin >/dev/null
   g run services add-iam-policy-binding "$KEEPER" --region "$REGION" --member "serviceAccount:$SA" --role roles/run.invoker >/dev/null
   g artifacts repositories add-iam-policy-binding caltab --location "$REGION" --member "serviceAccount:$SA" --role roles/artifactregistry.reader >/dev/null
@@ -222,6 +226,7 @@ update() {
   public=$(on_vm "awk -F'\t' '\$1 == \"PUBLIC_URL\" { print \$3 }' caltab/spec")
   PUBLIC_URL=${PUBLIC_URL:-$public}
 
+  grant_secrets
   say "Fetching $image on the VM while the old relay keeps running"
   IMAGE=$image send_files
   if ! on_vm 'sudo ~/caltab/on-vm.sh prepare'; then

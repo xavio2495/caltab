@@ -17,6 +17,7 @@ import { agentMay, workerMay, checkAgent, drafts, type Agent } from "./agent.ts"
 import { watchStore } from "./watches.ts";
 import { events, logEvent, openDb } from "./db.ts";
 import { connections, tenants } from "./portal.ts";
+import { telegram, type Order } from "./telegram.ts";
 import { COLUMNS, Csv, csv } from "./export.ts";
 import { accounts as userAccounts } from "./auth.ts";
 import { hedgeStore } from "./hedges.ts";
@@ -80,6 +81,8 @@ export function relay(
     site = "",
     // the address AI apps connect to, for the site to show
     mcpUrl = "",
+    // a Telegram bot for notifications; nothing of it runs without the token
+    bot = { token: "", name: "", request: fetch as typeof fetch },
     // accounts a hosted relay takes
     tenantCap = 200,
     // the site's own proxy proves itself with this, and then its word on the caller's address counts
@@ -103,6 +106,7 @@ export function relay(
   if (proxySecret && proxySecret.length < 32) throw new Error("PROXY_SECRET must be at least 32 characters");
   const settings = tenants(store, tenantCap);
   const docs = connections(store);
+  const chats = telegram(store, bot.token, bot.name, bot.request);
   const version = (base: string, raised?: number) => (raised ? `${base}.${raised}` : base);
   // every tenant's rows, for the watcher and for pages that carry a row's own key
   const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null, null, home);
@@ -397,7 +401,7 @@ export function relay(
         }
       }
     }
-    for (const table of ["watches", "fired", "drafts", "hedges", "policy", "connections", "events", "tokens", "sessions"])
+    for (const table of ["watches", "fired", "drafts", "hedges", "policy", "connections", "events", "tokens", "sessions", "telegram"])
       store.prepare(`DELETE FROM ${table} WHERE tenant = ?`).run(tenant);
     settings.retire(tenant);
     return { removed, kept };
@@ -512,6 +516,8 @@ export function relay(
     const surface = url.pathname.match(/^\/v1\/hedges\/([a-z]{1,16})$/);
     if (surface && method === "PUT") return hedges.put(surface[1], await json(req, 200_000));
     if (url.pathname === "/v1/policy" && method === "PUT") return rows.setPolicy(await json(req, 16_000));
+    if (url.pathname === "/v1/telegram/code" && method === "POST") return chats.code(tenant);
+    if (url.pathname === "/v1/telegram" && method === "DELETE") return chats.unlink(tenant);
     if (url.pathname === "/v1/feed" && method === "PUT") {
       settings.setFeed(tenant, await json(req));
       return feedState(tenant);
@@ -562,6 +568,7 @@ export function relay(
     if (url.pathname === "/v1/receipts") return receipts(tenant);
     if (url.pathname === "/v1/export") return exported(tenant, url);
     if (url.pathname === "/v1/feed") return feedState(tenant);
+    if (url.pathname === "/v1/telegram") return chats.state(tenant);
     if (url.pathname === "/v1/markets/history") {
       const several = url.searchParams.get("markets")?.split(",") ?? null;
       const asked = several ?? [url.searchParams.get("market") ?? ""];
@@ -791,7 +798,8 @@ export function relay(
       send(err.status ?? 502, { error: text, message: text });
     }
   });
-  return Object.assign(server, { rows });
+  const notify = () => chats.notify((tenant) => of(tenant).rows.list() as Order[]);
+  return Object.assign(server, { rows, telegram: { receive: chats.receive, notify } });
 }
 
 async function json(req: IncomingMessage, max = 4096) {
@@ -859,6 +867,7 @@ if (import.meta.main) {
     tenantCap: Number(process.env.TENANT_CAP || 200),
     proxySecret: process.env.PROXY_SECRET || "",
     mcpUrl: process.env.MCP_URL || "",
+    bot: { token: process.env.TELEGRAM_BOT_TOKEN || "", name: process.env.TELEGRAM_BOT_NAME || "", request: fetch },
     workerToken: process.env.WORKER_SERVICE_TOKEN || "",
     mcpToken: process.env.MCP_SERVICE_TOKEN || "",
     bondedTenants: process.env.BONDED_TENANTS?.split(",").filter(Boolean) ?? [],
@@ -866,6 +875,17 @@ if (import.meta.main) {
     bandPct: Number(process.env.ROW_BAND_PCT || 2),
   });
   server.listen(port, () => console.log(`relay on :${port}`));
+  if (process.env.TELEGRAM_BOT_TOKEN) {
+    const every = async (work: () => Promise<unknown>, wait: number) => {
+      for (;;) {
+        // a failed pass must not end the loop, and a failing request must not spin it
+        const fine = await work().catch((e: Error) => (console.error(`telegram: ${e.name}`), false));
+        await new Promise((done) => setTimeout(done, fine === false ? 30_000 : wait));
+      }
+    };
+    void every(() => server.telegram.receive(), 0);
+    void every(() => server.telegram.notify(), 20_000);
+  }
   // This process, not the sheet, decides when orders go out.
   // WATCH_RPC_URL gives the watcher an RPC of its own, apart from the one the public pages use.
   if (venue) run(server.rows, process.env.WATCH_RPC_URL ? patientRpc(process.env.WATCH_RPC_URL) : rpc, venue, ws, bonded);

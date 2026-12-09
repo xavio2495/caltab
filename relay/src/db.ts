@@ -13,6 +13,7 @@ const TABLES: Record<string, string> = {
   hedges: "tenant TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (tenant, surface)",
   policy: "tenant TEXT PRIMARY KEY, body TEXT NOT NULL",
   tenants: "tenant TEXT PRIMARY KEY, body TEXT NOT NULL",
+  telegram: "tenant TEXT PRIMARY KEY, body TEXT NOT NULL",
   connections: "id TEXT PRIMARY KEY, tenant TEXT NOT NULL, body TEXT NOT NULL",
   events: "tenant TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL, text TEXT NOT NULL",
   made: "tenant TEXT NOT NULL, at INTEGER NOT NULL",
