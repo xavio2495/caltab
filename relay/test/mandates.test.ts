@@ -18,15 +18,15 @@ const venue = { exchange: { programId: VENUE_ID }, markets: [{ symbol: "SOL", ma
 // accounts as loaded from a lookup table sit after the static ones
 const ALL = [AGENT, PROGRAM, MEMO, WRAP, MANDATE, OTHER, VENUE_ID, "11111111111111111111111111111111", MARKET];
 const at = (k: string) => ALL.indexOf(k);
-const execute = (side = 0, lots = 10n) => {
+const execute = (side = 0, lots = 10n, mandate = MANDATE) => {
   const data = Buffer.alloc(66);
   data[0] = 1;
   data[1 + 9] = side;
   data.writeBigUInt64LE(6000n, 1 + 11);
   data.writeBigUInt64LE(lots, 1 + 19);
   // agent, mandate, parent, venue, feed, then ten order accounts with the market eighth
-  const order = [OTHER, OTHER, OTHER, MANDATE, OTHER, OTHER, OTHER, OTHER, MARKET, OTHER];
-  return { programAddressIndex: at(PROGRAM), accountIndices: [AGENT, MANDATE, VENUE_ID, VENUE_ID, VENUE_ID, ...order].map(at), data };
+  const order = [OTHER, OTHER, OTHER, mandate, OTHER, OTHER, OTHER, OTHER, MARKET, OTHER];
+  return { programAddressIndex: at(PROGRAM), accountIndices: [AGENT, mandate, VENUE_ID, VENUE_ID, VENUE_ID, ...order].map(at), data };
 };
 const line = (agent = AGENT, mandate = MANDATE, value = 60000, base = 10) => `Program log: caltab-mandate agent=${agent} mandate=${mandate} value=${value} base=${base}`;
 const ran = (program: string, ...logs: string[]) => [`Program ${program} invoke [1]`, ...logs, `Program ${program} success`];
@@ -108,8 +108,8 @@ const account = (owner: string) => {
 const sig = (n: number) => `sig${String(n).padStart(3, "0")}${"1".repeat(80)}`.slice(0, 88);
 
 // a chain of transactions on one mandate, newest first; `tx(i)` says what the network returns for each
-function fake(count: number, tx: (n: number) => unknown, mandate = MANDATE) {
-  const all = Array.from({ length: count }, (_, i) => sig(count - i)); // newest first: sig count … sig 1
+function fake(count: number, tx: (n: number) => unknown, mandate = MANDATE, base = 0) {
+  const all = Array.from({ length: count }, (_, i) => sig(base + count - i)); // newest first: sig count … sig 1
   const calls = { signatures: 0, transactions: 0 };
   const rpc = {
     getAccountInfo: () => ({ send: async () => account(AGENT) }),
@@ -142,13 +142,16 @@ function watch(rpc: unknown, limits = {}) {
 }
 
 test("more transactions than one answer holds are all read, oldest first, across passes", async () => {
-  const { rpc } = fake(7, good);
+  const { rpc, calls } = fake(12, good);
   const { watching, store } = watch(rpc, { page: 3, perPass: 4 });
   await watching.add(AGENT, MANDATE);
-  assert.equal(await watching.scan(), 4); // the pass's budget
-  assert.equal(await watching.scan(), 3); // the rest, none skipped
+  assert.equal(await watching.scan(), 5); // the mandate's share of a pass, at least five
+  const asked = calls.signatures;
+  assert.equal(await watching.scan(), 5); // the rest of the list is kept, not asked for again
+  assert.equal(calls.signatures, asked);
+  assert.equal(await watching.scan(), 2); // none skipped
   assert.equal(await watching.scan(), 0);
-  assert.equal(store.list().length, 7);
+  assert.equal(store.list().length, 12);
 });
 
 test("a transaction the network does not return yet holds the cursor, and is not lost", async () => {
@@ -201,4 +204,24 @@ test("the AI agent's token and the worker's token cannot name, list or drop a wa
   } finally {
     server.close();
   }
+});
+
+test("logs cut right after the program was called are flagged, at the top level too", () => {
+  const cut = fillsOf({ wire: wire([execute()]), logs: [`Program ${PROGRAM} invoke [1]`, "Log truncated"], loaded }, PROGRAM, venue);
+  assert.deepEqual(cut, { fills: [], unread: 1 });
+});
+
+test("a mandate with a backlog does not keep another from being read in the same pass", async () => {
+  const OTHERS = OTHER; // the second mandate
+  const tx = (mandate: string) => (n: number) => ({ transaction: [wire([execute(0, 10n, mandate)])], blockTime: 1_800_000_000 + n, meta: { logMessages: ran(PROGRAM, line(AGENT, mandate)), loadedAddresses: loaded, innerInstructions: [] } });
+  const big = fake(30, tx(MANDATE));
+  const small = fake(2, tx(OTHERS), OTHERS, 100);
+  const rpc = { ...big.rpc, getSignaturesForAddress: (key: string, o: never) => (key === MANDATE ? big.rpc : small.rpc).getSignaturesForAddress(key, o), getTransaction: (s: string) => (Number(s.slice(3, 6)) > 100 ? small.rpc : big.rpc).getTransaction(s) };
+  const { watching, store } = watch(rpc, { perPass: 10 });
+  await watching.add(AGENT, MANDATE);
+  await watching.add(AGENT, OTHERS);
+  await watching.scan();
+  const by = (m: string) => (store.list() as { account?: string }[]).length && store.list().filter((r: any) => store.get(r.id)?.mandate === m).length;
+  assert.equal(by(OTHERS), 2); // all of the small one's, though the big one has thirty waiting
+  assert.equal(by(MANDATE), 5); // and its share of the big one's
 });

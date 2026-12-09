@@ -578,7 +578,7 @@ export function relay(
     const mandate = url.pathname.match(/^\/v1\/mandates(?:\/([1-9A-HJ-NP-Za-km-z]{32,44}))?$/);
     if (mandate) {
       if (!watching) throw new RowError(409, "agent mandates are not offered here");
-      if (!mandate[1] && method === "GET") return { program: watching.program, mandates: await watching.list(tenant) };
+      if (!mandate[1] && method === "GET") return { program: watching.program, unread: watching.unread(tenant), mandates: await watching.list(tenant) };
       if (mandate[1] && method === "PUT") return { mandate: await watching.add(tenant, mandate[1]) };
       if (mandate[1] && method === "DELETE") return watching.forget(tenant, mandate[1]), { removed: mandate[1] };
     }

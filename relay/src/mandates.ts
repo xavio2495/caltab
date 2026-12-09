@@ -63,7 +63,7 @@ export function fillsOf(tx: Seen, program: string, venue: Venue) {
     const data = call.depth === 1 ? (ix as (typeof message.instructions)[number]).data : b58.encode((ix as { data: string }).data);
     const accounts = ((call.depth === 1 ? (ix as (typeof message.instructions)[number]).accountIndices : (ix as { accounts: number[] }).accounts) ?? []).map((n) => keys[n]);
     if (!data || data[0] !== 1) return; // some other instruction of the program
-    if (!call.line) return void (call.depth > 1 && unread++);
+    if (!call.line) return void unread++; // at any depth: logs cut short must not read as no fill
     const hit = call.line;
     const order = text(data).subarray(1);
     const market = venue.markets.find((m) => m.marketPubkey === accounts[5 + 8]);
@@ -94,6 +94,7 @@ const PER_TENANT = 20; // mandates one tenant may have watched
 const IN_ALL = 500; // and all of them together
 const PER_PASS = 200; // transactions read in one pass over every mandate, so one busy mandate cannot starve the rest
 const PAGE = 1000; // signatures the network returns at most in one answer
+const PAGES = 50; // pages read for one mandate at a time: more than that is junk or a flood, and is said so
 const GIVE_UP = 20; // passes a transaction may come back empty before it is set aside
 
 export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcApi> | null, venue: Venue | null, rowsOf: (tenant: string) => Rows, home = "", limits: { page?: number; perPass?: number } = {}) {
@@ -106,6 +107,7 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
     return info.value && info.value.owner === program ? read(Buffer.from(info.value.data[0], "base64")) : null;
   };
   const empty = new Map<string, number>(); // a signature the network would not return yet
+  const waiting = new Map<string, Signature[]>(); // what is left to read of a mandate's new signatures, oldest first
   return {
     program,
     async list(tenant: string) {
@@ -126,25 +128,43 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
     forget(tenant: string, key: string) {
       if (!db.prepare("DELETE FROM mandates WHERE tenant = ? AND address = ?").run(tenant, key).changes) throw new RowError(404, "not watching this mandate");
     },
+    // how many orders could not be read from their transaction's logs, for the owner to see
+    unread(tenant: string) {
+      return (db.prepare("SELECT count(*) AS n FROM events WHERE tenant = ? AND kind = 'unread'").get(tenant) as { n: number }).n;
+    },
     // One pass over every watched mandate: its new transactions oldest first, each order recorded once by an id made from
     // the signature and the call's place in it. The cursor moves only past what was fully handled.
     async scan() {
       if (!rpc || !venue) return 0;
       let recorded = 0;
-      let budget = limits.perPass ?? PER_PASS;
-      for (const { tenant, address: key, until } of db.prepare("SELECT tenant, address, until FROM mandates").all() as { tenant: string; address: string; until: string | null }[]) {
+      const all = db.prepare("SELECT tenant, address, until FROM mandates").all() as { tenant: string; address: string; until: string | null }[];
+      // each mandate has its own share, so one with a backlog, or with junk sent to it, cannot starve the others
+      const share = Math.max(5, Math.floor((limits.perPass ?? PER_PASS) / Math.max(all.length, 1)));
+      for (const { tenant, address: key, until } of all) {
+        let budget = share;
+        const slot = `${tenant}:${key}`;
         try {
-          // every signature newer than the cursor, newest first, page by page
-          const news: { signature: Signature; err: unknown }[] = [];
-          for (let before: Signature | undefined; ; ) {
-            const page = await rpc.getSignaturesForAddress(address(key), { limit: PAGE_SIZE, commitment: "confirmed", ...(until && { until: until as Signature }), ...(before && { before }) }).send();
-            news.push(...page);
-            if (page.length < PAGE_SIZE) break;
-            before = page[page.length - 1].signature;
+          // what is left from the last pass, else every signature newer than the cursor, newest first, page by page
+          let news = waiting.get(slot) ?? [];
+          if (!news.length) {
+            const found: { signature: Signature; err: unknown }[] = [];
+            let pages = 0;
+            for (let before: Signature | undefined; ; ) {
+              const page = await rpc.getSignaturesForAddress(address(key), { limit: PAGE_SIZE, commitment: "confirmed", ...(until && { until: until as Signature }), ...(before && { before }) }).send();
+              found.push(...page);
+              if (page.length < PAGE_SIZE) break;
+              if (++pages >= PAGES) {
+                logEvent(db, tenant, "unread", key.slice(0, 12), `more than ${PAGES * PAGE_SIZE} new transactions on this mandate: only the newest were kept`);
+                break;
+              }
+              before = page[page.length - 1].signature;
+            }
+            news = found.reverse() as never;
           }
           const owner = (await state(key).catch(() => null))?.owner ?? tenant;
           let done: string | null = null;
-          for (const s of news.reverse()) {
+          let used = 0;
+          for (const s of news as { signature: Signature; err: unknown }[]) {
             if (budget <= 0) break;
             if (!s.err) {
               const tx = await rpc.getTransaction(s.signature, { encoding: "base64", commitment: "confirmed", maxSupportedTransactionVersion: 0 }).send();
@@ -155,6 +175,7 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
                 if (tries < GIVE_UP) break;
                 logEvent(db, tenant, "unread", s.signature.slice(0, 12), "the network never returned a transaction on this mandate");
               } else {
+                empty.delete(s.signature);
                 budget--;
                 const { fills, unread } = fillsOf(
                   {
@@ -177,7 +198,9 @@ export function mandates(db: DatabaseSync, program: string, rpc: Rpc<SolanaRpcAp
               }
             }
             done = s.signature;
+            used++;
           }
+          waiting.set(slot, (news as { signature: Signature }[]).slice(used) as never);
           if (done) db.prepare("UPDATE mandates SET until = ? WHERE tenant = ? AND address = ?").run(done, tenant, key);
         } catch (e) {
           // one mandate's trouble, or one transaction's, must not end the pass for the others
