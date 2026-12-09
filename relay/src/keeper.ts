@@ -2,10 +2,12 @@
 // The relay never sees that key. It asks; the keeper rebuilds the transaction from the order's terms
 // and signs only an exact match, so a wrong relay cannot make it sign anything else.
 //
-// It still relies on the relay to ask it to send. Whoever controls the relay can bond orders of their
-// own wallet, never ask, and collect the payouts, up to what the pool holds. Keep the pool small.
+// It keeps what it accepts and sends each order itself when its window opens, so the relay cannot make a
+// bonded order go unsent by not asking. Only while this process is running: if it is down at the window the
+// order is not sent, and the bond pays the user, so a down keeper costs the pool and never the user.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { createServer, type IncomingMessage } from "node:http";
 import {
   address,
@@ -47,7 +49,7 @@ class Refused extends Error {
 
 const decode = (wire: unknown) => getTransactionDecoder().decode(getBase64Encoder().encode(String(wire)));
 
-export function keeper({ signer, token, program, payout, venue, rpc, chainTime, maxPerWallet = 0 }: {
+export function keeper({ signer, token, program, payout, venue, rpc, chainTime, maxPerWallet = 0, jobsFile = ":memory:" }: {
   signer: KeyPairSigner;
   token: string;
   program: string;
@@ -58,6 +60,8 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
   // open duties one wallet may hold at once; 0 is no limit. Wallets are free, so this shares the pool
   // out fairly and guards nothing: what bounds the pool's loss is its own balance, on chain.
   maxPerWallet?: number;
+  // where accepted orders are kept to send, so a restart does not forget them; in memory by default
+  jobsFile?: string;
 }) {
   if (token.length < 32) throw new Error("KEEPER_TOKEN must be at least 32 characters");
   const want = createHash("sha256").update(`Bearer ${token}`).digest();
@@ -134,6 +138,33 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
     return next.finally(() => turns.get(wallet) === next && turns.delete(wallet));
   }
 
+  // What was accepted and is still to send: kept on disk, so a restart in the middle of a window still sends.
+  const jobs = new DatabaseSync(jobsFile);
+  jobs.exec("CREATE TABLE IF NOT EXISTS jobs (duty TEXT PRIMARY KEY, body TEXT NOT NULL, notBefore INTEGER NOT NULL, deadline INTEGER NOT NULL)");
+  const keep = (duty: string, body: any, row: Row) =>
+    jobs.prepare("INSERT OR REPLACE INTO jobs (duty, body, notBefore, deadline) VALUES (?, ?, ?, ?)").run(duty, JSON.stringify({ row: body.row, landing: body.landing }), row.notBefore, row.notBefore + sla(row));
+  const tried = new Map<string, number>();
+  // One pass: every kept order whose window is open on the chain's clock is sent, unless it was a moment ago. Orders
+  // whose duty is closed, or whose window is long over, are forgotten.
+  async function tick() {
+    const now = await clock();
+    for (const job of jobs.prepare("SELECT duty, body, notBefore, deadline FROM jobs").all() as { duty: string; body: string; notBefore: number; deadline: number }[]) {
+      if (now > job.deadline + 300) {
+        jobs.prepare("DELETE FROM jobs WHERE duty = ?").run(job.duty);
+        continue;
+      }
+      if (now < job.notBefore || (tried.get(job.duty) ?? 0) > Date.now() - 30_000) continue;
+      try {
+        await run(JSON.parse(job.body));
+        tried.set(job.duty, Date.now());
+      } catch (e) {
+        // no open duty or a closed window: it is finished one way or another. Anything else is tried again next pass.
+        if (e instanceof Refused && e.status === 409 && /no open duty|window is over/.test(e.message)) jobs.prepare("DELETE FROM jobs WHERE duty = ?").run(job.duty);
+        else console.error(`keeper send: ${e instanceof Refused ? e.message : (e as Error).name}`);
+      }
+    }
+  }
+
   // Accept a duty: the user's signed opening and signed order, both exactly what these terms give.
   async function accept(body: any) {
     const { row, nonceAccount } = await terms(body);
@@ -145,8 +176,12 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
     if (!(await carries(open, expected, row.wallet))) throw new Refused(400, "not this order's opening, signed by its wallet");
     if (!(await carries(decode(body.landing), await landTransaction(row, venue, bond, nonceAccount, nonce), row.wallet))) throw new Refused(400, "not this order, signed by its wallet");
     if (!(await venueTakes(row))) throw new Refused(409, "the venue would refuse this order now");
-    if (!maxPerWallet) return { signature: await send(open) };
     const { duty } = await accounts(row, bond, nonceAccount, nonce);
+    if (!maxPerWallet) {
+      const signature = await send(open);
+      keep(duty as string, body, row);
+      return { signature };
+    }
     return inTurn(row.wallet, async () => {
       // a refusal, so the relay knows nothing was sent: any other failure reads to it as "maybe opening"
       await underCap(row, duty).catch((e) => {
@@ -156,6 +191,7 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
       });
       const signature = await send(open);
       sent.set(duty, { wallet: row.wallet, until: Date.now() + 150_000 });
+      keep(duty as string, body, row);
       return { signature };
     });
   }
@@ -191,7 +227,7 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
     return { signature: await send(compileTransaction(appendTransactionMessageInstructions([releaseDuty(address(program), duty, pool, nonceAccount)], message))) };
   }
 
-  return createServer(async (req: IncomingMessage, res) => {
+  const server = createServer(async (req: IncomingMessage, res) => {
     const reply = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
       res.end(JSON.stringify(body));
@@ -213,13 +249,14 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
       reply(err.status ?? 502, { error: err.status ? err.message : "upstream error" });
     }
   });
+  return Object.assign(server, { tick });
 }
 
 if (import.meta.main) {
   const env = (name: string) => process.env[name] ?? "";
   const signer = await createKeyPairSignerFromBytes(Uint8Array.from(JSON.parse(readFileSync(env("KEEPER_KEY_FILE"), "utf8"))));
   const port = Number(process.env.PORT || 8789);
-  keeper({
+  const server = keeper({
     signer,
     token: env("KEEPER_TOKEN"),
     program: address(env("DUTY_PROGRAM")),
@@ -227,5 +264,9 @@ if (import.meta.main) {
     maxPerWallet: Number(env("KEEPER_MAX_PER_WALLET") || 0),
     venue: JSON.parse(readFileSync(env("VENUE_FILE"), "utf8")),
     rpc: patientRpc(endpoints(process.env).http),
-  }).listen(port, () => console.log(`keeper ${signer.address} on :${port}`));
+    jobsFile: env("KEEPER_JOBS_FILE") || ":memory:",
+  });
+  server.listen(port, () => console.log(`keeper ${signer.address} on :${port}`));
+  // sends each accepted order itself when its window opens
+  setInterval(() => void server.tick().catch((e: Error) => console.error(`keeper tick: ${e.name}`)), 2000);
 }

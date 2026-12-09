@@ -1,0 +1,90 @@
+// The keeper sends an accepted order by itself when its window opens, without the relay asking.
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { generateKeyPairSigner, getBase64EncodedWireTransaction, partiallySignTransaction } from "@solana/kit";
+import { getNonceEncoder, getNonceSize, NonceState, NonceVersion, SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import { landTransaction, openTransaction, sla } from "../src/bonded.ts";
+import { keeper } from "../src/keeper.ts";
+import { nonceAddress } from "../src/steps.ts";
+
+const venue = JSON.parse(readFileSync(new URL("fixtures/venue.json", import.meta.url), "utf8"));
+const NONCE = "4NCYB3kRT8sCNodPNuCZo8VUh4xqpBQxsxed2wd9xaD4";
+const sends = <T>(value: () => T) => () => ({ send: async () => value() });
+const ROW = { id: "aaaaaaaaaaaa", market: "SOL", side: "buy" as const, units: "0.5", limit: "60", notBefore: 2000, notAfter: 2400, reduceOnly: false };
+
+async function world() {
+  const signer = await generateKeyPairSigner();
+  const user = await generateKeyPairSigner();
+  const program = (await generateKeyPairSigner()).address;
+  const bond = { program, keeper: signer.address, payout: "1", venue: venue.exchange.programId };
+  const chain = { now: 1000, duty: "open" as "open" | "landed", sent: [] as string[] };
+  const nonce = Buffer.from(getNonceEncoder().encode({ version: NonceVersion.Current, state: NonceState.Initialized, authority: user.address, blockhash: NONCE as never, lamportsPerSignature: 5000n })).toString("base64");
+  const row = { ...ROW, wallet: user.address };
+  const nonceAccount = await nonceAddress(user.address, row.id);
+  const rpc: any = {
+    getAccountInfo: (account: string) => ({ send: async () => ({ value: account === nonceAccount
+      ? { data: [nonce, "base64"], executable: false, lamports: 1n, owner: SYSTEM_PROGRAM_ADDRESS, space: BigInt(getNonceSize()), rentEpoch: 0n }
+      // the duty: 209 bytes, state 1 open or 2 landed
+      : { owner: program, data: [Buffer.concat([Buffer.from([chain.duty === "open" ? 1 : 2]), Buffer.alloc(208)]).toString("base64"), "base64"] } }) }),
+    getProgramAccounts: () => ({ send: async () => [] }),
+    getLatestBlockhash: sends(() => ({ value: { blockhash: NONCE, lastValidBlockHeight: 9n } })),
+    simulateTransaction: sends(() => ({ value: { err: null } })),
+    sendTransaction: (wire: string) => ({ send: async () => (chain.sent.push(wire), "sig") }),
+  };
+  const jobsFile = join(mkdtempSync(join(tmpdir(), "keeper-")), "jobs.db");
+  const start = () => keeper({ signer, token: "k".repeat(32), program, payout: 1n, venue, rpc, chainTime: async () => chain.now, jobsFile }).listen(0);
+  const first = start();
+  const url = `http://127.0.0.1:${(first.address() as { port: number }).port}`;
+  const latest = { blockhash: NONCE, lastValidBlockHeight: "9" };
+  const sign = async (tx: any) => getBase64EncodedWireTransaction(await partiallySignTransaction([user.keyPair], tx));
+  const body = { row, open: await sign(await openTransaction(row, venue, bond, nonceAccount, NONCE, latest as never)), landing: await sign(await landTransaction(row, venue, bond, nonceAccount, NONCE)), ...latest };
+  const res = await fetch(`${url}/accept`, { method: "POST", headers: { authorization: `Bearer ${"k".repeat(32)}` }, body: JSON.stringify(body) });
+  assert.equal(res.status, 200, JSON.stringify(await res.json()));
+  return { first, chain, start, row, landing: body.landing };
+}
+
+test("an accepted order is sent by the keeper itself inside its window, once, and not before or after", async () => {
+  const w = await world();
+  assert.equal(w.chain.sent.length, 1); // the opening
+  await w.first.tick();
+  assert.equal(w.chain.sent.length, 1); // the window has not opened
+  w.chain.now = 2000;
+  await w.first.tick();
+  assert.equal(w.chain.sent.length, 2); // the landing, with no request from the relay
+  assert.ok(Buffer.from(w.chain.sent[1], "base64").length > 0);
+  await w.first.tick();
+  assert.equal(w.chain.sent.length, 2); // not again within the same half minute
+  w.first.close();
+});
+
+test("a keeper restarted inside the window still sends what it had accepted", async () => {
+  const w = await world();
+  w.first.close();
+  const again = w.start(); // a new process on the same file
+  w.chain.now = 2100;
+  await again.tick();
+  assert.equal(w.chain.sent.length, 2);
+  again.close();
+});
+
+test("an order whose duty has finished, or whose window is long over, is forgotten and never sent", async () => {
+  const done = await world();
+  done.chain.duty = "landed";
+  done.chain.now = 2100;
+  await done.first.tick(); // asks, finds no open duty, drops it
+  const afterDone = done.chain.sent.length;
+  done.chain.duty = "open";
+  await done.first.tick();
+  assert.equal(done.chain.sent.length, afterDone);
+  done.first.close();
+  const late = await world();
+  late.chain.now = ROW.notBefore + sla(late.row as never) + 301;
+  await late.first.tick();
+  late.chain.duty = "open";
+  await late.first.tick();
+  assert.equal(late.chain.sent.length, 1); // only the opening
+  late.first.close();
+});
