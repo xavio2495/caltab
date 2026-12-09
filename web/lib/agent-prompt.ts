@@ -29,7 +29,7 @@ export const MCP_URL = AGENT_PROMPT.match(/https:\/\/\S+\/mcp/)![0];
 export const ASSISTANTS = [
   { name: "Claude", mark: "claude", url: "https://claude.ai/new?q=" },
   { name: "ChatGPT", mark: "chatgpt", url: "https://chatgpt.com/?q=" },
-  { name: "Perplexity", mark: "perplexity", url: "https://www.perplexity.ai/search?q=" },
+  { name: "Perplexity", mark: "perplexity", url: "https://www.perplexity.ai/search/new?q=" },
   { name: "Grok", mark: undefined, url: "https://grok.com/?q=" },
 ] as const;
 
