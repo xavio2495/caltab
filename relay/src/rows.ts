@@ -2,6 +2,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { logEvent, openDb } from "./db.ts";
+import { FEEDS } from "./pyth.ts";
 import { address, type Base64EncodedWireTransaction, type Signature } from "@solana/kit";
 import { invalid, type Row, type Venue } from "./order.ts";
 import { MAX_TAP_SECONDS } from "./quick.ts";
@@ -12,7 +13,7 @@ export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string;
 export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; surface?: string; connection?: string; tenant?: string; savedAt?: number; hedge?: { key: string; swing: number } };
 
 // own: the agent made this row and it still has the agent's terms
-const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const;
+const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly", "pyth"] as const;
 
 // how long an offered transaction can still land: a little over a blockhash's life
 const OFFER_MS = 150_000;
@@ -30,7 +31,7 @@ export class RowError extends Error {
   }
 }
 
-const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", "notAfter", "mode", "reduceOnly", "maxUnits"];
+const FIELDS = ["wallet", "market", "side", "units", "limitPrice", "notBefore", "notAfter", "mode", "reduceOnly", "maxUnits", "pyth"];
 
 // Bound to one tenant, a store can neither read nor change another's rows. `tenant` null reaches all of
 // them: for the watcher and for pages opened by a row's own link.
@@ -69,7 +70,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
   const key = (id: string, of = mine) => createHmac("sha256", linkSecret).update(of && of !== home ? `${of}:${id}` : id).digest("base64url");
   const terms = (r: Stored) => ({
     wallet: r.wallet, market: r.market, side: r.side, units: Number(r.units), limitPrice: Number(r.limit),
-    notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000, reduceOnly: r.reduceOnly,
+    notBefore: r.notBefore * 1000, notAfter: r.notAfter * 1000, reduceOnly: r.reduceOnly, ...(r.pyth && { pyth: true }),
   });
   const view = (r: Stored) => ({
     id: r.id,
@@ -128,7 +129,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
       const extra = Object.keys(body).find((k) => !FIELDS.includes(k));
       if (extra) throw new RowError(400, `unknown field ${extra}`);
-      const { wallet, market, side, units, limitPrice, notBefore, notAfter, mode, reduceOnly, maxUnits } = body;
+      const { wallet, market, side, units, limitPrice, notBefore, notAfter, mode, reduceOnly, maxUnits, pyth } = body;
       try {
         address(wallet);
       } catch {
@@ -141,8 +142,12 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
       if (maxUnits !== undefined && !(typeof maxUnits === "number" && maxUnits > 0)) throw new RowError(400, "maxUnits must be positive");
       if (!["sign", "presigned", "tap", ...(bonded ? ["bonded"] : [])].includes(mode)) throw new RowError(400, `mode must be sign, presigned${bonded ? ", bonded" : ""} or tap`);
       if (typeof reduceOnly !== "boolean") throw new RowError(400, "reduceOnly must be true or false");
+      if (pyth !== undefined && typeof pyth !== "boolean") throw new RowError(400, "pyth must be true or false");
+      if (pyth && mode !== "presigned" && mode !== "tap") throw new RowError(400, "the price guard is for pre-signed and quick-trade orders");
+      if (pyth && !Object.hasOwn(FEEDS, market)) throw new RowError(400, `no price feed for ${market}: the guard covers ${Object.keys(FEEDS).join(", ")}`);
       const row: Stored = {
         id, wallet, market, side, reduceOnly, mode,
+        pyth: pyth || undefined,
         units: String(units),
         limit: String(limitPrice),
         // the on-chain window never reaches outside the asked one

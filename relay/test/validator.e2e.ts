@@ -585,3 +585,28 @@ test("bonded rows: the keeper accepts and runs the order; a stopped keeper leave
   server.close();
   service.close();
 });
+
+test("the price guard lets an order run only while Pyth's price is near its limit and fresh", async () => {
+  const programId = address(process.env.VENUE_ID!);
+  const accounts = [await generateKeyPairSigner(), await generateKeyPairSigner()];
+  for (const market of accounts) await sendNow(createMarketInstructions(programId, owner, market, await rpc.getMinimumBalanceForRentExemption(MARKET_SIZE).send(), 5900n));
+  // the validator holds stand-in price accounts at Pyth's addresses: SOL's says 59 and is fresh, BTC's is old
+  const venue = await testVenue(programId, [
+    { symbol: "SOL", marketPubkey: accounts[0].address, tickSize: 100, baseLotsDecimals: 2 },
+    { symbol: "BTC", marketPubkey: accounts[1].address, tickSize: 100, baseLotsDecimals: 2 },
+  ]);
+  const run = async (id: string, market: string, limit: string) => {
+    const now = Number(await chainTime());
+    await createNonce(id);
+    const nonceAccount = await nonceAddress(owner.address, id);
+    const row = { id, wallet: owner.address, market, side: "buy" as const, units: "0.1", limit, notBefore: now - 5, notAfter: now + 600, reduceOnly: false, pyth: true };
+    const tx = await buildTransaction(row, venue, { nonceAccount, nonce: (await fetchNonce(rpc, nonceAccount, { commitment: "confirmed" })).data.blockhash });
+    const wire = getBase64EncodedWireTransaction(await partiallySignTransaction([owner.keyPair], tx));
+    const { value } = await rpc.simulateTransaction(wire, { encoding: "base64", sigVerify: true, commitment: "confirmed" }).send();
+    return value.err;
+  };
+  assert.equal(await run("f0f0f0f0f001", "SOL", "59.5"), null);
+  // the venue would take a limit of 61.5, but the price is more than 2% under it
+  assert.notEqual(await run("f0f0f0f0f002", "SOL", "61.5"), null);
+  assert.notEqual(await run("f0f0f0f0f003", "BTC", "59.5"), null);
+});

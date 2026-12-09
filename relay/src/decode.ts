@@ -11,10 +11,12 @@ import {
 import { parseCreateAccountWithSeedInstruction, SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import {
   IntegerOperator,
+  parseAssertAccountDataMultiInstruction,
   parseAssertSysvarClockInstruction,
 } from "lighthouse-sdk";
 import { ONCE_LAMPORTS, onceAddress, onceSeed } from "./once.ts";
 import type { Row, Venue } from "./order.ts";
+import { AT, BAND, CONFIDENCE, FEEDS, STALE_SECONDS } from "./pyth.ts";
 import { LIGHTHOUSE } from "./tx.ts";
 
 // The venue order itself: which market, which way, how much, at what limit, for which account.
@@ -50,8 +52,21 @@ export async function orderView(ix: Instruction, wallet: Address, venue: Venue) 
   };
 }
 
+// The price guard's checks, read back: which price account, and the bounds it must be inside.
+function guardView(ix: Instruction) {
+  const parsed = parseAssertAccountDataMultiInstruction(ix as never);
+  const list = parsed.data.assertions as unknown as { offset: number; assertion: { __kind: string; value: bigint | number; operator: IntegerOperator } }[];
+  const { Equal, GreaterThanOrEqual: atLeast, LessThanOrEqual: atMost } = IntegerOperator;
+  const shape = [[AT.level, "U8", Equal], [AT.exponent, "I32", Equal], [AT.price, "I64", atLeast], [AT.price, "I64", atMost], [AT.confidence, "U64", atMost], [AT.published, "I64", atLeast]] as const;
+  if (list.length !== shape.length || shape.some(([offset, kind, operator], i) => list[i].offset !== offset || list[i].assertion.__kind !== kind || list[i].assertion.operator !== operator))
+    throw new Error("unexpected price checks");
+  const value = (i: number) => Number(list[i].assertion.value);
+  if (value(0) !== 1 || value(1) !== -8) throw new Error("unexpected price checks");
+  return { account: parsed.accounts.targetAccount.address as string, low: value(2) / 1e8, high: value(3) / 1e8, confidence: value(4) / 1e8, since: value(5) };
+}
+
 // Throws on anything that is not: nonce advance, or after the clock checks the run-once account;
-// two clock checks, one venue order, one memo.
+// two clock checks, perhaps a price guard, one venue order, one memo.
 export async function describe(tx: Transaction, venue: Venue) {
   const message = decompileTransactionMessage(getCompiledTransactionMessageDecoder().decode(tx.messageBytes), {
     lastValidBlockHeight: 0n,
@@ -70,6 +85,8 @@ export async function describe(tx: Transaction, venue: Venue) {
     if (ixs[2]?.programAddress !== SYSTEM_PROGRAM_ADDRESS) throw new Error("unexpected instructions");
     [once] = ixs.splice(2, 1);
   }
+  // a third Lighthouse instruction can only be the price guard
+  const guard = ixs.length === 5 && ixs[2].programAddress === LIGHTHOUSE ? ixs.splice(2, 1)[0] : null;
   const programs = [LIGHTHOUSE, LIGHTHOUSE, venue.builder ? flight.FLIGHT_PROGRAM_ADDRESS : venue.exchange.programId, MEMO_PROGRAM_ADDRESS];
   if (ixs.map((i) => i.programAddress).join() !== programs.join()) throw new Error("unexpected instructions");
 
@@ -97,6 +114,7 @@ export async function describe(tx: Transaction, venue: Venue) {
     notBefore: clock(0, IntegerOperator.GreaterThanOrEqual),
     notAfter: clock(1, IntegerOperator.LessThanOrEqual),
     builder: venue.builder ?? null,
+    pyth: guard ? guardView(guard) : null,
     // lamports a sign-at-time transaction sets aside, returned after the window
     deposit: once ? Number(ONCE_LAMPORTS) : 0,
     memo,
@@ -104,6 +122,13 @@ export async function describe(tx: Transaction, venue: Venue) {
 }
 
 export type View = Awaited<ReturnType<typeof describe>>;
+
+// the bounds the row's limit asks for, to the price feed's own precision
+const guards = (g: NonNullable<View["pyth"]>, row: Row) => {
+  const limit = Number(row.limit);
+  const near = (a: number, b: number) => Math.abs(a - b) < 2e-8;
+  return g.account === FEEDS[row.market] && near(g.low, limit * (1 - BAND)) && near(g.high, limit * (1 + BAND)) && near(g.confidence, limit * CONFIDENCE) && g.since === row.notBefore - STALE_SECONDS;
+};
 
 // The names of the fields where the transaction is not the row.
 export function differences(view: View, row: Row, tickUsd: number): string[] {
@@ -119,6 +144,7 @@ export function differences(view: View, row: Row, tickUsd: number): string[] {
     ["not before", view.notBefore === row.notBefore],
     ["not after", view.notAfter === row.notAfter],
     ["receipt", view.memo === `caltab:${row.id}`],
+    ["price guard", row.pyth ? Boolean(view.pyth) && guards(view.pyth!, row) : !view.pyth],
   ];
   return checks.filter(([, ok]) => !ok).map(([name]) => name);
 }
