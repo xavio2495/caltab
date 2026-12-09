@@ -11,7 +11,7 @@ import { intentId } from "./intents.ts";
 import { actionsFor, FINISHED, isLost, offer, relayRows, withdraw, type Known, type OrderBody, type Relay, type States, GUARDED, NO_GUARD } from "./orders-core.ts";
 import { limitPast, line, nextRun, occurrence, orderId, sizeOrder, testnetPositions } from "./recurring.ts";
 import { share } from "./share.ts";
-import { TAKEN } from "./calendar.ts";
+import { TAKEN, UNCHECKED } from "./calendar.ts";
 import { follow } from "./follow.ts";
 import { MemoryRejected, type Answer, type AuditLine, type ModelCell, type ModelValue, type OrderView, type Published, type RecurringLine, type Settings, type Surface, type WatchSpec } from "./surface.ts";
 import { repeating } from "./titles.ts";
@@ -75,9 +75,12 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   // unreadable settings may have asked for privacy, so it is kept
   if (cal && (!settings || settings.privateCalendar)) cal = { ...cal, private: true };
   // a calendar another setup writes on is left alone
-  if (cal && (await cal.taken?.().catch(() => false))) {
-    problems.push(TAKEN);
-    cal = null;
+  if (cal) {
+    const taken = await cal.taken?.().catch(() => undefined);
+    if (taken) {
+      problems.push(TAKEN);
+      cal = null;
+    } else if (taken === undefined && cal.taken) problems.push(UNCHECKED);
   }
   const { wallets, positions: network } = settings ?? { wallets: [], positions: "testnet" as const };
   const wallet = wallets[0] ?? "";

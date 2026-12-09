@@ -7,7 +7,8 @@ export type Action = { id: string; status: string; link: string; receipt?: strin
 
 /** How recently another setup must have written on a calendar for it to count as serving it. */
 const SERVED_MS = 7 * 86_400_000;
-export const TAKEN = "this calendar is already served by another Caltab setup: remove it there, or delete its Caltab events and wait";
+export const TAKEN = "this calendar looks served by another Caltab setup: someone with access wrote Caltab events here in the last week. If that setup is gone (an old sheet of your own), delete its Caltab events here; moving to a new sheet can be held up for up to 7 days by them";
+export const UNCHECKED = "could not check whether another Caltab setup uses this calendar: using it anyway";
 
 /** Shorter windows are too tight for a calendar reminder. */
 const MIN_WINDOW_MS = 15 * 60_000;
@@ -23,17 +24,17 @@ export type Calendar = ReturnType<typeof calendar> & { private?: boolean };
 
 /** `owner` marks this sheet's events, so two sheets on one calendar leave each other's alone. */
 /** `person` is the only author whose event titles are read as orders; without it none are. */
-export function calendar(calendarId: string, owner: string, call = api, person = "") {
+export function calendar(calendarId: string, owner: string, call = api, person = "", provedAfter = 0) {
   const events = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
   return {
     owner,
     /**
      * Whether another Caltab setup has been writing on this calendar lately. Two would each turn the
      * same event title into an order and rewrite each other's notes, so one is left alone. `after`: when
-     * the owner proved this calendar to this setup: what an earlier setup wrote before then is history.
+     * the owner proved this calendar to this setup (`provedAfter`): what an earlier setup wrote before then is history.
      */
-    async taken(now = Date.now(), after = 0) {
-      const from = Math.max(now - SERVED_MS, after);
+    async taken(now = Date.now()) {
+      const from = Math.max(now - SERVED_MS, provedAfter);
       const res = await call("GET", `${events}?updatedMin=${encodeURIComponent(new Date(from).toISOString())}&maxResults=250`);
       return (res.items as any[]).some((e) => {
         if (e.status === "cancelled" || Date.parse(e.updated) < from) return false;

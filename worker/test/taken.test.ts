@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calendar } from "../src/calendar.ts";
-import { TAKEN } from "../src/calendar.ts";
+import { TAKEN, UNCHECKED } from "../src/calendar.ts";
 import { tick } from "../src/sync.ts";
 import { fake } from "./fake.ts";
 
@@ -22,13 +22,14 @@ test("a calendar another setup has written on lately is taken; one's own, old, l
   assert.equal(await on([event({ caltab: OTHER }, at(1), "cancelled")]).taken(now), false);
   assert.equal(await on([]).taken(now), false);
   // markers older than the owner's proof for this setup are history; newer ones are not
-  assert.equal(await on([event({ caltab: OTHER }, at(1))]).taken(now, now - 3_600_000), false);
-  assert.equal(await on([event({ caltab: OTHER }, at(0.01))]).taken(now, now - 3_600_000), true);
+  const proved = (events: object[]) => calendar("c@example.com", MINE, async () => ({ items: events }), "", now - 3_600_000);
+  assert.equal(await proved([event({ caltab: OTHER }, at(1))]).taken(now), false);
+  assert.equal(await proved([event({ caltab: OTHER }, at(0.01))]).taken(now), true);
   // the question asks only for what changed in the last week
   let asked = "";
   await calendar("c@example.com", MINE, async (_m, url) => (asked = url, { items: [] })).taken(now);
   assert.match(asked, new RegExp(`updatedMin=${encodeURIComponent(at(7))}`));
-  await calendar("c@example.com", MINE, async (_m, url) => (asked = url, { items: [] })).taken(now, now - 3_600_000);
+  await calendar("c@example.com", MINE, async (_m, url) => (asked = url, { items: [] }), "", now - 3_600_000).taken(now);
   assert.match(asked, new RegExp(`updatedMin=${encodeURIComponent(new Date(now - 3_600_000).toISOString())}`));
 });
 
@@ -40,4 +41,26 @@ test("a sheet whose calendar is taken uses none of it and says why", async () =>
   await tick(m.sheets, async (path, method) => (path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : method === "PUT" ? { id: "a", status: "pending", link: "https://relay.example/r/a", fill: null } : { asOf: 1, markets: {}, account: null }), cal);
   assert.deepEqual(touched, []);
   assert.equal(m.cells.get("Settings!C4"), TAKEN);
+});
+
+const rows = async (path: string, method?: string) =>
+  path === "/v1/rows" ? { rows: [] } : path === "/v1/watches" ? { watches: [] } : method === "PUT" ? { id: "a", status: "pending", link: "https://relay.example/r/a", fill: null } : { asOf: 1, markets: {}, account: null };
+
+test("through a hosted refresh: a mark older than the proof does not take the calendar, a newer one does", async () => {
+  for (const [updated, used] of [[new Date(Date.now() - 3_600_000).toISOString(), true], [new Date().toISOString(), false]] as const) {
+    const m = fake({ "Settings!B1": "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN" });
+    let read = false;
+    const call = async (_m: string, url: string) => (url.includes("updatedMin") ? { items: [event({ caltab: OTHER }, updated)] } : ((read = true), { items: [] }));
+    // proved half an hour ago: the first mark is from before that, the second from now
+    await tick(m.sheets, rows, calendar("c@example.com", MINE, call, "me@example.com", Date.now() - 1_800_000));
+    assert.equal(read, used);
+    assert.equal(m.cells.get("Settings!C4") === TAKEN, !used);
+  }
+});
+
+test("a check that cannot be made does not stop the calendar, and the sheet does not claim it was made", async () => {
+  const m = fake({ "Settings!B1": "FJ8kac6JtZHot1CVCj2JqqRy4DtJE1Usj16J5tqmoQdN" });
+  const call = async (_m: string, url: string) => (url.includes("updatedMin") ? Promise.reject(new Error("503")) : { items: [] });
+  await tick(m.sheets, rows, calendar("c@example.com", MINE, call, "me@example.com"));
+  assert.equal(m.cells.get("Settings!C4"), UNCHECKED);
 });
