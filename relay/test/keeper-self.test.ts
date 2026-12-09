@@ -88,3 +88,16 @@ test("an order whose duty has finished, or whose window is long over, is forgott
   assert.equal(late.chain.sent.length, 1); // only the opening
   late.first.close();
 });
+
+test("the keeper says how many orders it holds and when it last looked, to its caller only", async () => {
+  const w = await world();
+  const url = `http://127.0.0.1:${(w.first.address() as { port: number }).port}/status`;
+  const ask = (token?: string) => fetch(url, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+  assert.equal((await ask()).status, 401);
+  assert.deepEqual(await (await ask("k".repeat(32))).json(), { jobs: 1, lastTickAt: null });
+  await w.first.tick();
+  const after = (await (await ask("k".repeat(32))).json()) as { jobs: number; lastTickAt: string };
+  assert.equal(after.jobs, 1);
+  assert.ok(Date.now() - Date.parse(after.lastTickAt) < 5000);
+  w.first.close();
+});

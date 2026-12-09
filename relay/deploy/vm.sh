@@ -9,11 +9,17 @@
 #   ./vm.sh rollback   back to Cloud Run
 #   ./vm.sh status
 #   ./vm.sh drill      on the VM: restore the backup into a throwaway container and count what is in it
+#   ./vm.sh keeper-check  on the VM: how many orders the keeper holds to send, and when it last looked
+# The keeper runs on the VM too (KEEPER_ON_VM=no leaves it on Cloud Run): the same image as the relay, its settings copied
+# from the Cloud Run service and its key read by the VM from Secret Manager into memory, for that container only.
+# `update` deploys and rolls back both. The key's secret is NOT granted here: the project owner grants the VM's account
+# the Secret Accessor role on it once, by hand.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 PROJECT=${PROJECT:-ether8-testnet}
 REGION=${REGION:-asia-south1}          # where Cloud Run and the images are
+KEEPER_ON_VM=${KEEPER_ON_VM:-yes}
 ZONE=${ZONE:-us-central1-a}            # the free tier's e2-micro is only in a few US zones
 VM=${VM:-caltab-relay}
 RELAY_HOSTNAME=${RELAY_HOSTNAME:-relay.xavio.dev}
@@ -31,6 +37,7 @@ say() { printf '\n== %s\n' "$*"; }
 on_vm() { g compute ssh "$VM" --zone "$ZONE" --tunnel-through-iap --command "$1"; }
 # asked of Docker itself: the script already on the VM may be older than this one
 vm_image() { on_vm "sudo docker inspect caltab-relay-1 --format '{{.Config.Image}}'"; }
+keeper_json() { g run services describe "$KEEPER" --region "$REGION" --format=json; }
 service_json() { g run services describe "$SERVICE" --region "$REGION" --format=json; }
 run_url() { g run services describe "$SERVICE" --region "$REGION" --format='value(status.url)'; }
 ip() { g compute addresses describe "$VM" --region "$ADDRESS_REGION" --format='value(address)'; }
@@ -52,10 +59,14 @@ send_files() {
   json=$(service_json)
   # K_SERVICE is how the relay knows to prove itself to the keeper with an ID token
   # its own address, so wallets are never sent through a redirect
-  python3 env.py spec K_SERVICE=vm "PUBLIC_URL=${PUBLIC_URL:-https://$RELAY_HOSTNAME}" <<<"$json" > "$tmp/spec"
+  local keeper_url=()
+  [ "$KEEPER_ON_VM" = yes ] && keeper_url=(KEEPER_URL=http://keeper:8789)
+  python3 env.py spec K_SERVICE=vm "PUBLIC_URL=${PUBLIC_URL:-https://$RELAY_HOSTNAME}" "${keeper_url[@]}" <<<"$json" > "$tmp/spec"
   # after a cutover the service runs a redirect from the same image, so this stays right
   printf 'PROJECT=%q\nIMAGE=%q\nRELAY_HOSTNAME=%q\n' "$PROJECT" "${IMAGE:-$(python3 env.py image <<<"$json")}" "$RELAY_HOSTNAME" > "$tmp/vars"
   cp compose.yml env.py on-vm.sh "$tmp/"
+  # the same image runs the keeper; its settings are the Cloud Run keeper's, with its orders kept on the VM's disk
+  [ "$KEEPER_ON_VM" != yes ] || python3 env.py spec KEEPER_JOBS_FILE=/app/data/keeper-jobs.db PORT=8789 <<<"$(keeper_json)" > "$tmp/keeper-spec"
   on_vm 'mkdir -p ~/caltab'
   g compute scp --zone "$ZONE" --tunnel-through-iap "$tmp"/* "$VM:caltab/"
   rm -rf "$tmp"
@@ -65,6 +76,11 @@ send_files() {
 grant_secrets() {
   local s
   for s in $(python3 env.py spec <<<"$(service_json)" | awk -F'\t' '$2=="secret"{split($3,a,":"); print a[1]}' | sort -u); do
+    g secrets add-iam-policy-binding "$s" --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor >/dev/null
+  done
+  # the keeper's settings too, but never a key: a secret that is a file stays the owner's to grant
+  [ "$KEEPER_ON_VM" = yes ] || return 0
+  for s in $(python3 env.py spec <<<"$(keeper_json)" | awk -F'\t' '$2=="secret" && $1 !~ /^file:/ {split($3,a,":"); print a[1]}' | sort -u); do
     g secrets add-iam-policy-binding "$s" --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor >/dev/null
   done
 }
@@ -257,6 +273,7 @@ case "${1:-}" in
   create | cutover | point | rollback | status) "$1" ;;
   update) update "${2:-}" ;;
   # the VM's copy of the script may be older, so it is sent again; nothing running is changed
+  keeper-check) IMAGE=$(vm_image) PUBLIC_URL=$(on_vm "awk -F'\t' '\$1 == \"PUBLIC_URL\" { print \$3 }' caltab/spec") send_files && on_vm 'sudo ~/caltab/on-vm.sh keeper-check' ;;
   drill) IMAGE=$(vm_image) PUBLIC_URL=$(on_vm "awk -F'\t' '\$1 == \"PUBLIC_URL\" { print \$3 }' caltab/spec") send_files && on_vm 'sudo ~/caltab/on-vm.sh drill' ;;
   *) sed -n '2,13p' "$0"; exit 1 ;;
 esac

@@ -14,6 +14,21 @@ services:
       - rows:/app/data
     logging: &log
       options: { max-size: "10m", max-file: "3" }
+  # The keeper, from the same image: it keeps the orders it accepts and sends each when its window opens, so the relay
+  # cannot make one go unsent by not asking. Only started when the VM has a keeper-spec. Its key is a file in memory
+  # that only this container sees; the relay reaches it at keeper:8789 and nothing else does.
+  keeper:
+    profiles: ["keeper"]
+    image: ${IMAGE:?}
+    restart: unless-stopped
+    command: ["node", "--dns-result-order=ipv4first", "src/keeper.ts"]
+    env_file: ${KEEPER_ENV_FILE:-/run/caltab/keeper.env}
+    mem_limit: 128m
+    volumes:
+      # the image's own data directory, owned by the user it runs as; a new volume takes that ownership
+      - keeper:/app/data
+      - ${KEEPER_FILES:-/run/caltab/keeper-files}/keeper.json:/secrets/keeper.json:ro
+    logging: *log
   # Caddy passes request headers on as they are (the site's proxy needs its own to arrive) and writes
   # X-Forwarded-For itself, so the relay trusts a claimed client address only with the proxy's secret.
   caddy:
@@ -30,3 +45,4 @@ services:
 volumes:
   rows:
   caddy:
+  keeper:

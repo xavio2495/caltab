@@ -144,10 +144,12 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
   const keep = (duty: string, body: any, row: Row) =>
     jobs.prepare("INSERT OR REPLACE INTO jobs (duty, body, notBefore, deadline) VALUES (?, ?, ?, ?)").run(duty, JSON.stringify({ row: body.row, landing: body.landing }), row.notBefore, row.notBefore + sla(row));
   const tried = new Map<string, number>();
+  let lastTickAt: number | null = null;
   // One pass: every kept order whose window is open on the chain's clock is sent, unless it was a moment ago. Orders
   // whose duty is closed, or whose window is long over, are forgotten.
   async function tick() {
     const now = await clock();
+    lastTickAt = Date.now();
     for (const job of jobs.prepare("SELECT duty, body, notBefore, deadline FROM jobs").all() as { duty: string; body: string; notBefore: number; deadline: number }[]) {
       if (now > job.deadline + 300) {
         jobs.prepare("DELETE FROM jobs WHERE duty = ?").run(job.duty);
@@ -235,6 +237,7 @@ export function keeper({ signer, token, program, payout, venue, rpc, chainTime, 
     try {
       if (req.url === "/health") return reply(200, { ok: true, keeper: signer.address, program, payout: String(payout) });
       if (!timingSafeEqual(createHash("sha256").update(req.headers.authorization ?? "").digest(), want)) throw new Refused(401, "unauthorized");
+      if (req.url === "/status" && req.method === "GET") return reply(200, { jobs: (jobs.prepare("SELECT count(*) AS n FROM jobs").get() as { n: number }).n, lastTickAt: lastTickAt && new Date(lastTickAt).toISOString() });
       const action = ({ "/accept": accept, "/land": run, "/release": release } as Record<string, (b: any) => Promise<unknown>>)[req.url ?? ""];
       if (req.method !== "POST" || !action) throw new Refused(404, "not found");
       let text = "";

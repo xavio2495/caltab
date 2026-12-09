@@ -10,11 +10,12 @@ a="$*"; a="${a#--project ether8-testnet --quiet }"
 echo "$a" >> "$LOG"
 case "$a" in
   "run services describe caltab-relay"*format=json) echo '{"spec":{"template":{"spec":{"containers":[{"image":"x/relay:1","env":[{"name":"PUBLIC_URL","value":"https://old.example"},{"name":"NEW_TOKEN","valueFrom":{"secretKeyRef":{"name":"caltab-new-secret","key":"latest"}}}]}]}}}}' ;;
+  "run services describe caltab-keeper"*format=json) echo '{"spec":{"template":{"spec":{"containers":[{"image":"x/relay:1","env":[{"name":"KEEPER_TOKEN","valueFrom":{"secretKeyRef":{"name":"caltab-keeper-token","key":"1"}}},{"name":"KEEPER_MAX_PER_WALLET","value":"2"}],"volumeMounts":[{"name":"k","mountPath":"/secrets"}]}],"volumes":[{"name":"k","secret":{"secretName":"caltab-keeper-key","items":[{"key":"1","path":"keeper.json"}]}}]}}}}' ;;
   *"containers[0].command"*) echo "${REDIRECT:-}" ;;
   *"value(status.url)"*) echo https://old.run.app ;;
   "compute addresses describe"*) echo 203.0.113.5 ;;
   "compute instances describe"*) echo "${VM_STATUS:-TERMINATED}" ;;
-  "compute scp"*) for f in "$@"; do case "$f" in */spec) cp "$f" "$LOG.spec" ;; */vars) grep ^IMAGE= "$f" >> "$LOG.images" ;; esac; done ;;
+  "compute scp"*) for f in "$@"; do case "$f" in */spec) cp "$f" "$LOG.spec" ;; */keeper-spec) cp "$f" "$LOG.keeper" ;; */vars) grep ^IMAGE= "$f" >> "$LOG.images" ;; esac; done ;;
   # the script left on the VM by the cutover has no `image`: it says nothing and succeeds
   *"on-vm.sh image"*) ;;
   *"docker inspect"*) echo x/relay:old ;;
@@ -90,6 +91,15 @@ check "drill only sends the scripts and runs the drill" "$code/$(count 'on-vm.sh
 
 run "${live[@]}" ./vm.sh update x/relay:new
 check "update lets the VM read a secret added since it was made" "$(count 'secrets add-iam-policy-binding caltab-new-secret .*relay-vm@')" 1
+
+run "${live[@]}" ./vm.sh update x/relay:new
+check "update sends the keeper's settings, with its jobs on the VM's disk and the key as a file" "$(grep -c 'KEEPER_JOBS_FILE.*plain.*/app/data/keeper-jobs.db' "$T/log.keeper")/$(grep -c 'file:keeper.json.*secret.*caltab-keeper-key:1' "$T/log.keeper")/$(grep -c 'KEEPER_TOKEN.*secret' "$T/log.keeper")" 1/1/1
+check "update points the relay at the keeper beside it" "$(grep -c 'KEEPER_URL.*plain.*http://keeper:8789' "$T/log.spec")" 1
+check "update lets the VM read the keeper's token but never grants its key" "$(count 'secrets add-iam-policy-binding caltab-keeper-token')/$(count 'caltab-keeper-key')" 1/0
+run "${live[@]}" KEEPER_ON_VM=no ./vm.sh update x/relay:new
+check "KEEPER_ON_VM=no leaves the keeper where it is" "$(grep -c 'KEEPER_URL.*http://keeper' "$T/log.spec")/$(count 'describe caltab-keeper')" 0/0
+run "${live[@]}" ./vm.sh keeper-check
+check "keeper-check only sends the scripts and asks the keeper" "$code/$(count 'on-vm.sh keeper-check')/$(count 'swap')/$(count 'wipe')" 0/1/0/0
 
 rm -rf "$T"
 exit $failed

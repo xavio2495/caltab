@@ -914,7 +914,8 @@ if (import.meta.main) {
         keeper: KEEPER_ADDRESS,
         payout: process.env.KEEPER_PAYOUT_LAMPORTS || "20000000",
         // K_SERVICE is set by Cloud Run
-        ask: keeperClient(KEEPER_URL, KEEPER_TOKEN, Boolean(process.env.K_SERVICE)),
+        // the keeper's own check by identity is for Cloud Run's https address; a keeper next to the relay on one network has only the token
+        ask: keeperClient(KEEPER_URL, KEEPER_TOKEN, Boolean(process.env.K_SERVICE) && KEEPER_URL.startsWith("https://")),
       }
     : null;
   const server = relay(process.env.RELAY_TOKEN ?? "", phoenix, {

@@ -1,24 +1,41 @@
 #!/bin/bash
 # Runs on the relay VM, as root, from the directory vm.sh copied it into.
-#   install | prepare | wipe | start | swap | stop | running | drill
+#   install | prepare | wipe | start | swap | stop | running | drill | keeper-check
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./vars
 export IMAGE RELAY_HOSTNAME ENV_FILE=${ENV_FILE:-/run/caltab/env}
+export KEEPER_ENV_FILE=${KEEPER_ENV_FILE:-/run/caltab/keeper.env} KEEPER_FILES=${KEEPER_FILES:-/run/caltab/keeper-files}
 
 # secrets live in memory only; running containers keep their own copy across a restart
 env_file() {
   install -d -m 700 "$(dirname "$ENV_FILE")"
   (umask 077 && python3 env.py resolve spec "$PROJECT" > "$ENV_FILE.new")
   mv "$ENV_FILE.new" "$ENV_FILE"
+  # the keeper's settings and its key, when this VM runs one: a failure here stops the update before anything is swapped
+  if [ -f keeper-spec ]; then
+    rm -rf "$KEEPER_FILES"
+    (umask 077 && python3 env.py resolve keeper-spec "$PROJECT" "$KEEPER_FILES" > "$KEEPER_ENV_FILE.new")
+    [ -s "$KEEPER_FILES/keeper.json" ] || { echo "the keeper's key was not read"; exit 1; }
+    mv "$KEEPER_ENV_FILE.new" "$KEEPER_ENV_FILE"
+  fi
 }
-compose() { docker compose -f compose.yml "$@"; }
+compose() { docker compose -f compose.yml $([ -f keeper-spec ] && echo --profile keeper) "$@"; }
 healthy() {
   for _ in $(seq 60); do
     compose exec -T relay node -e 'fetch("http://127.0.0.1:8787/health").then(r=>process.exit(r.ok?0:1),()=>process.exit(1))' 2>/dev/null && { echo healthy; return; }
     sleep 2
   done
   compose logs --tail 40 relay
+  return 1
+}
+keeper_healthy() {
+  [ -f keeper-spec ] || return 0
+  for _ in $(seq 30); do
+    compose exec -T keeper node -e 'fetch("http://127.0.0.1:8789/health").then(r=>process.exit(r.ok?0:1),()=>process.exit(1))' 2>/dev/null && { echo "keeper healthy"; return; }
+    sleep 2
+  done
+  compose logs --tail 40 keeper
   return 1
 }
 
@@ -59,12 +76,19 @@ case "$1" in
     env_file
     compose up -d
     healthy
+    keeper_healthy
     ;;
   # the new image on the same database: the old relay stops cleanly before the new one starts
   swap)
     env_file
     compose up -d
     healthy
+    keeper_healthy
+    ;;
+  # how many orders the keeper is holding to send, and when it last looked, with no secret printed
+  keeper-check)
+    [ -f keeper-spec ] || { echo "this VM runs no keeper"; exit 1; }
+    compose exec -T keeper node -e 'fetch("http://127.0.0.1:8789/status",{headers:{authorization:`Bearer ${process.env.KEEPER_TOKEN}`}}).then(async r=>{console.log(await r.text());process.exit(r.ok?0:1)},()=>process.exit(1))'
     ;;
   # a clean stop lets Litestream write its last changes
   stop) env_file && compose stop -t 30 ;;
