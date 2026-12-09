@@ -8,7 +8,7 @@ export function Around({ other, label }: { other: string; label: string }) {
     <>
       <Tile join="right" className="md:col-start-1"><Stat value="0" label="private keys or seed phrases held" /></Tile>
       <Tile join="left" className="md:col-start-5"><Chips items={["Devnet only", "AGPL-3.0", "Open source"]} /></Tile>
-      <Tile band="green" join="right" className="md:col-start-1"><Feature tone="pink" title="Leave any time" line="Disconnect and delete your data from the dashboard." /></Tile>
+      <Tile wedge="green" cut="arc" join="right" className="md:col-start-1"><Feature tone="pink" title="Leave any time" line="Disconnect and delete your data from the dashboard." /></Tile>
       <Tile wedge="blue" className="items-center justify-center md:col-start-5"><Link href={other} className={buttonVariants({ variant: "outline", size: "lg" })}>{label}</Link></Tile>
     </>
   );

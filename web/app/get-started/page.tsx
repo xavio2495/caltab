@@ -12,13 +12,13 @@ export default function GetStarted() {
   return (
     <Page
       title="Get started"
-      line="Set up only what you use. Sign in with your wallet and keep your key."
+      line="Nothing new to learn: start from the tool you already use."
       around={
         <>
           <Tile join={["right", "down"]} className="md:col-start-1"><Chips items={["Sheets", "Excel", "Calendar", "Notion", "Your AI"]} /></Tile>
           <Tile wedge="green" join={["left", "down"]} className="md:col-start-5"><Stat value="200" label="places in the hosted devnet demo" /></Tile>
           <Tile join={["right", "down"]} className="items-center justify-center md:col-start-1"><Link href="/app" className={buttonVariants({ size: "lg" })}>Open dashboard</Link></Tile>
-          <Tile band="purple" join={["left", "down"]} className="md:col-start-5"><Feature tone="green" title="Your key stays yours" line={<>Signing in is a message your wallet signs. It moves nothing. <Link href="/security" className={link}>How it is kept safe</Link>.</>} /></Tile>
+          <Tile wedge="purple" cut="arc" join={["left", "down"]} className="md:col-start-5"><Feature tone="green" title="Your key stays yours" line={<>Signing in is a message your wallet signs. It moves nothing. <Link href="/security" className={link}>How it is kept safe</Link>.</>} /></Tile>
         </>
       }
     >
