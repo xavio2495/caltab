@@ -86,7 +86,7 @@ test("setup makes the databases once and keeps the orders database it finds", as
   assert.deepEqual(await setupNotion(w.call, "page", SECRET), w.sources);
   assert.equal(w.databases.length, 10);
   assert.ok(w.named("Caltab orders").properties.Mark);
-  assert.equal(w.rows("Settings").length, 3);
+  assert.equal(w.rows("Settings").length, 4);
   assert.deepEqual(await w.surface.settings(), { wallets: [], positions: "testnet" });
 });
 

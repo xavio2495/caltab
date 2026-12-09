@@ -70,6 +70,8 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   const attempt = async <T>(what: () => Promise<T>, instead: T) => what().catch((e) => (problems.push((e as Error).message), instead));
   // without trusted settings there is no wallet to order for, so nothing is drafted
   const settings = await attempt<Settings | null>(() => surface.settings(), null);
+  // unreadable settings may have asked for privacy, so it is kept
+  if (cal && (!settings || settings.privateCalendar)) cal = { ...cal, private: true };
   const { wallets, positions: network } = settings ?? { wallets: [], positions: "testnet" as const };
   const wallet = wallets[0] ?? "";
   const url = (w: string) => `/v1/state?network=${network}${w ? `&wallet=${encodeURIComponent(w)}` : ""}`;
@@ -131,12 +133,12 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
           const [market, action, amount, every, time, window, before, limitPct, mode] = got.line as any[];
           fromEvents.push({ id: intentId("calendar", e.id), market, action, amount, every, time, window, before, limitPct, mode, on: true });
         }
-        const change = got && annotated(e, "line" in got ? "REPEATS" : "NEEDS FIX", ["line" in got ? got.says : got.fix]);
+        const change = got && annotated(e, "line" in got ? "REPEATS" : "NEEDS FIX", ["line" in got ? got.says : got.fix], cal.private);
         if (change) await cal.change(e.id, change);
         continue;
       }
       const held = Object.keys(memory.events).find((id) => memory.events[id] === e.id && live(states.get(id))) ?? "";
-      const made = await fromEvent(e, { relay, states, wallet, world, position, markets, now }, held);
+      const made = await fromEvent(e, { relay, states, wallet, world, position, markets, now }, held, cal.private);
       if (!made) continue;
       if (made.rowId) {
         // a moved event makes a new order: the one it held is not left waiting beside it
@@ -309,7 +311,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
   await mirror(cal, actions.filter((a) => !onEvent[a.id] && !old(a.id)), [...states.keys()].filter((id) => !held[id] || old(id)));
   for (const a of actions) {
     const event = written?.find((e) => e.id === onEvent[a.id]);
-    const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""]);
+    const change = event && annotated(event, a.status, [event.extendedProperties?.private?.caltabSays ?? "", a.link, a.receipt ?? ""], cal.private);
     if (change) await cal.change(event!.id, change);
   }
   return soonest;
@@ -318,7 +320,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
 type World = { relay: Relay; states: States; wallet: string; world: Parameters<typeof understand>[1]; position: (market: string) => Promise<number>; markets: string[]; now: number };
 
 /** The owner's event title as an order: what to write on the event, or null when there is nothing new. */
-async function fromEvent(e: Written, { relay, states, wallet, world, position, markets, now }: World, held = "") {
+async function fromEvent(e: Written, { relay, states, wallet, world, position, markets, now }: World, held = "", hide = false) {
   const hash = intentId(words(e.summary), e.start?.dateTime ?? "", e.end?.dateTime ?? "");
   if (e.extendedProperties?.private?.caltabWords === hash) return null;
   const window = { from: Date.parse(e.start?.dateTime ?? ""), to: Date.parse(e.end?.dateTime ?? "") };
@@ -326,7 +328,7 @@ async function fromEvent(e: Written, { relay, states, wallet, world, position, m
   if ("ignore" in parsed) return null;
   const answer = (tag: string, line: string, rowId = "") => ({
     rowId,
-    change: { ...annotated(e, tag, [line]), extendedProperties: { private: { caltabWords: hash, caltabSays: line, caltabRow: rowId } } },
+    change: { ...annotated(e, tag, [line], hide), extendedProperties: { private: { caltabWords: hash, caltabSays: hide ? "" : line, caltabRow: rowId } } },
   });
   if (Number.isNaN(window.from) || Number.isNaN(window.to)) return answer("NEEDS FIX", "give the event a start and end time, not a whole day");
   const order = "fix" in parsed ? parsed : await understand(parsed as Parsed, world, position);

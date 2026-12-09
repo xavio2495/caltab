@@ -86,7 +86,7 @@ export async function setupNotion(call: Call, page: string, secret: string): Pro
     have.push(...list.results.map((p: any) => str(p.properties.Name)));
     next = list.has_more ? list.next_cursor : "";
   } while (next);
-  for (const [name, value] of [["Wallet", ""], ["Positions", ""], ["Share model values", ""]]) {
+  for (const [name, value] of [["Wallet", ""], ["Positions", ""], ["Share model values", ""], ["Private calendar", ""]]) {
     if (have.includes(name)) continue;
     const made = await call("POST", "/pages", { parent: { type: "data_source_id", data_source_id: sources.Settings }, properties: { Name: title(name), Value: rich(value) } });
     await call("PATCH", `/pages/${made.id}`, { properties: { Mark: rich(ownerMark(secret, made.id, JSON.stringify([name, value]))) } });
@@ -214,7 +214,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
       for (const page of await pages("Settings")) {
         const name = str(page.properties.Name);
         const value = str(page.properties.Value).trim();
-        if (name !== "Wallet" && name !== "Positions" && name !== "Share model values") continue;
+        if (!["Wallet", "Positions", "Share model values", "Private calendar"].includes(name)) continue;
         const mark = await typed("setting", page, [name, value]);
         if (name === "Share model values") sharing = { page, mark, on: false };
         values[name] = value;
@@ -225,6 +225,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
         wallets: (values.Wallet ?? "").split(",").map((w) => w.trim()).filter(Boolean),
         positions: (values.Positions || prefs?.positions)?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
         ...(share && { shareValues: true }),
+        ...(values["Private calendar"]?.toLowerCase() === "yes" && { privateCalendar: true }),
       };
     },
 
