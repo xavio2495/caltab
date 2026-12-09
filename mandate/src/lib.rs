@@ -205,9 +205,12 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
                 if *order_accounts[TRADER_ACCOUNT].key != key_at(&d, TRADER_AT) {
                     return Err(Refused::WrongAccount.into());
                 }
-                // reduce-only: the venue enforces the flag, so the order must carry it, in the one packet shape
-                // where its place is fixed (a limit price, no quote size, no match limit, no last valid slot)
-                if d[REDUCE] == 1 && (rest.len() != 65 || rest[10] != 1 || rest[27] != 0 || rest[46] != 0 || rest[62] != 0 || rest[63] & 0x80 == 0) {
+                // One packet shape only, so nothing else can ride along: 65 bytes, a limit price, no quote size, the
+                // venue aborts on a self-trade (else it would cut the owner's own resting orders), no match limit, no
+                // last valid slot, no conditional-order bits, and no cancel-existing (else it would cancel them).
+                // The reduce-only flag, bit 7 of byte 63, is required when the owner asked for it.
+                let flags = rest.get(63).copied().unwrap_or(0);
+                if rest.len() != 65 || rest[10] != 1 || rest[27] != 0 || rest[44] != 0 || rest[45] != 0 || rest[62] != 0 || rest[64] != 0 || flags & 0x7f != 0 || (d[REDUCE] == 1 && flags & 0x80 == 0) {
                     return Err(Refused::NotAnOrder.into());
                 }
                 let market = order_accounts[MARKET].key;
@@ -242,12 +245,16 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
                 ),
                 _ => return Err(Refused::NoFill.into()),
             };
+            // an order that filled nothing proves nothing and can have only cut other orders
+            if base == 0 {
+                return Err(Refused::NoFill.into());
+            }
             // the average price of what filled, whatever the order asked for
             if (value as u128) < base as u128 * lowest as u128 || value as u128 > base as u128 * highest as u128 {
                 return Err(Refused::Price.into());
             }
             // against the oracle too, when the owner asked: the average price in dollars, from the venue's lots
-            if bps > 0 && base > 0 {
+            if bps > 0 {
                 let price = oracle_price(feed, &feed_key, now)?;
                 let average = (value as u128 * 100_000_000) / (base as u128 * scale as u128);
                 if average.abs_diff(price as u128) * 10_000 > price as u128 * bps as u128 {

@@ -3,7 +3,7 @@
 // collateral never leaves the owner's account. Measured here on the real programs.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildTransferCollateralIx, buildWithdrawFundsIx, resolvePhoenixInstructionAddresses, Side } from "@ellipsis-labs/rise";
+import { buildTransferCollateralIx, buildWithdrawFundsIx, resolvePhoenixInstructionAddresses, SelfTradeBehavior, Side } from "@ellipsis-labs/rise";
 import { orderSizeBaseUnits, SdkLocalnetContext } from "@ellipsis-labs/rise/litesvm";
 import {
   AccountRole, appendTransactionMessageInstructions, compileTransaction, createTransactionMessage, generateKeyPairSigner, partiallySignTransaction,
@@ -40,8 +40,9 @@ async function world() {
     return m;
   }
   // the venue's own order, signed for by `signer`, wrapped the way the agent sends it
-  async function order(m: Address, o: { side?: Side; units?: number; reduceOnly?: boolean; limit?: number; of?: any } = {}) {
-    const ix = await context.marketOrderWith(o.of ?? actor, "SOL", o.side ?? Side.Bid, orderSizeBaseUnits(o.units ?? 1), o.limit ?? 151, { signer: m, reduceOnly: o.reduceOnly });
+  async function order(m: Address, o: { side?: Side; units?: number; reduceOnly?: boolean; limit?: number; of?: any; selfTradeBehavior?: SelfTradeBehavior; cancelExisting?: boolean } = {}) {
+    // the SDK's default self-trade behaviour cuts the owner's own resting orders; an agent's order must abort
+    const ix = await context.marketOrderWith(o.of ?? actor, "SOL", o.side ?? Side.Bid, orderSizeBaseUnits(o.units ?? 1), o.limit ?? 151, { signer: m, reduceOnly: o.reduceOnly, selfTradeBehavior: o.selfTradeBehavior ?? SelfTradeBehavior.Abort, cancelExisting: o.cancelExisting ?? false });
     const wrapped = {
       programAddress: w.program,
       accounts: [{ address: agent.address, role: AccountRole.READONLY_SIGNER, signer: agent }, { address: m, role: AccountRole.WRITABLE }, { address: w.venue, role: AccountRole.READONLY }, { address: w.venue, role: AccountRole.READONLY },
@@ -156,4 +157,20 @@ test("revoking, or taking the delegation away at the venue, ends the agent; the 
   assert.notEqual(gone, "");
   assert.doesNotMatch(gone, x.code(Refused.Revoked));
   assert.ok((await x.context.position(x.actor, "SOL")).baseLots >= held);
+});
+
+test("the agent cannot cut or cancel the owner's own resting orders", async () => {
+  const x = await world();
+  const m = await x.mandate({ id: 1 });
+  // the owner rests an ask at the price the agent will buy at
+  await x.context.trySendAs([await x.context.postOnlyOrder(x.actor, "SOL", Side.Ask, 1, 151)], x.actor.seed);
+  // a buy that would trade against it, told to decrement or cancel the resting order instead of aborting
+  for (const behavior of [SelfTradeBehavior.DecrementTake, SelfTradeBehavior.CancelProvide]) {
+    const r = await x.send(x.agent, [(await x.order(m, { limit: 152, selfTradeBehavior: behavior })).wrapped]);
+    assert.match(r, x.code(Refused.NotAnOrder));
+  }
+  // and one that asks the venue to cancel the owner's resting orders when the margin check fails
+  assert.match(await x.send(x.agent, [(await x.order(m, { cancelExisting: true })).wrapped]), x.code(Refused.NotAnOrder));
+  // the same order with the venue told to abort on a self-trade is a shape the mandate accepts
+  assert.doesNotMatch(await x.send(x.agent, [(await x.order(m, { limit: 152 })).wrapped]), x.code(Refused.NotAnOrder));
 });

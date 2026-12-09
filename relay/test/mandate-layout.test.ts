@@ -25,8 +25,10 @@ test("the order tag, kind, side and the reduce-only flag sit where the program r
     assert.equal(data[9], side === "buy" ? 0 : 1);
     assert.equal(data[10], 1); // a limit price
     assert.equal(data[27], 0); // no quote size
-    assert.equal(data[46], 0); // no match limit
+    assert.equal(data[44], 0); // abort on a self-trade
+    assert.equal(data[45], 0); // no match limit
     assert.equal(data[62], 0); // no last valid slot
     assert.equal(data[63], reduceOnly ? 0x80 : 0);
+    assert.equal(data[64], 0); // do not cancel existing orders
   }
 });

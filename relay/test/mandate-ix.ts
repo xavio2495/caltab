@@ -32,7 +32,7 @@ export const packet = (lots: number, flags: number, sell = false, silent = false
 // A market order of `lots` at the venue's posted price; `sell` picks the side.
 export function executeInstruction(w: Where, agent: KeyPairSigner, mandate: Address, market: Address, trader: Address, o: { lots: number; feed?: Address; traderAccount?: Address; sell?: boolean; market?: Address; signer?: KeyPairSigner; venue?: Address; trader?: Address; data?: Buffer }): Instruction {
   const signer = o.signer ?? agent;
-  const data = o.data ?? Buffer.concat([PLACE, Buffer.from([2, o.sell ? 1 : 0, 1]), u64(o.sell ? 1 : 1_000_000), u64(o.lots), Buffer.from([0]), u64(0)]);
+  const data = o.data ?? packet(o.lots, 0, o.sell);
   const dummy = (i: number) => ({ address: address(["11111111111111111111111111111111", "SysvarC1ock11111111111111111111111111111111", "SysvarRent111111111111111111111111111111111", "", "Sysvar1nstructions1111111111111111111111111", "SysvarRecentB1ockHashes11111111111111111111", "SysvarS1otHashes111111111111111111111111111", "Stake11111111111111111111111111111111111111", "", "Vote111111111111111111111111111111111111111"][i] || mandate), role: AccountRole.READONLY });
   const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) =>
     i === 3 ? { address: o.trader ?? mandate, role: AccountRole.WRITABLE } : i === 4 ? { address: o.traderAccount ?? trader, role: AccountRole.WRITABLE } : i === 8 ? { address: o.market ?? market, role: AccountRole.WRITABLE } : dummy(i),

@@ -218,6 +218,21 @@ test("reduce-only: the order must carry the venue's flag, in the one packet shap
   await send([execute(free, { lots: 1, data: packet(1, 0) })]); // not asked for, not required
 });
 
+test("nothing rides along in the order: no self-trade cut, no cancel-existing, no stop bits, and a zero fill is not an order", async () => {
+  const m = await create();
+  const with_ = (at: number, value: number) => {
+    const data = Buffer.from(packet(1, 0));
+    data[at] = value;
+    return execute(m, { lots: 1, data });
+  };
+  for (const [at, value] of [[44, 1], [44, 2], [64, 1], [63, 0x10], [63, 0x20], [63, 0x40], [45, 1], [62, 1]]) await refused(send([with_(at, value)]), Refused.NotAnOrder);
+  await send([execute(m, { lots: 1 })]);
+  await price(0); // a venue price of nothing: the order succeeds and fills nothing
+  await refused(send([execute(m, { lots: 1 })]), Refused.NoFill);
+  await price(100);
+  assert.deepEqual(await spent(m), [100n, 100n]);
+});
+
 test("the average fill price must sit inside the owner's band, for buys and sells", async () => {
   const m = await create({ band: [90, 110], order: 100_000, day: 100_000, total: 100_000 });
   await price(100);
