@@ -10,9 +10,7 @@ import {
   createSolanaRpc,
   createTransactionMessage,
   generateKeyPairSigner,
-  getAddressEncoder,
   getBase64EncodedWireTransaction,
-  getProgramDerivedAddress,
   getSignatureFromTransaction,
   lamports,
   pipe,
@@ -23,15 +21,13 @@ import {
   type Instruction,
   type KeyPairSigner,
 } from "@solana/kit";
-import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import { getTransferSolInstruction, SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import { createInstruction, executeInstruction, mandateAddress, packet, PLACE, Refused, u64 } from "./mandate-ix.ts";
 import { createMarketInstructions, MARKET_SIZE, setPriceInstruction } from "../src/testvenue.ts";
 
 const rpc = createSolanaRpc(process.env.RPC_URL!);
 const VENUE = address(process.env.VENUE_ID!);
 const PROGRAM = address(process.env.MANDATE_ID!);
-const PLACE = Buffer.from([0x5a, 0x76, 0xc0, 0xfc, 0xc0, 0x63, 0x27, 0x91]);
-const enc = getAddressEncoder();
-const Refused = { Terms: 1, Signer: 2, NotThisMandate: 3, Expired: 4, Revoked: 5, Market: 6, Side: 7, NotAnOrder: 8, NoFill: 9, OverOrder: 10, OverDay: 11, OverTotal: 12, NotTheVenue: 13 };
 
 let owner: KeyPairSigner; // owns the mandates and is the venue market's authority
 let agent: KeyPairSigner;
@@ -72,39 +68,16 @@ const text = (e: any) => `${e.message} ${e.cause?.message} ${JSON.stringify(e.co
 const refused = (p: Promise<unknown>, code: number) => assert.rejects(p, (e: any) => new RegExp(`custom program error: 0x${code.toString(16)}\\b|"code":${code}\\b`).test(text(e)));
 
 const chainTime = async () => Number(await rpc.getBlockTime(await rpc.getSlot({ commitment: "confirmed" }).send()).send());
-const u64 = (n: bigint | number) => Buffer.from(new BigUint64Array([BigInt(n)]).buffer);
 
-type Terms = { id?: number; order?: bigint | number; day?: bigint | number; total?: bigint | number; expires?: number; sides?: number; markets?: Address[]; agent?: Address };
-async function mandateAddress(who: Address, id: number, forAgent = agent.address) {
-  return (await getProgramDerivedAddress({ programAddress: PROGRAM, seeds: ["mandate", enc.encode(who), enc.encode(forAgent), u64(id)] }))[0];
-}
-async function create(t: Terms = {}, signer: KeyPairSigner = owner) {
+type Made = { id?: number; order?: bigint | number; day?: bigint | number; total?: bigint | number; expires?: number; sides?: number; reduce?: number; markets?: Address[]; agent?: Address; band?: [bigint | number, bigint | number] };
+const where = { program: PROGRAM, venue: VENUE };
+async function create(t: Made = {}, signer: KeyPairSigner = owner) {
   const id = t.id ?? ++ids;
-  const mandate = await mandateAddress(signer.address, id, t.agent);
-  const markets = t.markets ?? [market.address];
-  const data = Buffer.concat([
-    Buffer.from([0]), u64(id), Buffer.from(enc.encode(t.agent ?? agent.address)), Buffer.from(enc.encode(VENUE)),
-    u64(t.order ?? 1500), u64(t.day ?? 2500), u64(t.total ?? 3500), Buffer.from(new BigInt64Array([BigInt(t.expires ?? (await chainTime()) + 3600)]).buffer),
-    Buffer.from([t.sides ?? 3]), ...markets.map((m) => Buffer.from(enc.encode(m))),
-  ]);
-  await send([{ programAddress: PROGRAM, accounts: [{ address: signer.address, role: AccountRole.WRITABLE_SIGNER, signer }, { address: mandate, role: AccountRole.WRITABLE }, { address: SYSTEM_PROGRAM_ADDRESS, role: AccountRole.READONLY }], data }], signer);
-  return mandate;
+  const forAgent = t.agent ?? agent.address;
+  await send([await createInstruction(where, signer, { ...t, id, agent: forAgent, expires: t.expires ?? (await chainTime()) + 3600, markets: t.markets ?? [market.address] })], signer);
+  return mandateAddress(where, signer.address, forAgent, id);
 }
-
-// A market order of `lots` at the venue's posted price; `sell` picks the side.
-function execute(mandate: Address, o: { lots: number; sell?: boolean; market?: Address; signer?: KeyPairSigner; venue?: Address; trader?: Address; data?: Buffer }): Instruction {
-  const signer = o.signer ?? agent;
-  const data = o.data ?? Buffer.concat([PLACE, Buffer.from([2, o.sell ? 1 : 0, 1]), u64(o.sell ? 1 : 1_000_000), u64(o.lots), Buffer.from([0]), u64(0)]);
-  const dummy = (i: number) => ({ address: address(["11111111111111111111111111111111", "SysvarC1ock11111111111111111111111111111111", "SysvarRent111111111111111111111111111111111", "", "Sysvar1nstructions1111111111111111111111111", "SysvarRecentB1ockHashes11111111111111111111", "SysvarS1otHashes111111111111111111111111111", "Stake11111111111111111111111111111111111111", "", "Vote111111111111111111111111111111111111111"][i] || mandate), role: AccountRole.READONLY });
-  const order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) =>
-    i === 3 ? { address: o.trader ?? mandate, role: AccountRole.WRITABLE } : i === 8 ? { address: o.market ?? market.address, role: AccountRole.WRITABLE } : dummy(i),
-  );
-  return {
-    programAddress: PROGRAM,
-    accounts: [{ address: signer.address, role: AccountRole.READONLY_SIGNER, signer }, { address: mandate, role: AccountRole.WRITABLE }, { address: o.venue ?? VENUE, role: AccountRole.READONLY }, ...order],
-    data: Buffer.concat([Buffer.from([1]), data]),
-  } as Instruction;
-}
+const execute = (mandate: Address, o: Parameters<typeof executeInstruction>[4]) => executeInstruction(where, agent, mandate, market.address, o);
 
 async function read(mandate: Address) {
   const info = await rpc.getAccountInfo(mandate, { encoding: "base64", commitment: "confirmed" }).send();
@@ -115,6 +88,10 @@ async function read(mandate: Address) {
 
 const price = (ticks: number) => send([setPriceInstruction(VENUE, owner, market.address, BigInt(ticks))], owner);
 const spent = async (m: Address) => (({ spentDay, spentTotal }) => [spentDay, spentTotal])((await read(m))!);
+const ownerCall = (m: Address, who: KeyPairSigner, inner: Instruction): Instruction => {
+  const [, , venue, ...order] = inner.accounts!;
+  return { programAddress: PROGRAM, accounts: [{ address: who.address, role: AccountRole.READONLY_SIGNER, signer: who }, { address: m, role: AccountRole.WRITABLE }, venue, ...order], data: Buffer.concat([Buffer.from([4]), Buffer.from(inner.data!.subarray(1))]) } as Instruction;
+};
 const revoke = (m: Address, who: KeyPairSigner = owner) => send([{ programAddress: PROGRAM, accounts: [{ address: who.address, role: AccountRole.READONLY_SIGNER, signer: who }, { address: m, role: AccountRole.WRITABLE }], data: Buffer.from([2]) }], who);
 const withdraw = (m: Address, who: KeyPairSigner = owner) => send([{ programAddress: PROGRAM, accounts: [{ address: who.address, role: AccountRole.WRITABLE_SIGNER, signer: who }, { address: m, role: AccountRole.WRITABLE }], data: Buffer.from([3]) }], who);
 
@@ -210,16 +187,67 @@ test("another account in the mandate's place, and another owner's mandate, are r
   await send([execute(mine, { lots: 1 })]);
 });
 
-test("withdraw is the owner's alone and ends the mandate", async () => {
+test("withdraw gives back only what is above rent, and only to the owner", async () => {
   const m = await create();
-  const before = (await read(m))!;
+  await refused(withdraw(m), Refused.Empty); // nothing above rent yet
+  await send([getTransferSolInstruction({ source: owner, destination: m, amount: 700_000n as never })], owner);
+  const held = (await read(m))!.lamports;
   await refused(withdraw(m, agent), Refused.Signer);
-  assert.equal((await read(m))!.lamports, before.lamports);
-  const owned = (await rpc.getBalance(owner.address, { commitment: "confirmed" }).send()).value;
+  assert.equal((await read(m))!.lamports, held);
+  await revoke(m); // revoked or not, the owner takes back what is above rent
   await withdraw(m);
-  assert.equal(await read(m), null);
-  assert((await rpc.getBalance(owner.address, { commitment: "confirmed" }).send()).value > owned); // the rent came back, less one fee
-  await assert.rejects(send([execute(m, { lots: 1 })]));
+  assert.equal((await read(m))!.lamports, held - 700_000n);
+  assert.equal((await read(m))!.live, 1); // the account stays, so the venue trader stays signable
+  await refused(send([execute(m, { lots: 1 })]), Refused.Revoked);
+});
+
+test("the owner can still act on the venue after revoking, and nobody else can", async () => {
+  const m = await create();
+  await revoke(m);
+  await refused(send([execute(m, { lots: 1 })]), Refused.Revoked);
+  const call = (who: KeyPairSigner, mandate = m) => ownerCall(mandate, who, execute(mandate, { lots: 3 }));
+  await send([call(owner)], owner); // closes or deposits, here an order, through the mandate
+  assert.deepEqual(await spent(m), [0n, 0n]); // not an agent order, so no counter moves
+  await refused(send([call(agent)], agent), Refused.Signer);
+  const wrong = await ownerCall(m, owner, execute(m, { lots: 3, venue: SYSTEM_PROGRAM_ADDRESS }));
+  await refused(send([wrong], owner), Refused.NotTheVenue);
+});
+
+test("reduce-only: the order must carry the venue's flag, in the one packet shape where it can be read", async () => {
+  const m = await create({ reduce: 1 });
+  await send([execute(m, { lots: 1, data: packet(1, 0x80) })]);
+  await refused(send([execute(m, { lots: 1, data: packet(1, 0) })]), Refused.NotAnOrder);
+  await refused(send([execute(m, { lots: 1, data: packet(1, 0x7f) })]), Refused.NotAnOrder); // other flags are not it
+  const shifted = Buffer.concat([packet(1, 0x80)]);
+  shifted[27] = 1; // a quote size moves everything after it
+  await refused(send([execute(m, { lots: 1, data: shifted })]), Refused.NotAnOrder);
+  await refused(send([execute(m, { lots: 1, data: packet(1, 0x80).subarray(0, 36) })]), Refused.NotAnOrder);
+  const free = await create();
+  await send([execute(free, { lots: 1, data: packet(1, 0) })]); // not asked for, not required
+});
+
+test("the average fill price must sit inside the owner's band, for buys and sells", async () => {
+  const m = await create({ band: [90, 110], order: 100_000, day: 100_000, total: 100_000 });
+  await price(100);
+  await send([execute(m, { lots: 10 })]);
+  await send([execute(m, { lots: 10, sell: true })]);
+  for (const ticks of [1, 89, 111, 150]) {
+    await price(ticks); // a big size for almost no quote is the attack this stops
+    await refused(send([execute(m, { lots: 1000 })]), Refused.Price);
+    await refused(send([execute(m, { lots: 1000, sell: true })]), Refused.Price);
+  }
+  await price(100);
+  assert.deepEqual(await spent(m), [2000n, 2000n]);
+  await refused(create({ band: [0, 10] }), Refused.Terms);
+  await refused(create({ band: [20, 10] }), Refused.Terms);
+});
+
+test("a venue that answers nothing is not a fill, even after an earlier fill left an answer", async () => {
+  const m = await create();
+  await refused(send([execute(m, { lots: 1, data: packet(1, 0, false, true) })]), Refused.NoFill);
+  // the same transaction, with a genuine fill before it: that answer must not be read for this order
+  await refused(send([execute(m, { lots: 1 }), execute(m, { lots: 1, data: packet(1, 0, false, true) })]), Refused.NoFill);
+  assert.deepEqual(await spent(m), [0n, 0n]);
 });
 
 test("terms that make no sense are not created", async () => {
@@ -232,7 +260,7 @@ test("terms that make no sense are not created", async () => {
   await refused(create({ markets: Array(9).fill(market.address) }), Refused.Terms);
   await refused(create({ order: 0 }), Refused.Terms);
   const m = await create({ id: 77 });
-  await assert.rejects(create({ id: 77 })); // the same mandate twice
+  await assert.rejects(create({ id: 77 }), (e: any) => /already in use|already initialized|custom program error: 0x3\b/i.test(text(e))); // the same mandate twice
   assert.equal((await read(m))!.live, 1);
 });
 
@@ -263,7 +291,7 @@ test("random orders never take the counters past the caps, and every count match
       await attempt;
       day += value;
       total += value;
-    } else await assert.rejects(attempt);
+    } else await assert.rejects(attempt, (e: any) => /custom program error: 0x(a|b|c)\b/.test(text(e)));
     assert.deepEqual(await spent(m), [BigInt(day), BigInt(total)]);
     assert(day <= caps.day && total <= caps.total);
   }

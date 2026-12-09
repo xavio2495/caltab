@@ -66,6 +66,10 @@ fn process(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> Progra
         _ => return Err(bad),
     };
     let minimum = u64::from_le_bytes(rest.get(at..at + 8).and_then(|b| b.try_into().ok()).ok_or(ProgramError::InvalidInstructionData)?);
+    // test hook: a minimum fill of u64::MAX succeeds and leaves no return data, as a venue that answers nothing would
+    if minimum == u64::MAX {
+        return Ok(());
+    }
     let crosses = price != 0 && if sell { price >= limit } else { price <= limit };
     if lots == 0 || (!crosses && minimum > 0) {
         msg!("caltab-nofill price={} limit={}", price, limit);

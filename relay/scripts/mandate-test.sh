@@ -20,3 +20,5 @@ VALIDATOR=$!
 trap 'kill $VALIDATOR 2>/dev/null; wait $VALIDATOR 2>/dev/null; rm -rf "$LEDGER" "$LEDGER.log"' EXIT
 
 RPC_URL=http://127.0.0.1:18899 timeout 240 node --dns-result-order=ipv4first --test-force-exit --test test/mandate.e2e.ts
+# the day boundary needs a clock that can be moved: no validator, an in-process VM
+MANDATE_SO="$PWD/../mandate/target/deploy/caltab_mandate.so" VENUE_SO="$PWD/testvenue/target/deploy/caltab_test_venue.so" node --dns-result-order=ipv4first --test-force-exit --test test/mandate-day.e2e.ts

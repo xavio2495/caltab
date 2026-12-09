@@ -297,3 +297,20 @@ test("an order for any other program than the pool's venue is refused", async ()
   assert.ok(!r.ok);
   assert.match(r.why, /0x5/);
 });
+
+test("Phoenix's answer to an order: quote in and base out at 16 and 40 for a buy, base in and quote out at 24 and 32 for a sell", async () => {
+  // the duty and mandate programs read these offsets; measured on Phoenix's own programs, 1 SOL at about 150
+  const w = await world();
+  const answer = async (extra: object, limit: string) => {
+    const result: any = w.vm.sendTransaction(await w.sign(w.user, [w.order("1", limit, extra)], [w.user]));
+    assert.notEqual(typeof result.err, "function", "the order failed");
+    w.vm.expireBlockhash();
+    const data = Buffer.from(result.returnData().data());
+    assert.equal(data.length, 64);
+    return [0, 8, 16, 24, 32, 40, 48, 56].map((o) => data.readBigUInt64LE(o));
+  };
+  const buy = await answer({}, "151");
+  assert.deepEqual([buy[2] > 0n, buy[3], buy[4], buy[5]], [true, 0n, 0n, 100n]);
+  const sell = await answer({ side: Side.Ask }, "100");
+  assert.deepEqual([sell[2], sell[3], sell[4] > 0n, sell[5]], [0n, 100n, true, 0n]);
+});

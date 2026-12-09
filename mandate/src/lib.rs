@@ -1,10 +1,16 @@
 //! Agent mandates. An owner signs a mandate on chain: one agent key may place orders on one pinned
 //! venue, in named markets and sides, until an expiry, capped per order, per day and in total by what
 //! the venue reports as FILLED. The mandate's own address is the trader the venue sees, so the agent
-//! cannot trade any other way, and nothing here moves value out except `withdraw` to the owner.
+//! cannot trade any other way. The owner alone can have the mandate sign any instruction for the pinned
+//! venue (`owner_call`: deposit, withdraw, close a position), even after revoking, and `withdraw` returns
+//! only the lamports above rent, so the mandate's address stays usable as the venue trader.
+//!
+//! Each market also carries a price band, in the venue's quote lots per base lot. The average price of
+//! what filled must sit inside it, so no order can trade a large size for almost no quote, and the caps
+//! on quote bound the size too.
 //!
 //! What it cannot do: bound loss. Caps bound traded value; the loss bound is whatever the venue holds
-//! for the mandate's trader account. Reduce-only, the price band and sub-mandates are not in this version.
+//! for the mandate's trader account. The price band and sub-mandates are not in this version.
 
 use solana_program::{
     account_info::AccountInfo, clock::Clock, entrypoint, entrypoint::ProgramResult, instruction::{AccountMeta, Instruction},
@@ -14,7 +20,8 @@ use solana_program::{
 
 entrypoint!(process);
 
-const LEN: usize = 421;
+const RECORD: usize = 48; // market, lowest and highest average price
+const LEN: usize = 166 + MAX_MARKETS * RECORD;
 const MAX_MARKETS: usize = 8;
 // the venue's place-market-order instruction: the only thing an agent may send
 const PLACE_MARKET_ORDER: [u8; 8] = [0x5a, 0x76, 0xc0, 0xfc, 0xc0, 0x63, 0x27, 0x91];
@@ -39,7 +46,8 @@ const REVOKED: usize = 161;
 const SIDES: usize = 162;
 const COUNT: usize = 163;
 const BUMP: usize = 164;
-const MARKETS: usize = 165;
+const REDUCE: usize = 165;
+const MARKETS: usize = 166;
 
 #[repr(u32)]
 enum Refused {
@@ -56,6 +64,8 @@ enum Refused {
     OverDay,
     OverTotal,
     NotTheVenue,
+    Empty,
+    Price,
 }
 impl From<Refused> for ProgramError {
     fn from(r: Refused) -> Self {
@@ -97,16 +107,16 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
         0 => {
             let [owner, mandate, system] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
             signer(owner)?;
-            if rest.len() < 105 {
+            if rest.len() < 106 {
                 return Err(ProgramError::InvalidInstructionData);
             }
             let (id, agent, venue) = (&rest[0..8], &rest[8..40], &rest[40..72]);
             let (order, day, total) = (u64_at(rest, 72), u64_at(rest, 80), u64_at(rest, 88));
             let expires = i64::from_le_bytes(rest[96..104].try_into().unwrap());
-            let (sides, markets) = (rest[104], &rest[105..]);
-            let n = markets.len() / 32;
+            let (sides, reduce, markets) = (rest[104], rest[105], &rest[106..]);
+            let n = markets.len() / RECORD;
             // an expired or empty mandate, or a cap above the one it sits inside, is a mistake
-            if rest.len() != 105 + n * 32 || n == 0 || n > MAX_MARKETS || sides == 0 || sides > 3 || order == 0 || order > day || day > total || expires <= now {
+            if rest.len() != 106 + n * RECORD || (0..n).any(|i| u64_at(markets, i * RECORD + 32) == 0 || u64_at(markets, i * RECORD + 32) > u64_at(markets, i * RECORD + 40)) || n == 0 || n > MAX_MARKETS || sides == 0 || sides > 3 || reduce > 1 || order == 0 || order > day || day > total || expires <= now {
                 return Err(Refused::Terms.into());
             }
             let (pda, bump) = Pubkey::find_program_address(&[b"mandate", owner.key.as_ref(), agent, id], program);
@@ -131,6 +141,7 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             put(&mut d, MAX_TOTAL, &total.to_le_bytes());
             put(&mut d, EXPIRES, &expires.to_le_bytes());
             d[SIDES] = sides;
+            d[REDUCE] = reduce;
             d[COUNT] = n as u8;
             d[BUMP] = bump;
             put(&mut d, MARKETS, markets);
@@ -141,7 +152,7 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             let [agent, mandate, venue, order_accounts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
             signer(agent)?;
             load(program, mandate)?;
-            let (side, market_ok) = {
+            let (side, band) = {
                 let d = mandate.try_borrow_data()?;
                 if key_at(&d, AGENT) != *agent.key {
                     return Err(Refused::Signer.into());
@@ -162,19 +173,23 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
                 if order_accounts[TRADER].key != mandate.key {
                     return Err(Refused::NotThisMandate.into());
                 }
+                // reduce-only: the venue enforces the flag, so the order must carry it, in the one packet shape
+                // where its place is fixed (a limit price, no quote size, no match limit, no last valid slot)
+                if d[REDUCE] == 1 && (rest.len() != 65 || rest[10] != 1 || rest[27] != 0 || rest[46] != 0 || rest[62] != 0 || rest[63] & 0x80 == 0) {
+                    return Err(Refused::NotAnOrder.into());
+                }
                 let market = order_accounts[MARKET].key;
-                (rest[9], (0..d[COUNT] as usize).any(|i| key_at(&d, MARKETS + 32 * i) == *market))
+                (rest[9], (0..d[COUNT] as usize).find(|&i| key_at(&d, MARKETS + RECORD * i) == *market).map(|i| (u64_at(&d, MARKETS + RECORD * i + 32), u64_at(&d, MARKETS + RECORD * i + 40))))
             };
-            if !market_ok {
-                return Err(Refused::Market.into());
-            }
+            let Some((lowest, highest)) = band else { return Err(Refused::Market.into()) };
             if mandate.try_borrow_data()?[SIDES] & (1 << side) == 0 {
                 return Err(Refused::Side.into());
             }
             // only the mandate signs for the venue; the agent's signature is not passed on
             let metas: Vec<AccountMeta> = order_accounts
                 .iter()
-                .map(|a| AccountMeta { pubkey: *a.key, is_signer: a.key == mandate.key, is_writable: a.is_writable })
+                .enumerate()
+                .map(|(i, a)| AccountMeta { pubkey: *a.key, is_signer: i == TRADER, is_writable: a.is_writable })
                 .collect();
             let mut infos = order_accounts.to_vec();
             infos.push(venue.clone());
@@ -188,10 +203,17 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             let call = Instruction { program_id: *venue.key, accounts: metas, data: rest.to_vec() };
             invoke_signed(&call, &infos, &[seeds])?;
             // the venue's matching response: order id, quote in, base in, quote out, base out, posted
-            let value = match get_return_data() {
-                Some((from, r)) if from == *venue.key && r.len() == 64 => u64_at(&r, 16).checked_add(u64_at(&r, 32)).ok_or(ProgramError::ArithmeticOverflow)?,
+            let (value, base) = match get_return_data() {
+                Some((from, r)) if from == *venue.key && r.len() == 64 => (
+                    u64_at(&r, 16).checked_add(u64_at(&r, 32)).ok_or(ProgramError::ArithmeticOverflow)?,
+                    u64_at(&r, 24).checked_add(u64_at(&r, 40)).ok_or(ProgramError::ArithmeticOverflow)?,
+                ),
                 _ => return Err(Refused::NoFill.into()),
             };
+            // the average price of what filled, whatever the order asked for
+            if (value as u128) < base as u128 * lowest as u128 || value as u128 > base as u128 * highest as u128 {
+                return Err(Refused::Price.into());
+            }
             let mut d = mandate.try_borrow_mut_data()?;
             if value > u64_at(&d, MAX_ORDER) {
                 return Err(Refused::OverOrder.into());
@@ -226,7 +248,7 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             d[REVOKED] = 1;
             Ok(())
         }
-        // withdraw: the owner takes the whole account back, and the mandate is gone
+        // withdraw: the owner takes back the lamports above rent. The account stays, so the venue trader stays signable.
         3 => {
             let [owner, mandate] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
             signer(owner)?;
@@ -234,11 +256,34 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             if key_at(&mandate.try_borrow_data()?, OWNER) != *owner.key {
                 return Err(Refused::Signer.into());
             }
-            mandate.try_borrow_mut_data()?.fill(0);
-            let held = mandate.lamports();
-            **mandate.try_borrow_mut_lamports()? = 0;
-            **owner.try_borrow_mut_lamports()? = owner.lamports().checked_add(held).ok_or(ProgramError::ArithmeticOverflow)?;
+            let extra = mandate.lamports().saturating_sub(Rent::get()?.minimum_balance(LEN));
+            if extra == 0 {
+                return Err(Refused::Empty.into());
+            }
+            **mandate.try_borrow_mut_lamports()? -= extra;
+            **owner.try_borrow_mut_lamports()? = owner.lamports().checked_add(extra).ok_or(ProgramError::ArithmeticOverflow)?;
             Ok(())
+        }
+        // owner_call: the owner has the mandate sign one instruction for the pinned venue, whatever it is,
+        // and revoked or not: this is how collateral goes in and out and a position is closed.
+        4 => {
+            let [owner, mandate, venue, venue_accounts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+            signer(owner)?;
+            load(program, mandate)?;
+            let (who, agent, id, bump) = {
+                let d = mandate.try_borrow_data()?;
+                if key_at(&d, OWNER) != *owner.key {
+                    return Err(Refused::Signer.into());
+                }
+                if key_at(&d, VENUE) != *venue.key {
+                    return Err(Refused::NotTheVenue.into());
+                }
+                (key_at(&d, OWNER), key_at(&d, AGENT), <[u8; 8]>::try_from(&d[ID..ID + 8]).unwrap(), [d[BUMP]])
+            };
+            let metas: Vec<AccountMeta> = venue_accounts.iter().map(|a| AccountMeta { pubkey: *a.key, is_signer: a.key == mandate.key, is_writable: a.is_writable }).collect();
+            let mut infos = venue_accounts.to_vec();
+            infos.push(venue.clone());
+            invoke_signed(&Instruction { program_id: *venue.key, accounts: metas, data: rest.to_vec() }, &infos, &[&[b"mandate", who.as_ref(), agent.as_ref(), &id, &bump]])
         }
         _ => Err(ProgramError::InvalidInstructionData),
     }
