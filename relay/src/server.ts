@@ -75,8 +75,10 @@ export function relay(
     // the hosted worker's and MCP server's own tokens; each names the tenant it acts for
     workerToken = "",
     mcpToken = "",
-    // other tenants allowed a keeper's bond, which ties up the keeper's money
+    // other tenants allowed a keeper's bond, which ties up the keeper's money; "*" is all of them
     bondedTenants = [] as string[],
+    // the keeper's own cap, repeated here only so it can be shown
+    maxBondsPerWallet = 0,
     // where people sign in with their wallet; without it there are no sessions or user tokens
     site = "",
     // the address AI apps connect to, for the site to show
@@ -113,10 +115,37 @@ export function relay(
   const version = (base: string, raised?: number) => (raised ? `${base}.${raised}` : base);
   // every tenant's rows, for the watcher and for pages that carry a row's own key
   const rows = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null, null, home);
+  // who may bond an order: the home tenant, those named, or everyone once "*" is
+  const mayBond = (own: string) => bonded !== null && (!own || bondedTenants.includes(own) || bondedTenants.includes("*"));
+
+  // What a bonded order costs and pays, for showing before anything is signed. The keeper's pool is
+  // the authority for the fee and for how much it can still promise, so both are read from chain.
+  async function bondTerms(tenant: string) {
+    const available = mayBond(tenant === home ? "" : tenant);
+    if (!bonded || !rpc || !available) return { available: false };
+    const pool = await rpc.getAccountInfo(await poolAddress(bonded.program as Address, bonded.keeper as Address, bonded.venue as Address), { encoding: "base64", commitment: "confirmed" }).send();
+    if (!pool.value) return { available: false };
+    const data = getBase64Encoder().encode(pool.value.data[0]) as Uint8Array;
+    const { fee, maxReserved, reserved } = readPool(data);
+    const rent = await rpc.getMinimumBalanceForRentExemption(BigInt(data.length)).send();
+    const payable = pool.value.lamports - rent < maxReserved ? pool.value.lamports - rent : maxReserved;
+    const free = payable > reserved ? payable - reserved : 0n;
+    return {
+      available: free >= BigInt(bonded.payout),
+      keeper: bonded.keeper,
+      payoutLamports: bonded.payout,
+      feeLamports: String(fee),
+      // how many more such bonds the pool could promise right now
+      room: Number(free / BigInt(bonded.payout)),
+      maxPerWallet: maxBondsPerWallet || null,
+      minWindowSeconds: 300,
+    };
+  }
+
   // Made for each request and not kept: a URL can name any tenant.
   function of(tenant: string) {
     const own = tenant === home ? "" : tenant;
-    const mine = rowStore(store, linkSecret, publicUrl, bandPct, bonded !== null && (!own || bondedTenants.includes(own)), tenant, home, own !== "" && site !== "");
+    const mine = rowStore(store, linkSecret, publicUrl, bandPct, mayBond(own), tenant, home, own !== "" && site !== "");
     // a tenant's AI has the same limits as the owner's, and drafts only for the tenant's own wallet
     const kept = settings.read(tenant);
     const theirs = tenant === home ? agent : { token: "", maxNotionalUsd: agent?.maxNotionalUsd, draftsPerDay: agent?.draftsPerDay, markets: agent?.markets, wallet: tenant };
@@ -568,6 +597,7 @@ export function relay(
     if (url.pathname === "/v1/settings") return settings.prefs(tenant);
     if (url.pathname === "/v1/hedges") return { hedges: hedges.list() };
     if (url.pathname === "/v1/overview") return overview(tenant);
+    if (url.pathname === "/v1/bond") return bondTerms(tenant);
     if (url.pathname === "/v1/receipts") return receipts(tenant);
     if (url.pathname === "/v1/export") return exported(tenant, url);
     if (url.pathname === "/v1/feed") return feedState(tenant);
@@ -874,6 +904,7 @@ if (import.meta.main) {
     workerToken: process.env.WORKER_SERVICE_TOKEN || "",
     mcpToken: process.env.MCP_SERVICE_TOKEN || "",
     bondedTenants: process.env.BONDED_TENANTS?.split(",").filter(Boolean) ?? [],
+    maxBondsPerWallet: Number(process.env.KEEPER_MAX_PER_WALLET || 0),
     publicUrl: process.env.PUBLIC_URL || `http://localhost:${port}`,
     bandPct: Number(process.env.ROW_BAND_PCT || 2),
   });
