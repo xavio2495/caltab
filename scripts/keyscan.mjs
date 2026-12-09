@@ -1,5 +1,7 @@
-// Fails if any file holds something that could move funds: a Solana secret key (base58 or a
-// 64-number keypair array), a BIP39 seed phrase, or a PEM / service-account private key.
+// Fails if any file holds something that could move funds: a Solana secret key (base58, hex, base64
+// or a list of 64 numbers), a BIP39 seed phrase, or a PEM / service-account private key.
+// Out of its reach: byte arrays written as 0x.., line-wrapped base64, base64 right after a "/", and a
+// bare 32-byte seed, which looks like any other 32 bytes.
 // Usage: node scripts/keyscan.mjs [paths...]  (default: every file git tracks)
 // Needs the BIP39 word list: npm install --no-save --prefix scripts @scure/bip39
 import { execFileSync } from "node:child_process";
@@ -34,12 +36,19 @@ export function findings(text) {
   const out = [];
   for (const m of text.matchAll(/[1-9A-HJ-NP-Za-km-z]{86,90}/g))
     if (isKeypair(base58Bytes(m[0]))) out.push("base58 secret key");
-  for (const m of text.matchAll(/\[\s*(\d{1,3}\s*,\s*){63}\d{1,3}\s*\]/g)) {
+  for (const m of text.matchAll(/(?<![0-9a-f])[0-9a-f]{128}(?![0-9a-f])/gi))
+    if (isKeypair(Buffer.from(m[0], "hex"))) out.push("hex secret key");
+  // 64 bytes in base64 or base64url, padded or not
+  for (const m of text.matchAll(/(?<![\w+/-])[\w+/-]{86}(?:==)?(?![\w+/=-])/g))
+    if (isKeypair(Buffer.from(m[0], "base64"))) out.push("base64 secret key");
+  // with or without brackets
+  for (const m of text.matchAll(/(?<![\d,])(\d{1,3}\s*,\s*){63}\d{1,3}(?![\d,])/g)) {
     const bytes = m[0].match(/\d+/g).map(Number);
     if (bytes.every((d) => d < 256) && isKeypair(Buffer.from(bytes))) out.push("keypair byte array");
   }
-  for (const m of text.matchAll(/\b[a-z]{3,8}(?:[\s,]+[a-z]{3,8}){11,23}\b/g)) {
-    const run = m[0].split(/[\s,]+/);
+  // words may be quoted, numbered, hyphenated, or set out as a list or a table
+  for (const m of text.matchAll(/\b[a-z]{3,8}(?:[\s,"'`.):;|#*{}\[\]\d-]+[a-z]{3,8}){11,}\b/gi)) {
+    const run = m[0].toLowerCase().split(/[\s,"'`.):;|#*{}\[\]\d-]+/);
     let streak = 0;
     for (const w of run) if ((streak = words.has(w) ? streak + 1 : 0) >= 12) { out.push("BIP39 seed phrase"); break; }
   }
