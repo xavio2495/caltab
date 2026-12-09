@@ -16,7 +16,7 @@ export const LAYOUT = {
   place: "Drivers!P2:P51",
   orders: "Orders!A2:J101",
   orderIds: "Orders!A2:A101",
-  orderStatus: "Orders!A2:T101",
+  orderStatus: "Orders!A2:U101",
   orderLines: "Orders!T2:T101",
   recurring: "Recurring!A2:O51",
   recurringIds: "Recurring!A2:A51",
@@ -52,7 +52,7 @@ export const LAYOUT = {
 export const GRID = { rowCount: 1000, columnCount: 50 };
 
 /** Raise this to have sheets set up again: new tabs and styling are applied, typed cells stay. */
-export const VERSION = 12;
+export const VERSION = 14;
 
 export const TABS = ["Settings", "Drivers", "Orders", "Audit", "Risk", "_caltab", "Recurring", "Odds", "Intents", "Watches", "Alerts", "Dashboard", "ModelCells", "Policy"];
 
@@ -126,7 +126,7 @@ const perDollar = `${driver("H")}/${driver("I")}`;
 export const CONTENT: [string, (string | number | boolean)[][]][] = [
   ["Settings!A1:B7", [["Wallets (public keys, comma separated; orders use the first)", ""], ["Run sensitivities", false], ["Positions: testnet or mainnet, read only (blank: testnet)", ""], ["Orders network", "Testnet"], ["Share model values with my AI: yes or no (blank: the dashboard's choice, else no)", ""], ["Load a ready model into ModelCells", ""], ["Private calendar: yes hides size and price in Caltab's events from now on (titles you write stay yours; finished orders are not rewritten)", ""]]],
   ["Drivers!A1:P1", [["name", "driver cell", "kind (binary/continuous)", "bump", "target cell", "market (YES price if binary)", "hedge line cell (or none)", "swing", "driver move", "model hash", "units (+ buy, - sell)", "notional USD", "average fill", "residual swing", "status", "place hedge"]]],
-  ["Orders!A1:T1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned/tap)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit", "recurring line"]]],
+  ["Orders!A1:U1", [["id", "market", "side (buy/sell)", "units", "limit", "not before (UTC)", "not after (UTC)", "mode (sign/presigned/tap)", "reduce only", "cap units", "status", "message", "review and sign", "fill price", "fill units", "fee", "transaction", "filled at (UTC)", "past fill rate % for this limit", "recurring line", "price guard (yes: presigned or tap; SOL, BTC, ETH)"]]],
   ["Recurring!A1:O1", [["line id", "market", "action (reduce/buy/sell/target)", "amount (reduce %, units, $ to buy or sell, or target position)", "every (daily, mon..sun)", "time (UTC)", "window minutes", "create minutes before", "limit % past the mark (max 2)", "mode (sign/presigned)", "cap units", "on", "last period (UTC)", "last order id", "status"]]],
   ["Odds!A1:F1", [["market id (PREDICT address or Jupiter marketId)", "status", "yes", "no", "question", "read at (UTC)"]]],
   ["Intents!A1:E1", [["say it, e.g. buy 0.5 SOL at 59 between 14:00 and 14:30 UTC", "what was understood", "status", "create", "order id"]]],

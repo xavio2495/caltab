@@ -43,7 +43,7 @@ const SCHEMA: Record<string, Record<string, object>> = {
   Audit: { ...NAME, Verdict: words, Tx: { url: {} }, Memo: words },
   Recurring: {
     ...NAME, Market: words, Action: options("reduce", "buy", "sell", "target"), Amount: words, Every: options("daily", "mon", "tue", "wed", "thu", "fri", "sat", "sun"), "Time UTC": words,
-    "Window minutes": num, "Create minutes before": num, "Limit %": num, Mode: options("sign", "presigned"), "Cap units": num, On: { checkbox: {} }, Status: words, Mark: words,
+    "Window minutes": num, "Create minutes before": num, "Limit %": num, Mode: options("sign", "presigned"), "Cap units": num, On: { checkbox: {} }, Guard: { checkbox: {} }, Status: words, Mark: words,
   },
   Watches: {
     ...NAME, Market: words, Condition: options("price_above", "price_below", "funding_above", "funding_below", "liq_below", "pm_yes_above", "pm_yes_below", "time"),
@@ -261,6 +261,8 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
           id, market: String(get("Market") ?? ""), action: String(get("Action") ?? ""), amount: amount.startsWith("$") || !amount ? amount : Number(amount), every: String(get("Every") ?? ""),
           time: String(get("Time UTC") ?? ""), window: get("Window minutes") as number, before: get("Create minutes before") as number, limitPct: get("Limit %") as number,
           mode: String(get("Mode") ?? ""), ...(typeof cap === "number" && { cap }), on: get("On") === true,
+          // not part of the owner's mark: it only ever makes an order stricter, and old pages stay valid
+          ...(get("Guard") === true && { guard: true }),
         };
       });
     },
