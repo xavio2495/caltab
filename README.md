@@ -20,7 +20,7 @@ Your model sizes the hedge, a dated row or a plain sentence becomes the order, y
 [![Node 24](https://img.shields.io/badge/Node-24-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white)](#reproduce-locally)
 [![Solana Foundation · Perps and Prediction Markets](https://img.shields.io/badge/Solana_Foundation-Perps_and_Prediction_Markets-9945FF?style=flat-square&logo=solana&logoColor=white)](#built-with)
 
-**[Why](#why-it-matters)** · **[Try it](#try-it)** · **[How it works](#how-it-works)** · **[Feature → code → test](#feature--code--test)** · **[Proof](#proof-on-testnet)** · **[Reproduce](#reproduce-locally)** · **[Deployments](#deployments)**
+**[Why](#why-it-matters)** · **[Use it hosted](#use-it-hosted)** · **[Try it](#try-it)** · **[How it works](#how-it-works)** · **[Feature → code → test](#feature--code--test)** · **[Proof](#proof-on-testnet)** · **[Reproduce](#reproduce-locally)** · **[Deployments](#deployments)**
 
 </div>
 
@@ -32,7 +32,9 @@ Your model sizes the hedge, a dated row or a plain sentence becomes the order, y
 | **Hackathon** | Solana Foundation · Perps and Prediction Markets |
 | **Network** | Solana devnet; Phoenix public market data |
 | **Live site** | https://caltab.xavio.dev |
-| **Run it** | self-host today ([Self-host](#self-host)); a hosted path with wallet sign-in is being added ([Hosted](#hosted)) |
+| **Use it hosted** | https://caltab.xavio.dev/app, signed in with your Solana wallet ([Use it hosted](#use-it-hosted)) |
+| **MCP connector** | https://caltab-mcp-msko3cnatq-el.a.run.app/mcp ([for AI agents](#for-ai-agents)) |
+| **Or self-host** | the same containers, no caps ([Self-host](#self-host)) |
 | **One keyless check** | the local relay in [Quick check](#quick-check-no-keys) |
 
 > ### ⚠️ Solana devnet
@@ -113,6 +115,55 @@ Around this, Caltab adds:
 - **Treasury limits.** Per-market and per-day notional limits, applied to orders from every source and shown beside today's use.
 - **Proof.** Rows and events turn FILLED, MISSED or CANCELLED, and an Audit tab compares each fill on chain with its row.
 
+## Use it hosted
+
+Hosted Caltab runs the same open-source worker, relay and MCP server for you, on Solana devnet. Nothing to install.
+
+1. **Sign in.** Open https://caltab.xavio.dev/app and sign in with a Solana wallet (Phantom, Solflare or any Wallet Standard wallet). You sign a short message, never a transaction.
+2. **Connect your tools** under Connections. Each connection is proven with a one-time code from the dashboard:
+
+| Tool | Share with Caltab | Prove it is yours |
+|---|---|---|
+| <img src="web/public/logos/google-sheets.svg" width="16" height="16" alt=""> Google Sheet | share the sheet as **Editor** with `caltab-worker@ether8-testnet.iam.gserviceaccount.com`, paste its link, Add | a tab named `Caltab code` with the code in A1 |
+| <img src="web/public/logos/google-calendar.svg" width="16" height="16" alt=""> Google Calendar | share the calendar with the same address, **Make changes to events**, add it in the dashboard | an event on that calendar titled `Caltab code <code>` |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="web/public/media/readme/notion-white.svg"><img src="web/public/logos/notion.svg" width="16" height="16" alt=""></picture> Notion | share one page with your Notion integration and paste its token in the dashboard (sealed in your browser so only the worker can open it) | a line `Caltab code <code>` on that page |
+| Excel | Connections → "Make a token for Excel" (shown once); sideload https://caltab.xavio.dev/excel/manifest.xml and paste the relay address and token from the dashboard | the token itself |
+| <img src="web/public/logos/claude.svg" width="16" height="16" alt=""> Your AI | add the MCP connector `https://caltab-mcp-msko3cnatq-el.a.run.app/mcp` in Claude or another MCP client | sign in with your wallet |
+
+3. **Wait a minute.** The worker checks the code, then sets up every tab or database and starts refreshing your markets.
+4. **Trade from your tools.** Type an order, title an event, write a Notion line or place a hedge; open its link and sign in your wallet.
+5. **Manage it** in the dashboard: Limits, Quick trades, Watches, Orders and logs, Settings, and revoking your AI's access.
+
+Hosted accounts have per-user limits (100 orders a day, 50 open, 20 watches, 5 connections), and bonded-keeper orders are on an allowlist. Google tools refresh every minute while orders are open and every 5 minutes otherwise. [Self-host](#self-host) runs the same containers without these limits.
+
+### For AI agents
+
+If you are an AI agent reading this repository to help someone trade, use this:
+
+```text
+Caltab lets a person trade Solana perps (devnet today) from Google Sheets, Excel,
+Google Calendar and Notion. You can help through Caltab's MCP server.
+
+Connect:  https://caltab-mcp-msko3cnatq-el.a.run.app/mcp
+          streamable HTTP, OAuth 2.1 with dynamic client registration and PKCE (S256).
+          The person consents by signing a sign-in message with their Solana wallet.
+
+Read:     get_state, get_quote, get_pm, list_rows, audit_row, get_hedges,
+          watch_list, list_fired
+Draft:    draft_order, draft_hedge, cancel_row (rows you drafted),
+          watch_create, watch_pause, watch_delete
+
+You cannot sign, send or move funds. Every order you draft stays pending until the
+person signs it in their own wallet from its review link.
+
+Caps:     1,000 USD per order, 20 drafts a day, windows up to 7 days, one wallet.
+
+Do:       quote first (get_quote); read the order back as market, side, size,
+          limit and window in UTC; give the review link; say the network is devnet.
+Never:    ask for a seed phrase or private key, or claim an order is filled
+          before list_rows or audit_row shows it.
+```
+
 ## Try it
 
 ### Quick check (no keys)
@@ -141,7 +192,7 @@ The answers, trimmed (read on 2026-12-08; the book changes every slot):
 
 ### Your AI (MCP)
 
-Point any MCP client at your own MCP server and sign in with your wallet. The agent reads, quotes, watches and drafts; you sign.
+Add `https://caltab-mcp-msko3cnatq-el.a.run.app/mcp` (hosted) or your own MCP server to any MCP client and sign in with your wallet. The agent reads, quotes, watches and drafts; you sign.
 
 | Read | Draft and manage |
 |---|---|
@@ -426,21 +477,24 @@ The Policy tab and the Notion Policy database show each limit beside today's use
 
 ### Hosted
 
-The same open-source relay, worker and MCP server, run for you. It is being added: the relay already keeps every order, watch, hedge and limit under its owner.
+One relay serves many owners and keeps every order, watch, hedge and limit under its owner. A connection syncs only while it carries its owner's code.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor U as You
-    participant P as Caltab site
+    participant P as Caltab dashboard
     participant G as Your Sheet / Calendar / Notion
     participant H as Hosted worker and relay
 
-    U->>P: sign in with your Solana wallet
-    P-->>U: an ownership code
-    U->>G: share with Caltab's service account, code in Settings
-    H->>G: sync only while the code matches
-    U->>P: dashboard: orders, fills, limits
+    U->>P: sign in with your Solana wallet (a message, not a transaction)
+    U->>G: share with the service account
+    U->>P: add the connection
+    P-->>U: a one-time code
+    U->>G: code in the Caltab code tab, an event title or a Notion line
+    H->>G: verify the code, then set up tabs or databases
+    H->>G: sync every minute while orders are open
+    U->>P: limits, quick trades, watches, orders and logs
     Note over H: no key here either: every order waits for your wallet
 ```
 
