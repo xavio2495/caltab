@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Stat, Tile } from "@/components/bento";
 import { link, Page } from "@/components/site";
+import { PROTECTED } from "@/lib/more";
 import { PROOF } from "@/lib/proof";
 import { short, tx } from "@/lib/site";
 
@@ -28,6 +29,12 @@ export default function Security() {
     >
       {HOLDS.map(({ title, line, wedge, cut }) => (
         <Tile key={title} wedge={wedge} cut={cut} className="md:col-span-2 md:pt-20">
+          <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
+          <p className="text-muted-foreground">{line}</p>
+        </Tile>
+      ))}
+      {PROTECTED.map(([title, line], i) => (
+        <Tile key={title} wedge={(["blue", "green", "purple", "red"] as const)[i]} cut={(["stripe", "corner", "arc", "mirror"] as const)[i]} className="md:col-span-3">
           <h2 className="text-xl font-semibold tracking-tight">{title}</h2>
           <p className="text-muted-foreground">{line}</p>
         </Tile>

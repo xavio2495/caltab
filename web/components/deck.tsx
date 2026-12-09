@@ -14,6 +14,7 @@ import { link } from "@/components/site";
 import { Button } from "@/components/ui/button";
 import { changeScene, quietly, stageHome } from "@/components/wall";
 import { PROOF } from "@/lib/proof";
+import { MORE } from "@/lib/more";
 import { short, tx } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
@@ -182,6 +183,11 @@ const SLIDES: { title: string; line: string; body: React.ReactNode }[] = [
     ),
   },
   { title: "On time, or the bond pays you", line: "Your tools write orders. Your wallet signs them. A bonded keeper lands them in their window.", body: <Architecture /> },
+  {
+    title: "More than the first order",
+    line: "Follow a leader, keep the calendar private, guard the price and keep receipts.",
+    body: <Points columns="sm:grid-cols-2 lg:grid-cols-4" items={MORE} />,
+  },
   {
     title: "Run on devnet, checkable by anyone",
     line: "Devnet orders use a test venue in Phoenix's order format.",

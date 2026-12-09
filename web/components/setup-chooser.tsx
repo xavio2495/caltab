@@ -53,7 +53,18 @@ export function SetupChooser() {
 
   const steps: { title: string; body: React.ReactNode }[] = [
     { title: "Sign in with your wallet", body: <><p>You sign a short message. It is not a transaction and costs nothing.</p><WalletSignIn /></> },
-    ...(connect.length ? [{ title: "Connect your tools", body: <>{connect}</> }] : []),
+    ...(connect.length
+      ? [{
+          title: "Connect your tools",
+          body: (
+            <>
+              <p>In <Link href="/app/connections" className={link}>Connections</Link>, open each tool. Its dialog gives the steps: share it with the service account, paste its id, then add the code it shows.</p>
+              {connect}
+              {(!has("calendar") || !has("notion")) && <p>Add your calendar and Notion too: each is one more place to write an order from.</p>}
+            </>
+          ),
+        }]
+      : []),
     ...(has("ai") ? [{ title: "Add the connector to your AI", body: <p>Add the address from your dashboard to Claude or another assistant that takes MCP connectors. It reads, drafts and watches. It never signs.</p> }] : []),
     { title: "Order, then sign", body: <p>Write or ask for an order, check the numbers and sign it in your wallet. Everything else is set from <Link href="/app" className={link}>one dashboard</Link>.</p> },
   ];
