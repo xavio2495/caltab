@@ -13,10 +13,16 @@ export type Row = {
   mode: "sign" | "presigned" | "tap" | "bonded";
   /** the order's own page; private to its owner */
   link: string;
+  /** where it came from, as far as the relay records it */
+  source?: string;
+  fill?: { price: number; units: number; fee: number; signature: string; time: number; url?: string } | null;
 };
+export type Market = { status: string; mark: number | null; index: number | null; fundingRatePct: number | null; fundingIntervalSeconds: number; nextFundingTime: number };
+export type Position = { market: string; size: number | null; entry: number | null; mark: number | null; unrealizedPnl: number | null; liquidationPrice: number | null };
+export type State = { asOf: number; markets: Record<string, Market>; account: { positions: Position[] } | null };
 export type Event = { at: number; kind: string; ref: string; text: string };
 export type Kind = "sheet" | "calendar" | "notion";
-export type Connection = { id: string; kind: Kind; ref: string; code: string; status: "pending" | "active" | "error"; note: string; error: string; lastTickAt: number | null };
+export type Connection = { id: string; kind: Kind; ref: string; code: string; status: "pending" | "active" | "error"; note: string; error: string; lastTickAt: number | null; checkedAt: number | null };
 export type Limits = { perDayUsd?: number; markets?: Record<string, { perOrderUsd?: number; perDayUsd?: number }> };
 export type Today = { day: string; totalUsd: number; markets: Record<string, number> };
 export type Watch = { id: string; market: string; condition: string; value: number; paused: boolean; lastFired: number | null };
@@ -36,6 +42,8 @@ export interface CaltabApi {
   /** whom the session cookie signs in */
   me(): Promise<{ wallet: string }>;
   rows(): Promise<Row[]>;
+  /** prices and funding of every market, and one wallet's positions */
+  state(wallet: string, network: Settings["positions"]): Promise<State>;
   events(): Promise<Event[]>;
   connections(): Promise<Connection[]>;
   connect(add: { kind: Kind; ref: string; tokenBox?: string }): Promise<void>;
@@ -79,6 +87,7 @@ const live: CaltabApi = {
   logout: (everywhere = false) => done("/auth/logout", "POST", { everywhere }),
   me: () => call("/me"),
   rows: async () => (await call<{ rows: Row[] }>("/rows")).rows,
+  state: (wallet, network) => call(`/state?network=${network}${wallet ? `&wallet=${encodeURIComponent(wallet)}` : ""}`),
   events: async () => (await call<{ events: Event[] }>("/events")).events,
   connections: async () => (await call<{ connections: Connection[] }>("/connections")).connections,
   connect: (add) => done("/connections", "POST", add),
@@ -106,13 +115,16 @@ const at = (hours: number) => Date.UTC(2026, 11, 8, 22) + hours * HOUR;
 function sample(): CaltabApi {
   let policy: Limits = { perDayUsd: 5000, markets: { SOL: { perOrderUsd: 500, perDayUsd: 2000 } } };
   let agent: AgentLimits = { maxNotionalUsd: 200, draftsPerDay: 10, markets: ["SOL"] };
-  const connection = (id: string, kind: Kind, ref: string, status: Connection["status"]): Connection => ({ id, kind, ref, code: "SAMPLE22", status, note: "", error: "", lastTickAt: null });
+  const connection = (id: string, kind: Kind, ref: string, status: Connection["status"]): Connection => ({ id, kind, ref, code: "SAMPLE22", status, note: "", error: "", lastTickAt: status === "active" ? Date.now() : null, checkedAt: Date.now() });
   let connections = [connection("000000000007", "sheet", "sample-risk-sheet", "active"), connection("000000000008", "calendar", "sample@calendar", "pending")];
   let tokens: Token[] = [];
   let settings: Settings = { positions: "testnet", shareModelValues: false };
   const row = (id: string, side: Row["side"], units: number, limitPrice: number, from: number, status: string, mode: Row["mode"] = "sign"): Row => ({
     id, market: "SOL", side, units, limitPrice, notBefore: at(from), notAfter: at(from + 0.5), mode, status, link: "",
   });
+  const market = (mark: number, funding: number): Market => ({ status: "active", mark, index: mark, fundingRatePct: funding, fundingIntervalSeconds: 3600, nextFundingTime: Date.now() + 1_500_000 });
+  // prices that wander a little from one refresh to the next
+  const drift = (base: number, k: number) => Math.round(base * (1 + Math.sin(Date.now() / (9000 * k)) / 200) * 100) / 100;
   const nothing: Private = { url: "", note: "A private address appears here once you sign in to the hosted service." };
   return {
     sample: true,
@@ -123,7 +135,16 @@ function sample(): CaltabApi {
     verify: async () => {},
     logout: async () => {},
     me: async () => ({ wallet: "" }),
-    rows: async () => [row("000000000001", "sell", 2, 59.5, 1, "pending"), row("000000000002", "buy", 0.1, 60.82, -2, "filled"), row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), row("000000000004", "sell", 0.5, 58, 0, "signed", "tap")],
+    rows: async () => [
+      { ...row("000000000001", "sell", 2, 59.5, 1, "pending"), source: "notion" },
+      { ...row("000000000002", "buy", 0.1, 60.82, -2, "filled"), source: "sheet", fill: { price: 60.71, units: 0.1, fee: 0.002, signature: "sample", time: at(-1.9) } },
+      { ...row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), source: "calendar" },
+      { ...row("000000000004", "sell", 0.5, 58, 0, "signed", "tap"), source: "quick" },
+    ],
+    state: async () => {
+      const [sol, btc] = [drift(60.4, 1), drift(97_250, 2)];
+      return { asOf: Date.now(), markets: { SOL: market(sol, 0.0011), BTC: market(btc, 0.0008), ETH: market(drift(3410, 3), -0.0004) }, account: { positions: [{ market: "SOL", size: 0.1, entry: 60.71, mark: sol, unrealizedPnl: (sol - 60.71) * 0.1, liquidationPrice: null }] } };
+    },
     events: async () => [
       { at: at(0), kind: "draft", ref: "000000000001", text: "Drafted from a Notion line: sell 2 SOL" },
       { at: at(-1.9), kind: "fill", ref: "000000000002", text: "Filled: buy 0.1 SOL" },

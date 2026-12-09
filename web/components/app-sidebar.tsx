@@ -2,11 +2,12 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { Activity, Bell, Gauge, LayoutDashboard, Plug, Settings, Zap } from "lucide-react";
+import { Activity, Bell, CandlestickChart, Gauge, LayoutDashboard, Plug, Settings, Zap } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 
 export const SECTIONS = [
   { id: "overview", name: "Overview", icon: LayoutDashboard },
+  { id: "markets", name: "Markets and positions", icon: CandlestickChart },
   { id: "connections", name: "Connections", icon: Plug },
   { id: "orders", name: "Orders and logs", icon: Activity },
   { id: "quick", name: "Quick trades", icon: Zap },
