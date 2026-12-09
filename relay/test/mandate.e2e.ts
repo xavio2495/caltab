@@ -21,7 +21,7 @@ import {
   type Instruction,
   type KeyPairSigner,
 } from "@solana/kit";
-import { getTransferSolInstruction, SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
+import { SYSTEM_PROGRAM_ADDRESS } from "@solana-program/system";
 import { createInstruction, executeInstruction, mandateAddress, packet, PLACE, Refused, u64 } from "./mandate-ix.ts";
 import { createMarketInstructions, MARKET_SIZE, setPriceInstruction } from "../src/testvenue.ts";
 
@@ -33,6 +33,7 @@ let owner: KeyPairSigner; // owns the mandates and is the venue market's authori
 let agent: KeyPairSigner;
 let market: KeyPairSigner;
 let other: KeyPairSigner; // a market the mandates do not list
+let account: KeyPairSigner; // stands for the owner's venue trader account
 let ids = 0;
 
 async function until<T>(what: string, probe: () => Promise<T | undefined | null | false>): Promise<T> {
@@ -74,10 +75,10 @@ const where = { program: PROGRAM, venue: VENUE };
 async function create(t: Made = {}, signer: KeyPairSigner = owner) {
   const id = t.id ?? ++ids;
   const forAgent = t.agent ?? agent.address;
-  await send([await createInstruction(where, signer, { ...t, id, agent: forAgent, expires: t.expires ?? (await chainTime()) + 3600, markets: t.markets ?? [market.address] })], signer);
+  await send([await createInstruction(where, signer, { ...t, id, agent: forAgent, trader: account.address, expires: t.expires ?? (await chainTime()) + 3600, markets: t.markets ?? [market.address] })], signer);
   return mandateAddress(where, signer.address, forAgent, id);
 }
-const execute = (mandate: Address, o: Parameters<typeof executeInstruction>[4]) => executeInstruction(where, agent, mandate, market.address, o);
+const execute = (mandate: Address, o: Parameters<typeof executeInstruction>[4]) => executeInstruction(where, agent, mandate, market.address, account.address, o);
 
 async function read(mandate: Address) {
   const info = await rpc.getAccountInfo(mandate, { encoding: "base64", commitment: "confirmed" }).send();
@@ -88,17 +89,13 @@ async function read(mandate: Address) {
 
 const price = (ticks: number) => send([setPriceInstruction(VENUE, owner, market.address, BigInt(ticks))], owner);
 const spent = async (m: Address) => (({ spentDay, spentTotal }) => [spentDay, spentTotal])((await read(m))!);
-const ownerCall = (m: Address, who: KeyPairSigner, inner: Instruction): Instruction => {
-  const [, , venue, ...order] = inner.accounts!;
-  return { programAddress: PROGRAM, accounts: [{ address: who.address, role: AccountRole.READONLY_SIGNER, signer: who }, { address: m, role: AccountRole.WRITABLE }, venue, ...order], data: Buffer.concat([Buffer.from([4]), Buffer.from(inner.data!.subarray(1))]) } as Instruction;
-};
 const revoke = (m: Address, who: KeyPairSigner = owner) => send([{ programAddress: PROGRAM, accounts: [{ address: who.address, role: AccountRole.READONLY_SIGNER, signer: who }, { address: m, role: AccountRole.WRITABLE }], data: Buffer.from([2]) }], who);
-const withdraw = (m: Address, who: KeyPairSigner = owner) => send([{ programAddress: PROGRAM, accounts: [{ address: who.address, role: AccountRole.WRITABLE_SIGNER, signer: who }, { address: m, role: AccountRole.WRITABLE }], data: Buffer.from([3]) }], who);
+const close = (m: Address, who: KeyPairSigner = owner) => send([{ programAddress: PROGRAM, accounts: [{ address: who.address, role: AccountRole.WRITABLE_SIGNER, signer: who }, { address: m, role: AccountRole.WRITABLE }], data: Buffer.from([3]) }], who);
 
 before(async () => {
   await until("validator", () => rpc.getHealth().send());
   await until("first slots", async () => (await rpc.getSlot({ commitment: "confirmed" }).send()) > 1n);
-  [owner, agent, market, other] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
+  [owner, agent, market, other, account] = await Promise.all([generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner(), generateKeyPairSigner()]);
   for (const k of [owner, agent]) {
     const sig = await rpc.requestAirdrop(k.address, lamports(2_000_000_000n), { commitment: "confirmed" }).send();
     await until("airdrop", async () => (await rpc.getSignatureStatuses([sig]).send()).value[0]?.confirmationStatus === "finalized" || (await rpc.getBalance(k.address, { commitment: "confirmed" }).send()).value > 0n);
@@ -183,34 +180,29 @@ test("another account in the mandate's place, and another owner's mandate, are r
   await until("airdrop", async () => (await rpc.getBalance(theirs.address, { commitment: "confirmed" }).send()).value > 0n);
   const foreign = await create({}, theirs);
   await refused(revoke(foreign, owner), Refused.Signer);
-  await refused(withdraw(foreign, owner), Refused.Signer);
+  await refused(close(foreign, owner), Refused.Signer);
   await send([execute(mine, { lots: 1 })]);
 });
 
-test("withdraw gives back only what is above rent, and only to the owner", async () => {
-  const m = await create();
-  await refused(withdraw(m), Refused.Empty); // nothing above rent yet
-  await send([getTransferSolInstruction({ source: owner, destination: m, amount: 700_000n as never })], owner);
-  const held = (await read(m))!.lamports;
-  await refused(withdraw(m, agent), Refused.Signer);
-  assert.equal((await read(m))!.lamports, held);
-  await revoke(m); // revoked or not, the owner takes back what is above rent
-  await withdraw(m);
-  assert.equal((await read(m))!.lamports, held - 700_000n);
-  assert.equal((await read(m))!.live, 1); // the account stays, so the venue trader stays signable
-  await refused(send([execute(m, { lots: 1 })]), Refused.Revoked);
+test("close is the owner's alone, returns the rent, and the same mandate can be made again", async () => {
+  const m = await create({ id: 500 });
+  const before = (await read(m))!;
+  await refused(close(m, agent), Refused.Signer);
+  assert.equal((await read(m))!.lamports, before.lamports);
+  const owned = (await rpc.getBalance(owner.address, { commitment: "confirmed" }).send()).value;
+  await revoke(m);
+  await close(m);
+  assert.equal(await read(m), null);
+  assert((await rpc.getBalance(owner.address, { commitment: "confirmed" }).send()).value > owned); // the rent came back, less one fee
+  await refused(send([execute(m, { lots: 1 })]), Refused.NotThisMandate);
+  await create({ id: 500 }); // nothing is left behind that blocks it
 });
 
-test("the owner can still act on the venue after revoking, and nobody else can", async () => {
+test("the agent trades only for the owner's account named in the mandate", async () => {
   const m = await create();
-  await revoke(m);
-  await refused(send([execute(m, { lots: 1 })]), Refused.Revoked);
-  const call = (who: KeyPairSigner, mandate = m) => ownerCall(mandate, who, execute(mandate, { lots: 3 }));
-  await send([call(owner)], owner); // closes or deposits, here an order, through the mandate
-  assert.deepEqual(await spent(m), [0n, 0n]); // not an agent order, so no counter moves
-  await refused(send([call(agent)], agent), Refused.Signer);
-  const wrong = await ownerCall(m, owner, execute(m, { lots: 3, venue: SYSTEM_PROGRAM_ADDRESS }));
-  await refused(send([wrong], owner), Refused.NotTheVenue);
+  await send([execute(m, { lots: 1 })]);
+  await refused(send([execute(m, { lots: 1, traderAccount: other.address })]), Refused.WrongAccount);
+  assert.deepEqual(await spent(m), [100n, 100n]);
 });
 
 test("reduce-only: the order must carry the venue's flag, in the one packet shape where it can be read", async () => {

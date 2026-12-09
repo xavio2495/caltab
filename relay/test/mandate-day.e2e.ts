@@ -27,6 +27,7 @@ async function world() {
     return typeof result.err === "function" ? `${result.err()} ${result.meta().logs().slice(-2).join(" ")}` : "";
   };
   // the venue's market account: its authority, then a price of 100 ticks
+  const account = (await generateKeyPairSigner()).address;
   const market = (await generateKeyPairSigner()).address;
   const data = Buffer.alloc(40);
   Buffer.from((await import("@solana/kit")).getAddressEncoder().encode(authority.address)).copy(data);
@@ -37,17 +38,17 @@ async function world() {
     clock.unixTimestamp = t;
     vm.setClock(clock);
   };
-  return { vm, program, venue, owner, agent, market, send, at };
+  return { vm, program, venue, owner, agent, market, account, send, at };
 }
 
 test("the day's cap resets exactly at the day boundary, not a second before", async () => {
-  const { vm, program, venue, owner, agent, market, send, at } = await world();
+  const { vm, program, venue, owner, agent, market, account, send, at } = await world();
   const w = { program, venue };
   const start = 1_800_000_000n - (1_800_000_000n % DAY) + 10n * 3600n; // ten in the morning, UTC
   at(start);
-  assert.equal(await send(owner, [await createInstruction(w, owner, { id: 1, agent: agent.address, order: 1500, day: 2500, total: 100_000, expires: Number(start + 10n * DAY), markets: [market] })]), "");
+  assert.equal(await send(owner, [await createInstruction(w, owner, { id: 1, agent: agent.address, trader: account, order: 1500, day: 2500, total: 100_000, expires: Number(start + 10n * DAY), markets: [market] })]), "");
   const m = await mandateAddress(w, owner.address, agent.address, 1);
-  const trade = (lots: number) => send(agent, [executeInstruction(w, agent, m, market, { lots })]);
+  const trade = (lots: number) => send(agent, [executeInstruction(w, agent, m, market, account, { lots })]);
   const counters = () => {
     const d = Buffer.from(vm.getAccount(m).data);
     return [d.readBigUInt64LE(137), d.readBigUInt64LE(145)];
