@@ -4,6 +4,8 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs
 import { createKeyPairSignerFromBytes } from "@solana/kit";
 
 export async function loadAgentKey(path: string) {
+  // file modes and owners are how this file is kept private, and native Windows has neither
+  if (!process.getuid) throw new Error("the agent key cannot be checked for privacy on native Windows: run the agent in WSL or Linux or macOS");
   // opened without following a link, and every check is made on the open file, so it cannot be swapped between them
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   let text: string;
@@ -12,7 +14,7 @@ export async function loadAgentKey(path: string) {
     if (!info.isFile()) throw new Error("the agent key must be a file");
     // a key other users of this machine can read is not private; the same rule ssh applies
     if (info.mode & 0o077) throw new Error(`the agent key file is readable by others: chmod 600 ${path}`);
-    if (info.uid !== process.getuid!()) throw new Error("the agent key file belongs to another user");
+    if (info.uid !== process.getuid()) throw new Error("the agent key file belongs to another user");
     text = readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
