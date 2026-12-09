@@ -362,3 +362,29 @@ test("a setting whose mark is another setup's is left out with a note, and the r
   const got = await w.surface.settings();
   assert.deepEqual([got.wallets.length, got.shareValues ?? false, got.skipped?.length], [1, false, 1]);
 });
+
+test("a setting left out falls to the safe side, whatever the dashboard prefers", async () => {
+  const w = await start();
+  const safe = notionSurface(w.call, w.sources, "me", SECRET, { positions: "mainnet", shareModelValues: true });
+  const row = (name: string) => w.rows("Settings").find((p: any) => textOf(p.properties.Name) === name);
+  for (const name of ["Wallet", "Positions", "Share model values", "Private calendar", "Follow feed"])
+    w.edit(row(name), { Value: { rich_text: [{ plain_text: name === "Wallet" ? "THIEF" : name === "Positions" ? "mainnet" : name === "Follow feed" ? "https://x.example/feed" : "yes" }] } }, "stranger");
+  const got = await safe.settings();
+  assert.equal(got.skipped?.length, 5);
+  assert.deepEqual([got.wallets, got.positions, got.shareValues, got.privateCalendar, got.follow], [[], "testnet", undefined, true, undefined]);
+});
+
+test("a claim a person wrote, or one dated far ahead, holds nobody off", async () => {
+  const w = await start();
+  const other = notionSurface(w.call, w.sources, "me", "another-secret-of-another-setup");
+  await other.lease!(5_000_000);
+  const line = () => w.rows("Settings").find((p: any) => textOf(p.properties.Name) === "Caltab served by");
+  assert.equal(await w.surface.lease!(5_000_000 + 60_000), false);
+  // a person rewrites it, even with a fresh time
+  w.edit(line(), { Value: { rich_text: [{ plain_text: `abcabcabcabc ${5_000_000 + 60_000}` }] } }, "someone");
+  assert.equal(await w.surface.lease!(5_000_000 + 61_000), true);
+  // our own integration's write, with a time a year ahead
+  const forged = notionSurface(w.call, w.sources, "me", "yet-another-secret-for-a-third-setup");
+  await forged.lease!(5_000_000 + 365 * 86_400_000);
+  assert.equal(await w.surface.lease!(5_000_000 + 120_000), true);
+});

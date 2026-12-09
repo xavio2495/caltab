@@ -219,9 +219,10 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     name: "notion",
 
     async lease(now: number) {
-      const claim = await note("Caltab served by");
-      const [other, at] = claim.split(" ");
-      if (other && other !== who && now - Number(at) < LEASE_MS) {
+      const line = (await pages("Settings")).find((p) => str(p.properties.Name) === "Caltab served by");
+      // only this integration's own write is a claim: a person editing the line, or a time far ahead, is not
+      const [other, at] = line && line.last_edited_by?.id === (await bot()) ? str(line.properties.Value).split(" ") : [];
+      if (other && other !== who && Number(at) <= now + 60_000 && now - Number(at) < LEASE_MS) {
         await note("Status", PAGE_TAKEN);
         return false;
       }
@@ -232,6 +233,7 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
     async settings() {
       const values: Record<string, string> = {};
       const skipped: string[] = [];
+      const left = new Set<string>();
       for (const page of await pages("Settings")) {
         const name = str(page.properties.Name);
         const value = str(page.properties.Value).trim();
@@ -244,16 +246,18 @@ export function notionSurface(call: Call, sources: Databases, owner: string, sec
           values[name] = value;
         } catch (e) {
           skipped.push((e as Error).message);
+          left.add(name);
         }
       }
-      const share = values["Share model values"] ? values["Share model values"].toLowerCase() === "yes" : prefs?.shareModelValues === true;
+      // a setting left out falls to the safe side, not to the dashboard's preference
+      const share = left.has("Share model values") ? false : values["Share model values"] ? values["Share model values"].toLowerCase() === "yes" : prefs?.shareModelValues === true;
       if (sharing) sharing.on = share;
       return {
         ...(skipped.length && { skipped }),
         wallets: (values.Wallet ?? "").split(",").map((w) => w.trim()).filter(Boolean),
-        positions: (values.Positions || prefs?.positions)?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
+        positions: (left.has("Positions") ? "" : values.Positions || prefs?.positions)?.toLowerCase() === "mainnet" ? "mainnet" : "testnet",
         ...(share && { shareValues: true }),
-        ...(values["Private calendar"]?.toLowerCase() === "yes" && { privateCalendar: true }),
+        ...((left.has("Private calendar") || values["Private calendar"]?.toLowerCase() === "yes") && { privateCalendar: true }),
         ...(values["Follow feed"] && { follow: values["Follow feed"] }),
       };
     },
