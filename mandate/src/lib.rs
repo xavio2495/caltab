@@ -23,7 +23,7 @@ use solana_program::{
 entrypoint!(process);
 
 const RECORD: usize = 88; // market, lowest and highest average price, price feed, quote lots per base lot per dollar
-const LEN: usize = 200 + MAX_MARKETS * RECORD;
+const LEN: usize = 232 + MAX_MARKETS * RECORD;
 // the Pyth receiver program that owns the push-oracle price accounts
 const PYTH_RECEIVER: Pubkey = solana_program::pubkey!("rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ");
 const PYTH_MAX_AGE: i64 = 60;
@@ -56,7 +56,8 @@ const BUMP: usize = 164;
 const REDUCE: usize = 165;
 const TRADER_AT: usize = 166;
 const BAND_BPS: usize = 198;
-const MARKETS: usize = 200;
+const PARENT: usize = 200;
+const MARKETS: usize = 232;
 
 #[repr(u32)]
 enum Refused {
@@ -77,6 +78,7 @@ enum Refused {
     Price,
     Oracle,
     OffOracle,
+    Parent,
 }
 impl From<Refused> for ProgramError {
     fn from(r: Refused) -> Self {
@@ -127,61 +129,147 @@ fn oracle_price(feed: &AccountInfo, expected: &Pubkey, now: i64) -> Result<u64, 
     Ok(price as u64)
 }
 
+/// Makes a mandate account from create's data. With a parent, the new terms must sit inside the parent's.
+fn create_mandate<'a>(program: &Pubkey, owner: &AccountInfo<'a>, mandate: &AccountInfo<'a>, system: &AccountInfo<'a>, rest: &[u8], parent: Option<&AccountInfo<'a>>, now: i64) -> ProgramResult {
+    signer(owner)?;
+    if rest.len() < 140 {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let (id, agent, venue, trader) = (&rest[0..8], &rest[8..40], &rest[40..72], &rest[72..104]);
+    let (order, day, total) = (u64_at(rest, 104), u64_at(rest, 112), u64_at(rest, 120));
+    let expires = i64::from_le_bytes(rest[128..136].try_into().unwrap());
+    let (sides, reduce, bps, markets) = (rest[136], rest[137], u16::from_le_bytes([rest[138], rest[139]]), &rest[140..]);
+    let n = markets.len() / RECORD;
+    let record = |i: usize| &markets[i * RECORD..(i + 1) * RECORD];
+    // an expired or empty mandate, or a cap above the one it sits inside, is a mistake
+    if rest.len() != 140 + n * RECORD || bps > 10_000 || (bps > 0 && (0..n).any(|i| record(i)[48..80] == [0; 32] || u64_at(record(i), 80) == 0)) || (0..n).any(|i| u64_at(record(i), 32) == 0 || u64_at(record(i), 32) > u64_at(record(i), 40)) || n == 0 || n > MAX_MARKETS || sides == 0 || sides > 3 || reduce > 1 || order == 0 || order > day || day > total || expires <= now {
+        return Err(Refused::Terms.into());
+    }
+    let mut parent_key = [0u8; 32];
+    if let Some(p) = parent {
+        let d = p.try_borrow_data()?;
+        // one level only, the same owner, venue and account, still live, and nothing wider
+        let narrower = key_at(&d, OWNER) == *owner.key && key_at(&d, PARENT) == Pubkey::default() && d[REVOKED] == 0 && now < i64::from_le_bytes(d[EXPIRES..EXPIRES + 8].try_into().unwrap())
+            && *venue == d[VENUE..VENUE + 32] && *trader == d[TRADER_AT..TRADER_AT + 32]
+            && order <= u64_at(&d, MAX_ORDER) && day <= u64_at(&d, MAX_DAY) && total <= u64_at(&d, MAX_TOTAL)
+            && expires <= i64::from_le_bytes(d[EXPIRES..EXPIRES + 8].try_into().unwrap())
+            && sides & !d[SIDES] == 0 && reduce >= d[REDUCE]
+            && (0..n).all(|i| {
+                let r = record(i);
+                (0..d[COUNT] as usize).any(|j| {
+                    let q = &d[MARKETS + RECORD * j..MARKETS + RECORD * (j + 1)];
+                    let parent_bps = u16::from_le_bytes([d[BAND_BPS], d[BAND_BPS + 1]]);
+                    q[..32] == r[..32] && u64_at(r, 32) >= u64_at(q, 32) && u64_at(r, 40) <= u64_at(q, 40)
+                        && (parent_bps == 0 || (bps > 0 && bps <= parent_bps && r[48..80] == q[48..80] && r[80..88] == q[80..88]))
+                })
+            });
+        if !narrower {
+            return Err(Refused::Parent.into());
+        }
+        parent_key = p.key.to_bytes();
+    }
+    let (pda, bump) = Pubkey::find_program_address(&[b"mandate", owner.key.as_ref(), agent, id], program);
+    if pda != *mandate.key || mandate.owner != &system_program::ID || mandate.data_len() != 0 {
+        return Err(Refused::NotThisMandate.into());
+    }
+    let need = Rent::get()?.minimum_balance(LEN).saturating_sub(mandate.lamports());
+    let seeds: &[&[u8]] = &[b"mandate", owner.key.as_ref(), agent, id, &[bump]];
+    if need > 0 {
+        invoke_signed(&system_instruction::transfer(owner.key, mandate.key, need), &[owner.clone(), mandate.clone(), system.clone()], &[])?;
+    }
+    invoke_signed(&system_instruction::allocate(mandate.key, LEN as u64), &[mandate.clone(), system.clone()], &[seeds])?;
+    invoke_signed(&system_instruction::assign(mandate.key, program), &[mandate.clone(), system.clone()], &[seeds])?;
+    let mut d = mandate.try_borrow_mut_data()?;
+    d[LIVE] = 1;
+    put(&mut d, OWNER, owner.key.as_ref());
+    put(&mut d, AGENT, agent);
+    put(&mut d, ID, id);
+    put(&mut d, VENUE, venue);
+    put(&mut d, TRADER_AT, trader);
+    put(&mut d, MAX_ORDER, &order.to_le_bytes());
+    put(&mut d, MAX_DAY, &day.to_le_bytes());
+    put(&mut d, MAX_TOTAL, &total.to_le_bytes());
+    put(&mut d, EXPIRES, &expires.to_le_bytes());
+    d[SIDES] = sides;
+    d[REDUCE] = reduce;
+    put(&mut d, BAND_BPS, &bps.to_le_bytes());
+    put(&mut d, PARENT, &parent_key);
+    d[COUNT] = n as u8;
+    d[BUMP] = bump;
+    put(&mut d, MARKETS, markets);
+    Ok(())
+}
+
+/// Counts a fill against one mandate's caps: per order, per day (which starts again at each UTC midnight) and in total.
+fn count(mandate: &AccountInfo, now: i64, value: u64) -> ProgramResult {
+    let mut d = mandate.try_borrow_mut_data()?;
+    if value > u64_at(&d, MAX_ORDER) {
+        return Err(Refused::OverOrder.into());
+    }
+    let today = now / 86400;
+    let (stored_day, spent_day) = (i64::from_le_bytes(d[DAY..DAY + 8].try_into().unwrap()), u64_at(&d, SPENT_DAY));
+    let day = if today != stored_day { 0 } else { spent_day }.checked_add(value).ok_or(ProgramError::ArithmeticOverflow)?;
+    let total = u64_at(&d, SPENT_TOTAL).checked_add(value).ok_or(ProgramError::ArithmeticOverflow)?;
+    if total > u64_at(&d, MAX_TOTAL) {
+        return Err(Refused::OverTotal.into());
+    }
+    if day > u64_at(&d, MAX_DAY) {
+        return Err(Refused::OverDay.into());
+    }
+    put(&mut d, DAY, &today.to_le_bytes());
+    put(&mut d, SPENT_DAY, &day.to_le_bytes());
+    put(&mut d, SPENT_TOTAL, &total.to_le_bytes());
+    Ok(())
+}
+
+/// A mandate that may act now: live, not revoked, not expired.
+fn usable(mandate: &AccountInfo, now: i64) -> ProgramResult {
+    let d = mandate.try_borrow_data()?;
+    if d[REVOKED] != 0 {
+        return Err(Refused::Revoked.into());
+    }
+    if now >= i64::from_le_bytes(d[EXPIRES..EXPIRES + 8].try_into().unwrap()) {
+        return Err(Refused::Expired.into());
+    }
+    Ok(())
+}
+
 fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
     let (tag, rest) = data.split_first().ok_or(ProgramError::InvalidInstructionData)?;
     let now = Clock::get()?.unix_timestamp;
     match tag {
-        // create: owner, mandate, system. Data: id, agent, venue, three caps, expiry, sides, markets.
+        // create: owner, mandate, system. Data: id, agent, venue, trader account, three caps, expiry, sides,
+        // reduce-only, oracle bps, then the markets.
         0 => {
             let [owner, mandate, system] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+            create_mandate(program, owner, mandate, system, rest, None, now)
+        }
+        // sub_mandate: the owner makes a narrower mandate under one of its own, one level deep. Accounts: owner,
+        // parent, child, system. Data as for create. Nothing may be wider than the parent: caps, markets and their
+        // bands, sides, reduce-only, oracle band, expiry. The child's orders are signed by the parent, which is the
+        // venue's delegate, and every fill counts against both.
+        4 => {
+            let [owner, parent, mandate, system] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
             signer(owner)?;
-            if rest.len() < 140 {
-                return Err(ProgramError::InvalidInstructionData);
-            }
-            let (id, agent, venue, trader) = (&rest[0..8], &rest[8..40], &rest[40..72], &rest[72..104]);
-            let (order, day, total) = (u64_at(rest, 104), u64_at(rest, 112), u64_at(rest, 120));
-            let expires = i64::from_le_bytes(rest[128..136].try_into().unwrap());
-            let (sides, reduce, bps, markets) = (rest[136], rest[137], u16::from_le_bytes([rest[138], rest[139]]), &rest[140..]);
-            let n = markets.len() / RECORD;
-            // an expired or empty mandate, or a cap above the one it sits inside, is a mistake
-            if rest.len() != 140 + n * RECORD || bps > 10_000 || (bps > 0 && (0..n).any(|i| markets[i * RECORD + 48..i * RECORD + 80] == [0; 32] || u64_at(markets, i * RECORD + 80) == 0)) || (0..n).any(|i| u64_at(markets, i * RECORD + 32) == 0 || u64_at(markets, i * RECORD + 32) > u64_at(markets, i * RECORD + 40)) || n == 0 || n > MAX_MARKETS || sides == 0 || sides > 3 || reduce > 1 || order == 0 || order > day || day > total || expires <= now {
-                return Err(Refused::Terms.into());
-            }
-            let (pda, bump) = Pubkey::find_program_address(&[b"mandate", owner.key.as_ref(), agent, id], program);
-            if pda != *mandate.key || mandate.owner != &system_program::ID || mandate.data_len() != 0 {
-                return Err(Refused::NotThisMandate.into());
-            }
-            let need = Rent::get()?.minimum_balance(LEN).saturating_sub(mandate.lamports());
-            let seeds: &[&[u8]] = &[b"mandate", owner.key.as_ref(), agent, id, &[bump]];
-            if need > 0 {
-                invoke_signed(&system_instruction::transfer(owner.key, mandate.key, need), &[owner.clone(), mandate.clone(), system.clone()], &[])?;
-            }
-            invoke_signed(&system_instruction::allocate(mandate.key, LEN as u64), &[mandate.clone(), system.clone()], &[seeds])?;
-            invoke_signed(&system_instruction::assign(mandate.key, program), &[mandate.clone(), system.clone()], &[seeds])?;
-            let mut d = mandate.try_borrow_mut_data()?;
-            d[LIVE] = 1;
-            put(&mut d, OWNER, owner.key.as_ref());
-            put(&mut d, AGENT, agent);
-            put(&mut d, ID, id);
-            put(&mut d, VENUE, venue);
-            put(&mut d, TRADER_AT, trader);
-            put(&mut d, MAX_ORDER, &order.to_le_bytes());
-            put(&mut d, MAX_DAY, &day.to_le_bytes());
-            put(&mut d, MAX_TOTAL, &total.to_le_bytes());
-            put(&mut d, EXPIRES, &expires.to_le_bytes());
-            d[SIDES] = sides;
-            d[REDUCE] = reduce;
-            put(&mut d, BAND_BPS, &bps.to_le_bytes());
-            d[COUNT] = n as u8;
-            d[BUMP] = bump;
-            put(&mut d, MARKETS, markets);
-            Ok(())
+            load(program, parent)?;
+            create_mandate(program, owner, mandate, system, rest, Some(parent), now)
         }
         // execute: agent, mandate, venue, then the venue's order accounts. Data: the venue's order.
         1 => {
-            let [agent, mandate, venue, feed, order_accounts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+            let [agent, mandate, parent, venue, feed, order_accounts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
             signer(agent)?;
             load(program, mandate)?;
+            usable(mandate, now)?;
+            // a sub-mandate trades under its parent: the parent is the venue's delegate and must be usable too
+            let has_parent = key_at(&mandate.try_borrow_data()?, PARENT) != Pubkey::default();
+            if has_parent {
+                if *parent.key != key_at(&mandate.try_borrow_data()?, PARENT) {
+                    return Err(Refused::Parent.into());
+                }
+                load(program, parent)?;
+                usable(parent, now)?;
+            }
+            let root = if has_parent { parent } else { mandate };
             let (side, band) = {
                 let d = mandate.try_borrow_data()?;
                 if key_at(&d, AGENT) != *agent.key {
@@ -190,17 +278,11 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
                 if key_at(&d, VENUE) != *venue.key {
                     return Err(Refused::NotTheVenue.into());
                 }
-                if d[REVOKED] != 0 {
-                    return Err(Refused::Revoked.into());
-                }
-                if now >= i64::from_le_bytes(d[EXPIRES..EXPIRES + 8].try_into().unwrap()) {
-                    return Err(Refused::Expired.into());
-                }
                 // an immediate-or-cancel market order and nothing else: kind 2, side 0 or 1
                 if rest.len() < 10 || rest[..8] != PLACE_MARKET_ORDER || rest[8] != 2 || rest[9] > 1 || order_accounts.len() <= MARKET {
                     return Err(Refused::NotAnOrder.into());
                 }
-                if order_accounts[TRADER].key != mandate.key {
+                if order_accounts[TRADER].key != root.key {
                     return Err(Refused::NotThisMandate.into());
                 }
                 if *order_accounts[TRADER_ACCOUNT].key != key_at(&d, TRADER_AT) {
@@ -230,7 +312,7 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
             let mut infos = order_accounts.to_vec();
             infos.push(venue.clone());
             let (owner, who, id, bump) = {
-                let d = mandate.try_borrow_data()?;
+                let d = root.try_borrow_data()?;
                 (key_at(&d, OWNER), key_at(&d, AGENT), <[u8; 8]>::try_from(&d[ID..ID + 8]).unwrap(), [d[BUMP]])
             };
             let seeds: &[&[u8]] = &[b"mandate", owner.as_ref(), who.as_ref(), &id, &bump];
@@ -262,26 +344,11 @@ fn process(program: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramRe
                     return Err(Refused::OffOracle.into());
                 }
             }
-            let mut d = mandate.try_borrow_mut_data()?;
-            if value > u64_at(&d, MAX_ORDER) {
-                return Err(Refused::OverOrder.into());
+            count(mandate, now, value)?;
+            if has_parent {
+                count(parent, now, value)?;
             }
-            let today = now / 86400;
-            if today != i64::from_le_bytes(d[DAY..DAY + 8].try_into().unwrap()) {
-                put(&mut d, DAY, &today.to_le_bytes());
-                put(&mut d, SPENT_DAY, &0u64.to_le_bytes());
-            }
-            let day = u64_at(&d, SPENT_DAY).checked_add(value).ok_or(ProgramError::ArithmeticOverflow)?;
-            let total = u64_at(&d, SPENT_TOTAL).checked_add(value).ok_or(ProgramError::ArithmeticOverflow)?;
-            if total > u64_at(&d, MAX_TOTAL) {
-                return Err(Refused::OverTotal.into());
-            }
-            if day > u64_at(&d, MAX_DAY) {
-                return Err(Refused::OverDay.into());
-            }
-            put(&mut d, SPENT_DAY, &day.to_le_bytes());
-            put(&mut d, SPENT_TOTAL, &total.to_le_bytes());
-            msg!("caltab-mandate agent={} value={} day={} total={}", agent.key, value, day, total);
+            msg!("caltab-mandate agent={} mandate={} value={}", agent.key, mandate.key, value);
             Ok(())
         }
         // revoke: the owner. It holds from the next transaction on.

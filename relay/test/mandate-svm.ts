@@ -52,8 +52,8 @@ export async function world() {
     vm.setAccount({ address: key, executable: false, lamports: 2_000_000n as never, programAddress: o.owner ?? PYTH_RECEIVER, data: d, space: 134n } as never);
     return key;
   };
-  const make = async (t: Partial<Terms> & { id: number }, signer = owner) => {
-    const err = await send(signer, [await createInstruction(w, signer, { agent: agent.address, trader: account, expires: Number(now()) + 3600, markets: [market], ...t })]);
+  const make = async (t: Partial<Terms> & { id: number }, signer = owner, parent?: Address) => {
+    const err = await send(signer, [await createInstruction(w, signer, { agent: agent.address, trader: account, expires: Number(now()) + 3600, markets: [market], ...t }, parent)]);
     return { err, address: await mandateAddress(w, signer.address, t.agent ?? agent.address, t.id) };
   };
   const trade = (m: Address, o: Parameters<typeof executeInstruction>[5]) => send(agent, [executeInstruction(w, agent, m, market, account, o)]);
