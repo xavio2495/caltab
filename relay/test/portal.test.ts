@@ -198,3 +198,54 @@ test("settings are written by the person and read by the worker; the AI address 
   assert.deepEqual((await ann.as("GET", "/v1/events")).body.events.map((e: any) => e.text), ["Limits removed", "Limits set: all markets 20,000 USD a day; SOL 500 USD an order, 5,000 USD a day"]);
   server.close();
 });
+
+test("each order says which surface made it, and one call gives the dashboard its first view", async () => {
+  const candles = [{ time: 1000, markClose: 60 }, { time: 2000, markClose: 61 }];
+  const asked: string[] = [];
+  const get = async (path: string) => (asked.push(path), path.startsWith("/v1/candles/") ? candles : path.includes("stats") || path.includes("snapshot") ? { markets: [{ symbol: "SOL", mark_price: 60 }] } : []);
+  const server = relay("o".repeat(32), get, { testVenue: venue, site, workerToken: worker, mcpToken: mcp, proxySecret: proxy }).listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await fetch(base + path, { method, headers: { origin: site, ...headers }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, body: (await res.json()) as any, set: res.headers.get("set-cookie") ?? "" };
+  };
+  const who = person();
+  const { body: challenge } = await call("POST", "/v1/auth/challenge", { wallet: who.wallet });
+  const cookie = (await call("POST", "/v1/auth/verify", { ticket: challenge.ticket, signature: who.sign(challenge.message) })).set.split(";")[0];
+  const me = (method: string, path: string, body?: unknown) => call(method, path, body, { cookie });
+  const hosted = (method: string, path: string, body?: unknown) => call(method, path, body, { authorization: `Bearer ${worker}`, "x-tenant": who.wallet });
+
+  const sheet = (await me("POST", "/v1/connections", { kind: "sheet", ref: SHEET })).body;
+  await hosted("PUT", `/v1/connections/${sheet.id}`, { status: "active", lastTickAt: 5 });
+  const token = (await me("POST", "/v1/tokens", { label: "Excel" })).body.token;
+  assert.equal((await hosted("PUT", "/v1/rows/aaaaaaaaaaaa", order(who.wallet, { surface: "sheet", connection: sheet.id }))).status, 200);
+  assert.equal((await hosted("PUT", "/v1/rows/bbbbbbbbbbbb", order(who.wallet, { surface: "notion", connection: "ffffffffffff" }))).status, 200);
+  await call("PUT", "/v1/rows/cccccccccccc", order(who.wallet), { authorization: `Bearer ${token}` });
+  await me("PUT", "/v1/rows/dddddddddddd", order(who.wallet, { mode: "tap" }));
+  await me("PUT", "/v1/rows/aaaaaaaaaaaa", order(who.wallet, { units: 2 })); // edited at the dashboard: still the sheet's
+  const { surface: _drop, mode: _mode, wallet: _wallet, ...terms } = order(who.wallet) as any;
+  await call("PUT", "/v1/rows/eeeeeeeeeeee", terms, { authorization: `Bearer ${mcp}`, "x-tenant": who.wallet });
+  assert.equal((await hosted("PUT", "/v1/rows/abababababab", order(who.wallet, { surface: "ai" }))).status, 400);
+
+  const rows = (await me("GET", "/v1/rows")).body.rows;
+  assert.deepEqual(rows.map((r: any) => [r.id[0], r.surface, r.connection === sheet.id]), [["a", "sheet", true], ["b", "notion", false], ["c", "excel", false], ["d", "quick", false], ["e", "ai", false]]);
+  server.rows.save("bbbbbbbbbbbb", "pending", { status: "filled", fill: { price: 60, units: 1, fee: 0, signature: "s", time: 7 } }, undefined, who.wallet);
+
+  const view = (await me("GET", "/v1/overview")).body;
+  assert.deepEqual(view.rows.byStatus, { pending: 4, filled: 1 });
+  assert.deepEqual(view.rows.bySurface, { sheet: 1, notion: 1, excel: 1, quick: 1, ai: 1 });
+  assert.equal(view.next.length, 4);
+  assert.equal(view.fills[0].id, "bbbbbbbbbbbb");
+  assert.deepEqual([view.connections[0].status, view.connections[0].lastTickAt, view.watches.total, view.limits.today.markets.SOL > 0], ["active", 5, 0, true]);
+  assert.equal((await hosted("GET", "/v1/overview")).status, 403);
+
+  // positions for the signed-in wallet, from its own filled orders
+  const state = (await me("GET", `/v1/state?network=testnet&wallet=${who.wallet}`)).body;
+  assert.deepEqual(state.account.positions.map((p: any) => [p.market, p.size]), [["SOL", 1]]);
+
+  assert.deepEqual((await me("GET", "/v1/markets/history?market=SOL&span=24h")).body, { market: "SOL", span: "24h", points: [[1000, 60], [2000, 61]] });
+  await me("GET", "/v1/markets/history?market=SOL&span=24h");
+  assert.deepEqual(asked.filter((p) => p.startsWith("/v1/candles/")), ["/v1/candles/SOL?timeframe=5m&limit=288"]);
+  for (const query of ["market=sol", "market=SOL&span=7d", ""]) assert.equal((await me("GET", `/v1/markets/history?${query}`)).status, 400, query);
+  server.close();
+});

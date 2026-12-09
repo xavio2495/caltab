@@ -9,7 +9,7 @@ import { badPolicy, breach, sentence, usage, utcDay, type Counted, type Policy }
 
 export type Duty = { account: string; payout: string; state?: string; openUntil?: string };
 export type Signed = { wire: Base64EncodedWireTransaction; nonceAccount: string; nonce: string; signature: Signature };
-export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; tenant?: string; savedAt?: number; hedge?: { key: string; swing: number } };
+export type Stored = Row & { mode: "sign" | "presigned" | "tap" | "bonded"; status: string; duty?: Duty; tappedAt?: number; fill: Fill | null; signed?: Signed; offeredUntil?: number; movedAt?: number; v?: number; ran?: boolean; account?: string; source?: "agent"; own?: boolean; surface?: string; connection?: string; tenant?: string; savedAt?: number; hedge?: { key: string; swing: number } };
 
 // own: the agent made this row and it still has the agent's terms
 const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAfter", "mode", "reduceOnly"] as const;
@@ -17,6 +17,10 @@ const TERMS = ["wallet", "market", "side", "units", "limit", "notBefore", "notAf
 // how long an offered transaction can still land: a little over a blockhash's life
 const OFFER_MS = 150_000;
 export type Fill = { price: number; units: number; fee: number; signature: string; time: number; url?: string };
+
+// where an order came from, for the dashboard to group by
+const surfaceOf = (r: Stored) => (r.mode === "tap" ? "quick" : (r.surface ?? (r.source === "agent" ? "ai" : null)));
+export type From = { surface?: string; connection?: string };
 
 export class RowError extends Error {
   status: number;
@@ -103,7 +107,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         const r = JSON.parse(x.body) as Stored;
         const { link, ...rest } = view(r);
         // the owner's token reads every order's terms, for surfaces that hold no copy of their own
-        if (!forAgent) return { ...rest, ...terms(r), mode: r.mode, link };
+        if (!forAgent) return { ...rest, ...terms(r), mode: r.mode, surface: surfaceOf(r), connection: r.connection ?? null, link };
         return r.own ? { ...rest, link } : rest;
       }),
 
@@ -114,7 +118,7 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         return { ...view(r), ...terms(r) };
       }),
 
-    put(id: string, body: any, venue: Venue, mark: (market: string) => number, source?: "agent", own = false) {
+    put(id: string, body: any, venue: Venue, mark: (market: string) => number, source?: "agent", own = false, from: From = {}) {
       const old = load(id);
       if (old && !["pending", "missed"].includes(old.status)) throw new RowError(409, `row is ${old.status}`);
       if (old?.ran) throw new RowError(409, "this order has already run on chain; make a new row");
@@ -149,6 +153,9 @@ export function rowStore(file: string | DatabaseSync, linkSecret: string, public
         v: (old?.v ?? 0) + 1,
         source: old?.source ?? source,
         own: old ? old.own : own,
+        // whoever made it first: a later save from elsewhere does not move it
+        surface: old?.surface ?? from.surface,
+        connection: old?.connection ?? from.connection,
         hedge: old?.hedge,
       };
       if (old && !TERMS.every((k) => old[k] === row[k])) row.own = false; // the owner changed it

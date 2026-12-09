@@ -35,6 +35,7 @@ const quickShell = signShell.replace("Caltab signing", "Caltab quick trade").rep
 // served from here so no page asks another site for a font
 const FONT = readFileSync(new URL(import.meta.resolve("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2")));
 type Role = "owner" | "worker" | "agent";
+const SURFACES = ["sheet", "calendar", "notion", "excel", "dashboard"];
 const sha = (s: string) => createHash("sha256").update(s).digest();
 
 export function relay(
@@ -399,12 +400,31 @@ export function relay(
     return { removed, kept };
   }
 
+  // what the dashboard shows first, in one answer
+  function overview(tenant: string) {
+    const { rows, watches } = of(tenant);
+    const all = rows.list() as any[];
+    const tally = (key: (r: any) => string) => all.reduce((n: Record<string, number>, r) => ((n[key(r)] = (n[key(r)] ?? 0) + 1), n), {});
+    const brief = ({ id, market, side, units, limitPrice, notBefore, notAfter, status, mode, surface, link }: any) => ({ id, market, side, units, limitPrice, notBefore, notAfter, status, mode, surface, link });
+    const watching = watches.list();
+    return {
+      asOf: Date.now(),
+      rows: { total: all.length, byStatus: tally((r) => r.status), bySurface: tally((r) => r.surface ?? "unknown") },
+      limits: rows.policy(),
+      next: all.filter((r) => ["pending", "signed", "sent"].includes(r.status) && r.notAfter > Date.now()).sort((a, b) => a.notBefore - b.notBefore).slice(0, 5).map(brief),
+      fills: all.filter((r) => r.fill).sort((a, b) => b.fill.time - a.fill.time).slice(0, 5).map((r) => ({ ...brief(r), fill: r.fill })),
+      connections: docs.list(tenant).map(({ id, kind, status, note, lastTickAt, error }) => ({ id, kind, status, note, lastTickAt, error })),
+      watches: { total: watching.length, paused: watching.filter((w) => w.paused).length },
+    };
+  }
+
   const terms = async () => {
     const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
     return [v, (m: string) => stats.markets.find((s: any) => s.symbol === m)?.mark_price] as const;
   };
 
-  async function route(method: string, url: URL, req: IncomingMessage, tenant: string, role: Role) {
+  // `as`: the surface a session or a user's own token stands for; workers say theirs in the row.
+  async function route(method: string, url: URL, req: IncomingMessage, tenant: string, role: Role, as?: "dashboard" | "excel") {
     const { rows, agentDrafts, watches, hedges, ics, quick } = of(tenant);
     const byAgent = role === "agent";
     if (byAgent && !agentMay(method, url.pathname)) throw new RowError(403, "not allowed for the agent token");
@@ -427,8 +447,12 @@ export function relay(
       const body = await json(req);
       if (byAgent) return body?.hedge === undefined ? agentDrafts.put(id, body, ...(await terms())) : hedges.draft(id, body, ...(await terms()));
       const [v, stats] = await Promise.all([venue(), cached("/v1/markets/stats/latest", 2_000)]);
-      await holdsDeposit(rows, id, body ?? {});
-      return rows.put(id, body, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price);
+      const { surface = as, connection, ...order } = body ?? {};
+      if (surface !== undefined && !SURFACES.includes(surface)) throw new RowError(400, `surface is one of ${SURFACES.join(", ")}`);
+      // a connection since removed is simply not recorded
+      const known = docs.list(tenant).some((c) => c.id === connection) ? (connection as string) : undefined;
+      await holdsDeposit(rows, id, order);
+      return rows.put(id, order, v, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price, undefined, false, { surface, connection: known });
     }
     const row = url.pathname.match(/^\/v1\/rows\/([0-9a-f]{12})$/);
     if (row && method === "PUT") {
@@ -451,6 +475,15 @@ export function relay(
     if (url.pathname === "/v1/policy") return rows.policy();
     if (url.pathname === "/v1/settings") return settings.prefs(tenant);
     if (url.pathname === "/v1/hedges") return { hedges: hedges.list() };
+    if (url.pathname === "/v1/overview") return overview(tenant);
+    if (url.pathname === "/v1/markets/history") {
+      const market = url.searchParams.get("market") ?? "";
+      const span = url.searchParams.get("span") ?? "2h";
+      if (!/^[A-Z0-9]{1,16}$/.test(market) || (span !== "2h" && span !== "24h")) throw new RowError(400, "market is a symbol and span is 2h or 24h");
+      const [timeframe, count] = span === "2h" ? (["1m", 120] as const) : (["5m", 288] as const);
+      const candles: any[] = await cached(`/v1/candles/${market}?timeframe=${timeframe}&limit=${count}`, 30_000);
+      return { market, span, points: candles.map((c) => [c.time, c.markClose]) };
+    }
     if (url.pathname === "/v1/watches") return { watches: watches.list() };
     if (url.pathname === "/v1/watches/fired") return { fired: watches.since(Number(url.searchParams.get("since") ?? 0)) };
     if (url.pathname === "/v1/quick") return { url: quick.url, note: quick.note };
@@ -620,13 +653,13 @@ export function relay(
         if (url.pathname === "/v1/tokens" && method === "POST") return send(200, users!.makeToken(signedIn, (await json(req))?.label));
         const token = url.pathname.match(/^\/v1\/tokens\/([0-9a-f]{12})$/);
         if (token && method === "DELETE") return send(200, users!.removeToken(signedIn, token[1]));
-        return send(200, await route(method, url, req, signedIn, "owner"));
+        return send(200, await route(method, url, req, signedIn, "owner", "dashboard"));
       }
       const theirs = users?.tokenTenant(req.headers.authorization);
       // a user's own client has the worker's reach: orders and watches, never the limits
       if (theirs) {
         busy(theirs);
-        return send(200, await route(method, url, req, theirs, "worker"));
+        return send(200, await route(method, url, req, theirs, "worker", "excel"));
       }
       const role: Role | null = is(want) ? "owner" : is(wantAgent) || is(wantMcp) ? "agent" : is(wantWorker) ? "worker" : null;
       if (!role) throw new RowError(401, "unauthorized");

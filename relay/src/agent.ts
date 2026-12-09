@@ -32,7 +32,7 @@ export function drafts(rows: ReturnType<typeof rowStore>, agent: Agent | null) {
 
   return {
     // A new pending sign-at-time row for the one agent wallet. The user still reviews and signs it.
-    put(id: string, body: any, venue: Venue, mark: (market: string) => number) {
+    put(id: string, body: any, venue: Venue, mark: (market: string) => number, surface = "ai") {
       if (!agent) throw new RowError(409, "agent drafts are not configured");
       if (rows.get(id)) throw new RowError(409, "an agent can only make new rows");
       if (typeof body !== "object" || body === null) throw new RowError(400, "body must be an object");
@@ -46,7 +46,7 @@ export function drafts(rows: ReturnType<typeof rowStore>, agent: Agent | null) {
       const perDay = agent.draftsPerDay ?? 20;
       // counted when made, so removing a row does not give the allowance back
       if (today() >= perDay) throw new RowError(429, `the agent has used its ${perDay} drafts for the last 24 hours`);
-      const made = rows.put(id, { ...body, wallet: agent.wallet, mode: "sign" }, venue, mark, "agent", true);
+      const made = rows.put(id, { ...body, wallet: agent.wallet, mode: "sign" }, venue, mark, "agent", true, { surface });
       db.prepare("INSERT INTO drafts (at, tenant) VALUES (?, ?)").run(Date.now(), tenant);
       return made;
     },

@@ -95,8 +95,8 @@ export function watchStore(rows: ReturnType<typeof rowStore>, agentDrafts: Retur
         const draft = { market: watch.market, ...order, notBefore: now, notAfter: now + windowMinutes * 60_000 + 2000 };
         const next = agentDrafts.newId();
         try {
-          if (watch.source === "mcp") agentDrafts.put(next, draft, venue, mark);
-          else rows.put(next, { ...draft, wallet: watch.wallet, mode: "sign" }, venue, mark, "agent");
+          if (watch.source === "mcp") agentDrafts.put(next, draft, venue, mark, "watch");
+          else rows.put(next, { ...draft, wallet: watch.wallet, mode: "sign" }, venue, mark, "agent", false, { surface: "watch" });
           rowId = next;
         } catch (e) {
           draftError = (e as Error).message;
