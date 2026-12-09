@@ -3,7 +3,7 @@
 // Every tool Caltab joins to, as cards. A card opens the way to connect it.
 import { Bot, ShieldCheck } from "lucide-react";
 import { useState } from "react";
-import { Copy } from "@/components/copy";
+import { Copy, middle } from "@/components/copy";
 import { clock, Confirm, Problem } from "@/components/dash/parts";
 import { link } from "@/components/site";
 import { Badge } from "@/components/ui/badge";
@@ -22,10 +22,11 @@ import { cn } from "@/lib/utils";
 
 const SERVICE_ACCOUNT = process.env.NEXT_PUBLIC_SERVICE_ACCOUNT_EMAIL;
 
-const KINDS: Record<Kind, { ref: string; proof: (code: string) => string }> = {
-  sheet: { ref: "Spreadsheet link", proof: (code) => `Share as editor. Put ${code} in cell A1 of a tab named "Caltab code".` },
-  calendar: { ref: "Calendar ID", proof: (code) => `Share with edit rights. Add an event titled "Caltab code ${code}".` },
-  notion: { ref: "Page link", proof: (code) => `Add the line "Caltab code ${code}" to the page.` },
+// `proof` says what to do; `text` is what to put there, which is copied
+const KINDS: Record<Kind, { ref: string; proof: (code: string) => string; text: (code: string) => string }> = {
+  sheet: { ref: "Spreadsheet link", proof: () => `Share as editor, then put the code in cell A1 of a tab named "Caltab code".`, text: (code) => code },
+  calendar: { ref: "Calendar ID", proof: () => "Share with edit rights, then add an event with this title.", text: (code) => `Caltab code ${code}` },
+  notion: { ref: "Page link", proof: () => "Add this line to the page.", text: (code) => `Caltab code ${code}` },
 };
 
 type Tool = Kind | "excel" | "ai" | "telegram";
@@ -45,8 +46,14 @@ function Mark({ tool }: { tool: Tool | keyof typeof MARKS }) {
 function Existing({ c, remove }: { c: Connection; remove: () => void }) {
   return (
     <li className="flex flex-col gap-2 text-sm">
-      <p className="break-all">{c.ref}</p>
-      {c.status === "pending" && <p>{KINDS[c.kind].proof(c.code)}</p>}
+      <p title={c.ref}>{middle(c.ref, 40)}</p>
+      {c.status === "pending" && (
+        <div className="flex flex-col gap-2">
+          {c.kind !== "notion" && SERVICE_ACCOUNT && <Copy value={SERVICE_ACCOUNT} label="the service account address" />}
+          <p>{KINDS[c.kind].proof(c.code)}</p>
+          <Copy value={KINDS[c.kind].text(c.code)} label="the code" />
+        </div>
+      )}
       {c.status !== "active" && c.error && <p className="text-destructive">{c.error}</p>}
       <div className="flex items-center justify-between gap-2 text-muted-foreground">
         <span>{c.status === "active" && c.lastTickAt ? `Refreshed ${clock(c.lastTickAt)} UTC` : c.checkedAt ? `Checked ${clock(c.checkedAt)} UTC` : "Not checked yet"}</span>
@@ -95,6 +102,13 @@ function Add({ kind }: { kind: Kind }) {
       <p role="status">{blocked ? "This site has no key for Notion yet." : said}</p>
     </form>
   );
+}
+
+/** Once one is joined the way on is its next step; another can still be added. */
+function More({ kind, has }: { kind: Kind; has: boolean }) {
+  const [adding, setAdding] = useState(false);
+  if (has && !adding) return <Button variant="outline" size="sm" className="self-start" onClick={() => setAdding(true)}>Add another</Button>;
+  return <Add kind={kind} />;
 }
 
 function Excel() {
@@ -260,7 +274,7 @@ export function Connections() {
                 {isKind(open) ? (
                   <>
                     {of(open).length > 0 && <ul className="flex flex-col gap-4">{of(open).map((c) => <Existing key={c.id} c={c} remove={() => source.disconnect(c.id).then(() => reload("connections"), (e: Error) => setProblem(e.message))} />)}</ul>}
-                    <Add key={open} kind={open} />
+                    <More key={open} kind={open} has={of(open).length > 0} />
                   </>
                 ) : open === "excel" ? <Excel /> : open === "ai" ? <Ai /> : <Telegram />}
               </div>

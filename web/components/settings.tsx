@@ -1,7 +1,8 @@
 "use client";
 
-import { Check, Copy as CopyIcon, Info, RefreshCw } from "lucide-react";
+import { Info, RefreshCw } from "lucide-react";
 import { useState } from "react";
+import { Copy } from "@/components/copy";
 import { clock, Confirm, Panel, Problem } from "@/components/dash/parts";
 import { startTour } from "@/components/tour";
 import { Button } from "@/components/ui/button";
@@ -57,7 +58,7 @@ function Agent({ value = {}, loading }: { value?: AgentLimits; loading?: boolean
       .then(() => setSaid(source.sample ? "Saved in this demo only." : "Saved."), (error: Error) => setSaid(error.message));
   }
   const field = (label: string, v: string, set: (v: string) => void, props: React.ComponentProps<"input">) => (
-    <label className="flex flex-col gap-1 text-sm text-muted-foreground">{label}<Input className="border-border bg-transparent text-foreground" disabled={loading} value={v} onChange={(e) => set(e.target.value)} {...props} /></label>
+    <label className="flex flex-col gap-1 text-sm text-muted-foreground">{label}<Input className="text-foreground" disabled={loading} value={v} onChange={(e) => set(e.target.value)} {...props} /></label>
   );
   return (
     <form onSubmit={save} className="flex flex-col gap-4">
@@ -74,23 +75,15 @@ function Agent({ value = {}, loading }: { value?: AgentLimits; loading?: boolean
 
 /** A private address on one line, with what can be done to it beside it. */
 function Line({ value, label, onReplace }: { value: string; label: string; onReplace: () => void }) {
-  const [copied, setCopied] = useState(false);
   return (
-    <div className="flex items-center gap-2">
-      <code className="min-w-0 flex-1 truncate rounded-lg bg-muted px-3 py-1.5 font-sans text-sm">{value}</code>
-      <Tooltip>
-        <TooltipTrigger render={<Button variant="outline" size="icon-sm" aria-label={`Copy ${label}`} onClick={() => navigator.clipboard.writeText(value).then(() => setCopied(true))} />}>
-          {copied ? <Check /> : <CopyIcon />}
-        </TooltipTrigger>
-        <TooltipContent>{copied ? "Copied" : "Copy"}</TooltipContent>
-      </Tooltip>
+    <Copy value={value} label={label}>
       <Tooltip>
         <TooltipTrigger render={<span />}>
           <Confirm ask="Replace it? The old address stops working." yes="Replace" onYes={onReplace} variant="outline" size="icon-sm" aria-label={`Replace ${label}`}><RefreshCw /></Confirm>
         </TooltipTrigger>
         <TooltipContent>Replace</TooltipContent>
       </Tooltip>
-    </div>
+    </Copy>
   );
 }
 
@@ -163,7 +156,7 @@ function Name({ wallet }: { wallet: string }) {
     <form onSubmit={save} className="flex flex-col gap-2 text-sm">
       <label className="flex flex-col gap-1 text-muted-foreground">
         Profile name
-        <Input className="border-border bg-transparent text-foreground" maxLength={32} disabled={!wallet} placeholder={wallet ? "What to call you" : "Sign in to set one"} value={typed ?? saved} onChange={(e) => (setTyped(e.target.value), setSaid(""))} />
+        <Input className="text-foreground" maxLength={32} disabled={!wallet} placeholder={wallet ? "What to call you" : "Sign in to set one"} value={typed ?? saved} onChange={(e) => (setTyped(e.target.value), setSaid(""))} />
       </label>
       <div className="flex items-center gap-2">
         <Button type="submit" size="sm" disabled={!wallet}>Save</Button>
