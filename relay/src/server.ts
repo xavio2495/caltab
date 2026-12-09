@@ -62,6 +62,8 @@ export function relay(
     quickKeyVersion = "1",
     // requests a minute for one row's pages; each can cost the RPC the watcher also needs
     rowLimit = 120,
+    // requests a minute from one address, whatever they ask for
+    ipLimit = 1200,
     // a second, narrower token for an AI agent's tools
     agent = null as Agent | null,
     // the keeper service, when bonded rows are offered
@@ -535,6 +537,9 @@ export function relay(
   }
 
   const server = createServer(async (req, res) => {
+    // for every answer, pages included until they set their own: load nothing, be framed by nothing
+    res.setHeader("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    res.setHeader("x-frame-options", "DENY");
     const reply = (status: number, type: string, body: string | Buffer) => {
       res.writeHead(status, { "content-type": type, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "strict-transport-security": "max-age=31536000" });
       res.end(body);
@@ -542,6 +547,15 @@ export function relay(
     const send = (status: number, body: unknown) => reply(status, "application/json", JSON.stringify(body));
     try {
       const url = new URL(req.url ?? "/", "http://relay");
+      // the proxy's word on the address counts only with its secret; otherwise Cloud Run's own entry
+      const caller = () => {
+        const given = String(req.headers["x-caltab-proxy"] ?? "");
+        if (proxySecret && timingSafeEqual(sha(given), sha(proxySecret))) return String(req.headers["x-client-ip"] ?? "");
+        return String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() || (req.socket.remoteAddress ?? "");
+      };
+      // one address cannot take the whole relay; the operator's own services are not counted
+      const bearer = sha(req.headers.authorization ?? "");
+      if (url.pathname !== "/health" && ![want, wantAgent, wantWorker, wantMcp].some((t) => t !== null && timingSafeEqual(bearer, t))) count(`all:${caller()}`, ipLimit);
       if (url.pathname === "/inter.woff2") return reply(200, "font/woff2", FONT);
       const open = url.pathname.match(/^\/(r|pay|signed|sign)\/([0-9a-f]{12})(\/step)?$/);
       if (addinOrigin && url.pathname.startsWith("/v1/")) {
@@ -576,7 +590,7 @@ export function relay(
           const stats = await cached("/v1/markets/stats/latest", 2_000);
           return send(200, { rows: quick.list(k, (m) => stats.markets.find((s: any) => s.symbol === m)?.mark_price) });
         }
-        res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", quickShell);
       }
@@ -590,7 +604,7 @@ export function relay(
           if (req.method === "POST") return send(200, await submit(id, k, req));
           const row = rows.open(id, k);
           if (!testVenue || !rpc) throw new RowError(409, "nothing to sign here");
-          res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
+          res.setHeader("content-security-policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
           res.setHeader("x-frame-options", "DENY");
           return reply(200, "text/html; charset=utf-8", signShell);
         }
@@ -606,19 +620,13 @@ export function relay(
         const { row, view, problems, closed } = await prepare(id, k);
         const link = closed ? null : `solana:${encodeURIComponent(`${publicUrl}/pay/${id}?k=${k}`)}`;
         const signUrl = testVenue && rpc && (row.mode !== "sign" || Date.now() / 1000 >= row.notAfter + 60) ? `${publicUrl}/sign/${id}?k=${k}` : null;
-        res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'");
+        res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
         res.setHeader("x-frame-options", "DENY");
         return reply(200, "text/html; charset=utf-8", await page(row, view, problems, link, closed, signUrl));
       }
       const given = sha(req.headers.authorization ?? "");
       const is = (want: Buffer | null) => want !== null && timingSafeEqual(given, want);
       const method = req.method ?? "GET";
-      // the proxy's word on the address counts only with its secret; otherwise Cloud Run's own entry
-      const caller = () => {
-        const given = String(req.headers["x-caltab-proxy"] ?? "");
-        if (proxySecret && timingSafeEqual(sha(given), sha(proxySecret))) return String(req.headers["x-client-ip"] ?? "");
-        return String(req.headers["x-forwarded-for"] ?? "").split(",").at(-1)!.trim() || (req.socket.remoteAddress ?? "");
-      };
       // a hosted tenant's own allowance, the hosted worker's apart from the rest; the home tenant is the operator's
       const busy = (who: string, by = "tenant") => {
         if (who !== home) count(`${by}:${who}`, 300);
