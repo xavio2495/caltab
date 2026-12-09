@@ -12,6 +12,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { Connection, Kind } from "@/lib/api";
 import { useConnections, useConnector, useSource, useTelegram } from "@/lib/live";
 import { MARKS } from "@/lib/marks";
@@ -158,6 +159,7 @@ function Telegram() {
       {data?.linked ? (
         <>
           <p className="text-green">Linked{data.bot ? ` to @${data.bot}` : ""}</p>
+          <p className="text-muted-foreground">Messages include size, price and the order link, and pass through Telegram.</p>
           <Button variant="outline" onClick={() => source.unlinkTelegram().then(() => (setUrl(""), reload("telegram")), failed)}>Unlink</Button>
         </>
       ) : url ? (
@@ -190,10 +192,20 @@ export function Connections() {
   const of = (tool: Tool) => (isKind(tool) ? (list?.filter((c) => c.kind === tool) ?? []) : []);
   const badge = (tool: Tool) => {
     const mine = of(tool);
+    // nothing is called unconnected before the list has said so
+    if (isKind(tool) && !list) return <Skeleton className="h-5 w-20" />;
     if (tool === "telegram" && telegram?.linked) return <Badge variant="secondary" className="text-green">Linked</Badge>;
     if (mine.some((c) => c.status === "error")) return <Badge variant="destructive">Problem</Badge>;
     if (mine.some((c) => c.status === "pending")) return <Badge variant="outline">Waiting for code</Badge>;
-    if (mine.length) return <Badge variant="secondary" className="text-green">Connected</Badge>;
+    if (mine.length) {
+      const last = Math.max(0, ...mine.map((c) => c.lastTickAt ?? 0));
+      return (
+        <span className="flex flex-col items-start gap-1">
+          <Badge variant="secondary" className="text-green">Connected</Badge>
+          <span className="text-xs text-muted-foreground">{last ? `Refreshed ${clock(last)} UTC` : "Not refreshed yet"}</span>
+        </span>
+      );
+    }
     return <Badge variant="outline">Connect</Badge>;
   };
   const card = "flex flex-col items-start gap-3";
@@ -203,12 +215,13 @@ export function Connections() {
       <ul data-tour="connections" className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
         {tools.map(([tool, name]) => (
           <li key={tool}>
-            <button onClick={() => setOpen(tool)} className="w-full rounded-3xl text-left outline-none focus-visible:ring-3 focus-visible:ring-blue">
-              <Card className="transition-colors hover:bg-muted/50">
+            <button onClick={() => setOpen(tool)} className="h-full w-full rounded-3xl text-left outline-none focus-visible:ring-3 focus-visible:ring-blue">
+              <Card className="h-full transition-colors hover:bg-muted/50">
                 <CardContent className={card}>
                   <Mark tool={tool} />
                   <span className="font-medium">{name}</span>
                   {badge(tool)}
+                  {(of(tool).length > 0 || (tool === "telegram" && telegram?.linked)) && <span className="text-sm underline underline-offset-4">Manage</span>}
                 </CardContent>
               </Card>
             </button>

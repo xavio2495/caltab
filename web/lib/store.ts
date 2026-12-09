@@ -64,10 +64,10 @@ export function useData<T>(key: string | null, read: () => Promise<T>, every?: n
     if (!key) return;
     const e = entry(key);
     const due = (age: number) => Date.now() - e.at >= age && document.visibilityState === "visible";
-    if (due(FRESH_MS)) load(e);
-    if (!every) return;
-    const tick = () => due(every - 500) && load(e);
-    const timer = setInterval(tick, every);
+    // the first read happens even in a background tab, so that nothing is shown as absent that was never asked for
+    if (!e.at || due(FRESH_MS)) load(e);
+    const tick = () => due(every ? every - 500 : FRESH_MS) && load(e);
+    const timer = every ? setInterval(tick, every) : undefined;
     document.addEventListener("visibilitychange", tick);
     return () => {
       clearInterval(timer);
