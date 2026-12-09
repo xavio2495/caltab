@@ -44,22 +44,22 @@ export function MandatesView() {
       <Problem of={[error, said]} />
       <Panel title="Agent mandates" flush side="devnet only, unaudited">
         <Grid
-          head={["Mandate", "Agent", "Sides", "Per order", "Today", "Total", "Expires (UTC)", "State", ""]}
+          head={["Mandate", "State", "Agent", "Sides", "Per order", "Today", "Total", "Expires (UTC)", ""]}
           empty="No mandate watched yet."
           rows={data?.mandates.map(({ address, mandate: m }) =>
             m
               ? [
                   short(address),
+                  <Badge key="s" variant={state(m, now) === "active" ? "secondary" : "outline"}>{state(m, now)}</Badge>,
                   short(m.agent),
                   m.sides.join(", ") + (m.reduceOnly ? " (reduce only)" : ""),
                   dollars(m.maxOrder),
                   upTo(Number(m.day) === today ? m.spentToday : "0", m.maxDay),
                   upTo(m.spentTotal, m.maxTotal),
                   new Date(m.expires * 1000).toISOString().slice(0, 16).replace("T", " "),
-                  <Badge key="s" variant={state(m, now) === "active" ? "secondary" : "outline"}>{state(m, now)}</Badge>,
                   <Confirm key="x" ask={`Stop watching ${short(address)}? The mandate itself stays on chain.`} yes="Remove" size="sm" variant="ghost" onYes={() => forget(address)}>Remove</Confirm>,
                 ]
-              : [short(address), "–", "–", "–", "–", "–", "–", <Badge key="s" variant="outline">unread</Badge>, <Confirm key="x" ask={`Stop watching ${short(address)}?`} yes="Remove" size="sm" variant="ghost" onYes={() => forget(address)}>Remove</Confirm>],
+              : [short(address), <Badge key="s" variant="outline">unread</Badge>, "–", "–", "–", "–", "–", "–", <Confirm key="x" ask={`Stop watching ${short(address)}?`} yes="Remove" size="sm" variant="ghost" onYes={() => forget(address)}>Remove</Confirm>],
           )}
         />
         <p className="px-4 pb-2 text-sm text-muted-foreground">Watch each sub-mandate you want to see.</p>
