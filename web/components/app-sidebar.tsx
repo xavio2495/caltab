@@ -1,7 +1,6 @@
 "use client";
 
 import { Activity, ArrowLeft, Bell, CandlestickChart, ChevronsUpDown, Gauge, LayoutDashboard, LogIn, Plug, Settings, Zap } from "lucide-react";
-import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { askSignIn } from "@/components/dashboard";
@@ -9,6 +8,7 @@ import { Blob } from "@/components/landing/art";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { api } from "@/lib/api";
+import { useName } from "@/lib/name";
 import { href, SECTIONS, type Section } from "@/lib/sections";
 import { short } from "@/lib/site";
 import { readMe, signOut, useAddress } from "@/lib/wallet";
@@ -30,6 +30,7 @@ function Item({ id, active }: { id: Section; active: Section }) {
 
 function Account() {
   const address = useAddress();
+  const name = useName(address);
   const [held, setHeld] = useState<{ wallet: string; lamports: number } | null>(null);
   const [problem, setProblem] = useState("");
   useEffect(() => {
@@ -51,8 +52,12 @@ function Account() {
         <DropdownMenuTrigger render={<SidebarMenuButton size="lg" />}>
           <Blob tone="purple" className="size-8 shadow-none" />
           <span className="grid flex-1 text-left leading-tight tabular-nums">
-            <span className="truncate font-medium">{short(address)}</span>
-            {held?.wallet === address && <span className="text-xs text-muted-foreground">{(held.lamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 3 })} SOL devnet</span>}
+            <span className="truncate font-medium">{name || short(address)}</span>
+            {(name || held?.wallet === address) && (
+              <span className="truncate text-xs text-muted-foreground">
+                {[name && short(address), held?.wallet === address && `${(held.lamports / 1e9).toLocaleString("en-US", { maximumFractionDigits: 3 })} SOL devnet`].filter(Boolean).join(" · ")}
+              </span>
+            )}
           </span>
           <ChevronsUpDown aria-hidden className="ml-auto" />
         </DropdownMenuTrigger>
@@ -75,8 +80,7 @@ export function AppSidebar({ active }: { active: Section }) {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" render={<Link href="/" />}>
-              <Image src="/caltab-icon.svg" width={32} height={32} alt="" className="invert" />
-              <span className="font-semibold">Caltab</span>
+              <span className="text-[1.75rem] leading-none font-semibold tracking-tight">caltab</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

@@ -1,4 +1,3 @@
-import Image from "next/image";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { Account } from "@/components/account";
@@ -14,11 +13,7 @@ const NAV = [["/how-it-works", "How it works"], ["/security", "Security"], ["/ge
 export function Header() {
   return (
     <header className="relative mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-5 py-3">
-      {/* on one baseline: the name stands on the line the icon stands on */}
-      <Link href="/" className={cn(focus, "flex items-baseline gap-2.5 text-[1.75rem] leading-none font-semibold tracking-tight")}>
-        <Image src="/caltab-icon.svg" width={34} height={34} alt="" className="invert" />
-        Caltab
-      </Link>
+      <Link href="/" className={cn(focus, "text-[2rem] leading-none font-semibold tracking-tight")}>caltab</Link>
       <nav aria-label="Main" className="order-3 flex w-full flex-wrap justify-between gap-x-2 text-sm whitespace-nowrap text-muted-foreground md:order-2 md:w-auto md:gap-8">
         {NAV.map(([href, label]) => (
           <Link key={href} href={href} className={cn(focus, "py-1 hover:text-foreground")}>{label}</Link>
