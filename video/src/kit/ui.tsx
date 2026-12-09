@@ -53,7 +53,8 @@ export function Pop({ at = 0, children, style, sound = "pop" }: { at?: number; c
 
 export const Card = ({ children, style }: { children: React.ReactNode; style?: React.CSSProperties }) => <div style={{ ...pane, padding: 28, ...style }}>{children}</div>;
 
-/** A real screenshot from web/public/media in a rounded frame, slowly pushed in (Ken Burns). `part` crops [x0,y0,x1,y1] in 0..1. */
+/** A real screenshot from web/public/media in a rounded frame, slowly pushed in (Ken Burns). `part` crops [x0,y0,x1,y1] in 0..1.
+ * shortcut: y0 is taken as a fraction of the image width and y1 is ignored (height follows the image); for exact crops of non-square images use the Crop in scenes/p5-where.tsx. */
 export function Shot({ file, width, part = [0, 0, 1, 1], push = 0.06, at = 0, dur = 150, style }: { file: string; width: number; part?: number[]; push?: number; at?: number; dur?: number; style?: React.CSSProperties }) {
   const frame = useCurrentFrame();
   const z = 1 + interpolate(frame - at, [0, dur], [0, push], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
