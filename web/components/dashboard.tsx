@@ -44,7 +44,7 @@ export function Dashboard({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const address = useAddress();
   const checked = useChecked();
-  const section = SECTIONS.find((s) => href(s.id) === path) ?? SECTIONS[0];
+  const section = SECTIONS.findLast((s) => path === href(s.id) || path.startsWith(`${href(s.id)}/`)) ?? SECTIONS[0];
   return (
     <TooltipProvider>
       <Source wallet={address}>

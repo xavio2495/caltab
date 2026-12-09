@@ -39,6 +39,16 @@ export type Overview = {
   connections: Pick<Connection, "id" | "kind" | "status" | "note" | "lastTickAt" | "error">[];
   watches: { total: number; paused: number };
 };
+/** What happened to an order that traded or was bonded. */
+export type Receipt = Pick<Row, "id" | "market" | "side" | "units" | "status" | "surface" | "notAfter" | "fill" | "link"> & {
+  memo: string;
+  tx: string | null;
+  duty: { state: string; payout: number | string; claimable: boolean } | null;
+  /** the page that claims the bond, only while it still pays */
+  claimLink: string | null;
+};
+/** The public list of recent fills, off unless its owner turns it on. */
+export type Feed = { on: boolean; url: string | null };
 export type Deleted = { removed: number; kept: { id: string; why: string }[] };
 
 export interface CaltabApi {
@@ -55,8 +65,11 @@ export interface CaltabApi {
   overview(): Promise<Overview>;
   /** prices and funding of every market, and the signed-in wallet's positions */
   state(network: Settings["positions"]): Promise<State>;
-  /** the last two hours of one market's mark, oldest first */
-  history(market: string): Promise<[time: number, price: number][]>;
+  /** the last two hours of each market's mark, oldest first */
+  history(markets: string[]): Promise<Record<string, [time: number, price: number][]>>;
+  receipts(): Promise<Receipt[]>;
+  feed(): Promise<Feed>;
+  saveFeed(on: boolean): Promise<void>;
   events(): Promise<Event[]>;
   connections(): Promise<Connection[]>;
   connect(add: { kind: Kind; ref: string; tokenBox?: string }): Promise<void>;
@@ -76,7 +89,7 @@ export interface CaltabApi {
   saveAgent(agent: AgentLimits): Promise<void>;
   quickPage(): Promise<Private>;
   calendarFeed(): Promise<Private>;
-  rotate(which: "ics" | "quick" | "mcp"): Promise<void>;
+  rotate(which: "ics" | "quick" | "mcp" | "feed"): Promise<void>;
   deleteData(): Promise<Deleted>;
 }
 
@@ -100,7 +113,10 @@ const live: CaltabApi = {
   logout: (everywhere = false) => done("/auth/logout", "POST", { everywhere }),
   me: () => call("/me"),
   rows: async () => (await call<{ rows: Row[] }>("/rows")).rows,
-  history: async (market) => (await call<{ points: [number, number][] }>(`/markets/history?market=${encodeURIComponent(market)}&span=2h`)).points,
+  history: async (markets) => (await call<{ series: Record<string, [number, number][]> }>(`/markets/history?markets=${encodeURIComponent(markets.join(","))}&span=2h`)).series,
+  receipts: async () => (await call<{ receipts: Receipt[] }>("/receipts")).receipts,
+  feed: () => call("/feed"),
+  saveFeed: (on) => done("/feed", "PUT", { on }),
   overview: () => call("/overview"),
   state: (network) => call(`/state?network=${network}`),
   events: async () => (await call<{ events: Event[] }>("/events")).events,
@@ -133,6 +149,7 @@ function sample(): CaltabApi {
   const connection = (id: string, kind: Kind, ref: string, status: Connection["status"]): Connection => ({ id, kind, ref, code: "SAMPLE22", status, note: "", error: "", lastTickAt: status === "active" ? Date.now() : null, checkedAt: Date.now() });
   let connections = [connection("000000000007", "sheet", "sample-risk-sheet", "active"), connection("000000000008", "calendar", "sample@calendar", "pending")];
   let tokens: Token[] = [];
+  let sharing = false;
   let settings: Settings = { positions: "testnet", shareModelValues: false };
   const row = (id: string, side: Row["side"], units: number, limitPrice: number, from: number, status: string, mode: Row["mode"] = "sign"): Row => ({
     id, market: "SOL", side, units, limitPrice, notBefore: at(from), notAfter: at(from + 0.5), mode, status, link: "",
@@ -156,10 +173,19 @@ function sample(): CaltabApi {
       { ...row("000000000003", "buy", 0.1, 58, -5, "missed", "presigned"), surface: "calendar" },
       { ...row("000000000004", "sell", 0.5, 58, 0, "signed", "tap"), surface: "quick" },
     ],
-    history: async (symbol) => {
-      const base = symbol === "BTC" ? 97_250 : symbol === "ETH" ? 3410 : 60.4;
-      return Array.from({ length: 120 }, (_, i) => [Date.now() - (120 - i) * 60_000, base * (1 + (Math.sin(i / 11) + Math.sin(i / 4) / 3) / 150)] as [number, number]);
-    },
+    history: async (markets) =>
+      Object.fromEntries(
+        markets.map((symbol) => {
+          const base = symbol === "BTC" ? 97_250 : symbol === "ETH" ? 3410 : 60.4;
+          return [symbol, Array.from({ length: 120 }, (_, i) => [Date.now() - (120 - i) * 60_000, base * (1 + (Math.sin(i / 11) + Math.sin(i / 4) / 3) / 150)] as [number, number])];
+        }),
+      ),
+    receipts: async () =>
+      (await made.rows())
+        .filter((r) => r.fill || r.status === "missed")
+        .map((r) => ({ ...r, memo: `caltab:${r.id}`, tx: null, duty: r.status === "missed" ? { state: "open", payout: 20_000_000, claimable: false } : null, claimLink: null })),
+    feed: async () => ({ on: sharing, url: null }),
+    saveFeed: async (on) => void (sharing = on),
     state: async () => {
       const [sol, btc] = [drift(60.4, 1), drift(97_250, 2)];
       return { asOf: Date.now(), markets: { SOL: market(sol, 0.0011), BTC: market(btc, 0.0008), ETH: market(drift(3410, 3), -0.0004) }, account: { positions: [{ market: "SOL", size: 0.1, entry: 60.71, mark: sol, unrealizedPnl: (sol - 60.71) * 0.1, liquidationPrice: null }] } };
