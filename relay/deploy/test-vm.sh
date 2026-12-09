@@ -17,6 +17,8 @@ case "$a" in
   "compute scp"*) for f in "$@"; do case "$f" in */spec) cp "$f" "$LOG.spec" ;; esac; done ;;
   *"on-vm.sh running"*) exit 1 ;;
   *"on-vm.sh stop"*) exit "${UNREACHABLE:-0}" ;;
+  *"on-vm.sh wipe"*) exit "${WIPE_FAILS:-0}" ;;
+  *"--command true") exit "${UNREACHABLE:-0}" ;;
   *get-iam-policy*) [ -n "${LISTING_FAILS:-}" ] && exit 1; echo "{\"members\":[\"serviceAccount:${STILL:-nobody}@ether8-testnet.iam.gserviceaccount.com\"]}" ;;
 esac
 F
@@ -36,6 +38,14 @@ run LISTING_FAILS=1 ./vm.sh cutover
 check "cutover: a failed listing starts nothing" "$code/$(count 'on-vm.sh start')" 1/0
 run STILL=caltab-relay ./vm.sh cutover
 check "cutover: Cloud Run still able to write starts nothing" "$code/$(count 'on-vm.sh start')" 1/0
+
+order() { grep -nE 'remove-iam-policy-binding.*relay-vm@|compute instances start|on-vm.sh wipe|update caltab-relay .*--command=node|add-iam-policy-binding.*relay-vm@|on-vm.sh start' "$T/log" | sed -E 's/.*(remove-iam|instances start|wipe|--command=node|add-iam|on-vm.sh start).*/\1/' | paste -sd'>'; }
+run ./vm.sh cutover
+check "cutover clears the VM while it cannot write, before anything live" "$(order)" 'remove-iam>instances start>wipe>--command=node>add-iam>on-vm.sh start'
+run WIPE_FAILS=1 ./vm.sh cutover
+check "cutover: a VM that cannot be cleared leaves Cloud Run alone" "$code/$(count 'command=node')/$(count 'on-vm.sh start')" 1/0/0
+run REDIRECT=node VM_STATUS=RUNNING UNREACHABLE=1 ./vm.sh cutover
+check "cutover: a live VM that cannot be reached is not touched" "$code/$(count 'iam-policy-binding')/$(count 'wipe')" 1/0/0
 
 cloud_writes() { count 'add-iam-policy-binding gs://.*caltab-relay@'; }
 run ./vm.sh rollback

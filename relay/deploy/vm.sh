@@ -97,14 +97,24 @@ create() {
 STUB='require("http").createServer((q,r)=>{r.writeHead(307,{location:"https://'"$RELAY_HOSTNAME"'"+q.url});r.end()}).listen(process.env.PORT)'
 
 cutover() {
+  if redirecting && [ "$(g compute instances describe "$VM" --zone "$ZONE" --format='value(status)')" = RUNNING ]; then
+    # the VM may be the live relay: unreachable is not the same as stopped, so nothing is touched
+    on_vm true >/dev/null 2>&1 || { echo "The VM is on but cannot be reached. Try again, or ./vm.sh rollback."; exit 1; }
+    if on_vm 'sudo ~/caltab/on-vm.sh running' 2>/dev/null; then
+      echo "The VM's relay is already running; nothing to do."
+      return
+    fi
+  fi
+
+  say "Clearing whatever an earlier run left on the VM, while it cannot write to the bucket"
+  cannot_write "$SA" || { echo "Could not show that the VM cannot write to the bucket; nothing was changed."; exit 1; }
+  echo "waiting 90 s for that to take effect"
+  sleep 90
   g compute instances start "$VM" --zone "$ZONE" >/dev/null
   for _ in $(seq 30); do on_vm true >/dev/null 2>&1 && break; sleep 5; done
-  if redirecting && on_vm 'sudo ~/caltab/on-vm.sh running' 2>/dev/null; then
-    echo "The VM's relay is already running; nothing to do."
-    return
-  fi
-  say "Checking the VM can start before anything live changes"
   send_files
+  on_vm 'sudo ~/caltab/on-vm.sh wipe' || { echo "Could not clear the VM; Cloud Run's relay was not touched."; exit 1; }
+  say "Checking the VM can start before anything live changes"
   on_vm 'sudo ~/caltab/on-vm.sh prepare'
 
   say "Cloud Run: the relay is replaced by a redirect, so it takes no more writes"
@@ -119,7 +129,7 @@ cutover() {
     echo "Could not show that Cloud Run's relay can no longer write to the bucket; stopping here. Go back with: ./vm.sh rollback"
     exit 1
   fi
-  # create gave this, and a rollback takes it away
+  # given by create, taken away above and by a rollback
   may_write "$SA"
   echo "waiting 90 s for that to take effect"
   sleep 90

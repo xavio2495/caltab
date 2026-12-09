@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs on the relay VM, as root, from the directory vm.sh copied it into.
-#   install | prepare | start | stop | running
+#   install | prepare | wipe | start | stop | running
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./vars
@@ -34,11 +34,15 @@ case "$1" in
       docker login -u oauth2accesstoken --password-stdin "https://${IMAGE%%/*}" >/dev/null
     compose pull -q
     ;;
-  start)
+  # a relay and database left from an earlier run must neither come back nor replace the bucket's
+  wipe)
     env_file
-    # the database is taken fresh from the bucket: a copy left from an earlier run must not replace it
-    compose down >/dev/null 2>&1 || true
+    compose down -t 30
     docker volume rm -f caltab_rows >/dev/null
+    ;;
+  start)
+    "./$(basename "$0")" wipe
+    env_file
     compose up -d
     for _ in $(seq 60); do
       compose exec -T relay node -e 'fetch("http://127.0.0.1:8787/health").then(r=>process.exit(r.ok?0:1),()=>process.exit(1))' 2>/dev/null && { echo healthy; exit 0; }
