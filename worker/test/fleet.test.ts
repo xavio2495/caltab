@@ -152,3 +152,17 @@ test("a connection's Notion databases are looked up once, and again after a fail
   await run(false);
   assert.equal(made, 2);
 });
+
+test("an order says which connection it came through; nothing else is added to other calls", async () => {
+  const sent: [string, any][] = [];
+  const w = world([conn("a", "t")], {
+    relayFor: () => async (path, method = "GET", body: any) => (sent.push([path, body]), { rows: [] }),
+    runSheet: async (_s, relay) => {
+      await relay("/v1/rows/000000000001", "PUT", { surface: "sheet" });
+      await relay("/v1/watches/000000000002", "PUT", { market: "SOL" });
+    },
+  });
+  await w.run();
+  assert.deepEqual(sent.find(([p]) => p.startsWith("/v1/rows/"))![1], { surface: "sheet", connection: "a" });
+  assert.deepEqual(sent.find(([p]) => p.startsWith("/v1/watches/"))![1], { market: "SOL" });
+});

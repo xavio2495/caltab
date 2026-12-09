@@ -31,14 +31,14 @@ const TERMS = ["market", "side", "units", "limitPrice", "notBefore", "notAfter",
  * Puts a new order and reports it. One already there is put again only while it waits to be signed and
  * its words now say something else; one lost to another relay is left alone.
  */
-async function place(relay: Relay, states: States, id: string, wallet: string, order: Order): Promise<Answer> {
+async function place(relay: Relay, states: States, id: string, wallet: string, order: Order, from: string): Promise<Answer> {
   const there = states.get(id);
   const was = fields(there);
   const next = body(was?.wallet ?? wallet, order);
   const changed = was !== null && TERMS.some((k) => was[k] !== next[k]);
   let { status, problem, state } = there && !(changed && there.status === "pending")
     ? { status: String(there.status), problem: changed ? "not changed: only an order still waiting to be signed can be" : "", state: there }
-    : await offer(relay, states, {}, id, next);
+    : await offer(relay, states, {}, id, next, from);
   return { readback: order.readback, status: problem ? `${status}: ${problem}` : status, ...(state ? { rowId: id, link: state.link, tx: state.receipt } : {}) };
 }
 
@@ -186,7 +186,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
         else {
           // the tick is cleared and the order named before it is offered, so a failure cannot offer a second one
           await surface.answer(intent.id, { readback: order.readback, status: "placing", rowId: id });
-          answer = await place(relay, states, id, wallet, order);
+          answer = await place(relay, states, id, wallet, order, surface.name);
           // refused: the page names no order, and says why
           answer.rowId ??= "";
         }
@@ -231,7 +231,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
         const made = await offer(relay, states, {}, id, {
           wallet, market: l.market, side, units: order.units, limitPrice: limit, notBefore: at, notAfter: at + l.window * 60_000, mode: l.mode, reduceOnly: l.action === "reduce",
           ...(typeof l.cap === "number" ? { maxUnits: l.cap } : {}),
-        });
+        }, fromEvents.some((x) => x.id === spec.id) ? "calendar" : surface.name);
         if (made.problem) throw new Error(made.problem);
       }
       memory.periods[spec.id] = [day, order ? id : last];
@@ -251,7 +251,7 @@ export async function runSurface(surface: Surface, relay: Relay, cal: Calendar |
     else {
       const id = intentId(surface.name, "hedge", key(driver), from);
       await surface.clearPlacement(driver, order.readback, id);
-      const placed = await place(relay, states, id, wallet, order);
+      const placed = await place(relay, states, id, wallet, order, surface.name);
       await surface.clearPlacement(driver, placed.status === "pending" ? order.readback : placed.status, placed.rowId);
     }
   }
@@ -334,7 +334,7 @@ async function fromEvent(e: Written, { relay, states, wallet, world, position, m
   if (!wallet) return answer("NEEDS FIX", "set the wallet first");
   const id = intentId("calendar", e.id, order.from);
   if (held && held !== id) return answer("NEEDS FIX", `not changed: this event's order is ${states.get(held).status}; cancel it from its link first`, held);
-  const placed = await place(relay, states, id, wallet, order);
+  const placed = await place(relay, states, id, wallet, order, "calendar");
   return placed.rowId ? answer("PENDING", order.readback, placed.rowId) : answer("NEEDS FIX", placed.status);
 }
 
